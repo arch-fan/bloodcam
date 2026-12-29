@@ -1,8 +1,8 @@
 /// Who gives sound in this computer, and the sound of one of them, through PipeWire.
 ///
-/// It is C because libpipewire calls functions of ours, because most of its interface is macros and
-/// tables of functions, which Blood cannot call, and because `process` runs on its realtime thread,
-/// where nothing can wait: no lock, no memory asked for, no system call but the one of the bell.
+/// It is C because most of the interface of libpipewire is macros, which Blood does not see, and because
+/// `process` runs on its realtime thread, where an error of Blood would end the program in the middle of a
+/// call. Nothing can wait there: no lock, no memory asked for, no system call but the one of the bell.
 #define _GNU_SOURCE
 #include <dbus/dbus.h>
 #include <pipewire/extensions/metadata.h>

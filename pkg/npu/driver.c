@@ -1,7 +1,8 @@
 /// Runs a model on an NPU of Intel, through Level Zero and the compiler that its driver has inside.
 ///
-/// It is C because the driver gives most of its functions as addresses, which Blood cannot call. The
-/// loader is opened by name, so that the program also runs on computers without it.
+/// It is C so that the compiler checks each struct and each call against the header of Level Zero: in Blood
+/// they would be written by hand. The loader is opened by name, so that the program also runs on computers
+/// without it.
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <level_zero/ze_api.h>
