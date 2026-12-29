@@ -1,4 +1,4 @@
-# Fedora does not have wgpu-native. This package is only for building bloodcam.spec, and is not published.
+# Fedora does not have wgpu-native. This package is only for building fedora/bloodcam.spec, and is not published.
 %global debug_package %{nil}
 # Fast, because nobody downloads it.
 %global _binary_payload w1.zstdio

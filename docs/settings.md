@@ -97,6 +97,27 @@ these are other ones if you have set `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_D
 
 In the package of Fedora, **Start with your session**, in **Settings**, writes `~/.config/autostart/bloodcam.desktop`.
 
+## The archive
+
+The archive for the systems without a package puts all in `~/.local`:
+
+| Where | What |
+|---|---|
+| `bin/bloodcam` | The program |
+| `share/bloodcam` | The models and the letters. The pictures that you add go there too |
+| `share/applications`, `share/icons` | The entry in the menu, and its icons |
+| `share/licenses/bloodcam` | The licenses |
+
+It needs what a desktop with GNOME or KDE already has, and the Vulkan driver of your GPU: `mesa-vulkan-drivers` on Debian
+and Ubuntu, and `vulkan-intel`, `vulkan-radeon` or `nvidia-utils` on Arch.
+
+This takes it all away, with the pictures that you have added:
+
+```sh
+rm -r ~/.local/bin/bloodcam ~/.local/share/{bloodcam,licenses/bloodcam,applications/bloodcam.desktop}
+rm ~/.local/share/icons/hicolor/*/apps/bloodcam*.png
+```
+
 ## The virtual camera on Fedora
 
 A virtual camera needs the driver `v4l2loopback`, which Fedora does not have. The button **Add the virtual camera** runs
@@ -144,7 +165,7 @@ sudo v4l2loopback-ctl add -n Bloodcam -x 1 60
 
 ## The models
 
-The package of Nix has them all, and that of Fedora all but High, which is large. When you choose one that is not there,
+The package of Nix has them all, and the others all but High, which is large. When you choose one that is not there,
 the window downloads it from its author to `~/.local/share/bloodcam`, and checks that it is the right one. It uses
 `curl`.
 

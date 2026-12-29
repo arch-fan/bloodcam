@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Puts in the folder $1, next to the program, what is the same in all the packages: the entry of the menu, the icons, the
+# letters and the licenses. The packages of Nix and of Fedora run it, and the archive is made from that of Fedora.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+install -Dp -m 644 assets/bloodcam.desktop -t "$1/share/applications"
+install -Dp -m 644 assets/fonts/*.ttf -t "$1/share/bloodcam/fonts"
+install -Dp -m 644 LICENSE assets/fonts/*-OFL.txt -t "$1/share/licenses/bloodcam"
+mkdir -p "$1/share/icons"
+cp -r --no-preserve=mode assets/hicolor "$1/share/icons"

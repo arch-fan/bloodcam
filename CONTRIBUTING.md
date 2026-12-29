@@ -10,7 +10,7 @@ blood run bloodcam.main -- --background blur
 nix fmt                  # Formats everything
 bloodcam-lint            # What the hook runs before each commit
 nix flake check          # The linters, the tests and the package, as in GitHub
-packaging/fedora/build   # The rpm, in dist/. It only needs docker or podman
+packaging/build          # The rpm and the archive, in dist/. It only needs docker or podman
 ```
 
 `blood run` builds and runs it at once. `blood build bloodcam.main -o bloodcam` takes longer and gives the
@@ -53,15 +53,26 @@ of engine is a package of its own and its case in that file.
 C is only where Blood cannot do it or would do it worse, and each file says why at the top: `pkg/wgpu/stream.c`,
 `pkg/npu/driver.c`, `pkg/pipewire/pipewire.c`, `pkg/pipewire/camera.c` and `pkg/voice/dot.c`.
 
+## Packages
+
+All of them are made from the same things, so a change is done once:
+
+- `app/models.blood` has the models: their addresses and their checksums.
+- `packaging/install` puts the icons, the entry of the menu, the letters and the licenses.
+- `packaging/build` builds the program once, for the rpm and for the archive, which is what the rpm has without what only
+  works on Fedora.
+
+Nix builds the program with its own compiler and libraries, in `nix/`.
+
 ## Release
 
 In GitHub, **Actions → Release → Run workflow**, on `main`:
 
 1. [cocogitto](https://docs.cocogitto.io) chooses the version, and makes a commit that writes it in `app/main.blood` and in
    the changelog.
-2. The rpm is built from that commit. At the same time it is checked, if the last commit of `main` has not passed the
-   checks yet.
-3. `main`, `stable` and the tag go to that commit in one push, and the release is published with that rpm. If `main` has
+2. The rpm and the archive are built from that commit. At the same time it is checked, if the last commit of `main` has
+   not passed the checks yet.
+3. `main`, `stable` and the tag go to that commit in one push, and the release is published with them. If `main` has
    moved meanwhile, nothing is pushed or published: run it again.
 
 `stable` is the branch that people have in their flakes. Only the release moves it.

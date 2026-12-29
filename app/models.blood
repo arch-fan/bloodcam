@@ -4,7 +4,7 @@ namespace bloodcam
 /// What the authors of the models publish. Each line has where it goes in the folder of the models, its size
 /// in bytes, its SHA-256 and its address. A `.tar.gz` goes there as a folder with its name.
 ///
-/// This is the only table: `nix/native.nix` and `packaging/fedora/sources` read the lines of this file too.
+/// This is the only table: `nix/native.nix` and `packaging/Containerfile` read the lines of this file too.
 ///
 /// - Robust Video Matting, which takes out the background: GPL 3.0.
 /// - DeepFilterNet3, which takes out the noise: MIT or Apache 2.0.

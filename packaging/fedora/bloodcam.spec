@@ -1,7 +1,8 @@
-# `packaging/fedora/build` builds it, without the network: all the sources, and the packages of Blood, are in the image
-# that Containerfile makes.
+# `packaging/build` builds it, without the network: all the sources, the models and the packages of Blood are in the image
+# that packaging/Containerfile makes.
 %global data %{_datadir}/bloodcam
 %global helpers %{_libexecdir}/bloodcam
+%global licenses %{_licensedir}/bloodcam
 # Blood does not write what a debugger reads.
 %global debug_package %{nil}
 # What has changed is in CHANGELOG.md.
@@ -20,12 +21,8 @@ License:        GPL-3.0-only AND Apache-2.0 AND OFL-1.1 AND MIT AND (MIT OR Apac
 URL:            https://github.com/arch-fan/bloodcam
 Source0:        bloodcam.tar.gz
 Source1:        blood-0.0.26-linux-x86_64.tar.gz
-Source2:        rvm_mobilenetv3_fp32.onnx
-Source3:        deepfilternet3.tar.gz
-Source4:        dpdfnet2_48khz_hr.onnx
-Source5:        dpdfnet8_48khz_hr.onnx
-Source6:        LICENSE.DeepFilterNet-MIT
-Source7:        LICENSE.Apache-2.0
+Source2:        LICENSE.DeepFilterNet-MIT
+Source3:        LICENSE.Apache-2.0
 ExclusiveArch:  x86_64
 
 BuildRequires:  chrpath
@@ -99,18 +96,12 @@ blood build bloodcam.main -o ../bloodcam
 chrpath --delete ../bloodcam
 
 %install
+source/packaging/install %{buildroot}%{_prefix}
 install -Dp -m 755 bloodcam -t %{buildroot}%{_bindir}
-install -Dp -m 644 %{SOURCE2} -t %{buildroot}%{data}
-install -Dp -m 644 %{SOURCE4} %{SOURCE5} -t %{buildroot}%{data}/voice
-mkdir %{buildroot}%{data}/voice/deepfilternet3
-tar -xzf %{SOURCE3} -C %{buildroot}%{data}/voice/deepfilternet3 --strip-components=2 --no-same-owner --wildcards '*.onnx'
-install -Dp -m 644 source/assets/fonts/*.ttf -t %{buildroot}%{data}/fonts
-mkdir -p %{buildroot}%{_datadir}/icons
-cp -r source/assets/hicolor %{buildroot}%{_datadir}/icons
-install -Dp -m 644 source/assets/bloodcam.desktop -t %{buildroot}%{_datadir}/applications
-install -Dp -m 644 %{SOURCE6} %{SOURCE7} %{_licensedir}/wgpu-native-static/LICENSE.libraries source/assets/fonts/*-OFL.txt -t licenses
-install -p -m 644 blood/LICENSE licenses/LICENSE.Blood
-install -p -m 644 blood/UNICODE-LICENSE.txt licenses/LICENSE.Unicode
+cp -r --no-preserve=mode %{_sourcedir}/models/. %{buildroot}%{data}
+install -p -m 644 %{SOURCE2} %{SOURCE3} %{_licensedir}/wgpu-native-static/LICENSE.libraries %{buildroot}%{licenses}
+install -p -m 644 blood/LICENSE %{buildroot}%{licenses}/LICENSE.Blood
+install -p -m 644 blood/UNICODE-LICENSE.txt %{buildroot}%{licenses}/LICENSE.Unicode
 cd source/packaging/fedora
 install -Dp -m 755 add-camera -t %{buildroot}%{helpers}
 install -Dp -m 644 bloodcam-camera.repo -t %{buildroot}%{data}
@@ -138,7 +129,7 @@ appstream-util validate-relax --nonet %{buildroot}%{_metainfodir}/*.xml
 %systemd_postun bloodcam-camera.service
 
 %files
-%license source/LICENSE licenses/*
+%license %{licenses}
 %{_bindir}/bloodcam
 %{helpers}
 %{data}

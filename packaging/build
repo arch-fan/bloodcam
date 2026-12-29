@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Builds in dist/ the packages for who does not have Nix, in a container with docker or podman: the rpm of Fedora, and an
+# archive with the same program for the other systems.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+if [ "${1:-}" != inside ]; then
+  docker=$(command -v docker || command -v podman)
+  # Its name says what is in it, so it is only made again when one of these files changes.
+  files=(packaging/{Containerfile,sources,wgpu-native.*} packaging/fedora/bloodcam.spec app/models.blood package.lock workspace.blood)
+  image=bloodcam-packages:$(cat "${files[@]}" | sha256sum | cut -c 1-16)
+  "$docker" image inspect "$image" >/dev/null 2>&1 ||
+    "$docker" build --tag "$image" --file packaging/Containerfile .
+
+  work=$(mktemp -d)
+  trap 'rm -rf "${work:?}"' EXIT
+  git ls-files -z --cached --others --exclude-standard | tar --null --files-from=- -czf "$work/bloodcam.tar.gz"
+  "$docker" run --rm --network none --security-opt label=disable -v "$work:/work" "$image" bash -euc '
+    mkdir /repository /work/dist
+    tar -xzf /work/bloodcam.tar.gz -C /repository
+    /repository/packaging/build inside
+    chown -R --reference=/work /work/dist'
+  mkdir -p dist
+  cp "$work"/dist/* dist
+  ls -l dist
+  exit
+fi
+
+version=$(sed -n 's/^const VERSION: str = "\(.*\)"$/\1/p' app/main.blood)
+top=/root/rpmbuild
+tar -czf $top/SOURCES/bloodcam.tar.gz .
+rpmbuild -bb --define "app_version $version" packaging/fedora/bloodcam.spec
+rpmlint --config packaging/fedora/rpmlint.toml $top/RPMS/*/*.rpm
+
+# Without the version in their names, the last ones are always at the addresses of the README.
+name=/work/dist/bloodcam.x86_64
+cp $top/RPMS/*/*.rpm $name.rpm
+
+# The archive is for ~/.local, and has no more than what works there. Many desktops do not look for programs in
+# ~/.local/bin, so the entry of the menu says where it is.
+mkdir /tmp/archive
+cd /tmp/archive
+rpm2cpio $name.rpm | cpio -id --quiet
+cd usr
+sed -i 's|^Exec=bloodcam$|Exec=sh -c "exec ~/.local/bin/bloodcam"|' share/applications/bloodcam.desktop
+grep -q '^Exec=sh ' share/applications/bloodcam.desktop
+desktop-file-validate share/applications/bloodcam.desktop
+# Only the files: with the folders, tar would give those of the user the permissions that they have here.
+find bin share/{applications,bloodcam,icons,licenses} -type f ! -name '*.repo' -print0 | sort -z |
+  tar --null --files-from=- --owner=0 --group=0 --numeric-owner -czf $name.tar.gz

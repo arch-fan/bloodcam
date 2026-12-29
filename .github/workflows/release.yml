@@ -68,7 +68,7 @@ jobs:
           printf '%s\n' "tag=$tag" "bundle=$bundle" "notes=$notes" >>"$GITHUB_OUTPUT"
 
   # Only the version and the changelog are new in that commit, so it is not checked again when the last one of main has
-  # passed. The rpm is always built from it.
+  # passed. The packages are always built from it.
   check:
     needs: version
     if: needs.version.outputs.checked != 'true'
@@ -76,14 +76,14 @@ jobs:
     with:
       bundle: ${{ needs.version.outputs.bundle }}
 
-  rpm:
+  packages:
     needs: version
-    uses: ./.github/workflows/rpm.yml # zizmor: ignore[self-repository]
+    uses: ./.github/workflows/packages.yml # zizmor: ignore[self-repository]
     with:
       bundle: ${{ needs.version.outputs.bundle }}
 
   publish:
-    needs: [version, check, rpm]
+    needs: [version, check, packages]
     if: ${{ !failure() && !cancelled() && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -97,7 +97,7 @@ jobs:
           fetch-depth: 0 # With the commit where `stable` is, or Git does not know that it goes forward.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: rpm
+          name: packages
           path: dist
 
       # All or nothing, and only forward: if somebody has pushed to main meanwhile, nothing is published. This push
@@ -113,4 +113,4 @@ jobs:
           git fetch "$RUNNER_TEMP/bundle"
           gh auth setup-git
           git push --atomic origin FETCH_HEAD:refs/heads/main FETCH_HEAD:refs/heads/stable "FETCH_HEAD:refs/tags/$TAG"
-          base64 --decode <<<"$NOTES" | gh release create "$TAG" --verify-tag --notes-file - dist/*.rpm
+          base64 --decode <<<"$NOTES" | gh release create "$TAG" --verify-tag --notes-file - dist/*

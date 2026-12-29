@@ -6,6 +6,17 @@
 }:
 let
   inherit (pkgs) lib;
+  # What is the same in all the packages.
+  shared = lib.fileset.toSource {
+    root = ../.;
+    fileset = lib.fileset.unions [
+      ../LICENSE
+      ../assets/bloodcam.desktop
+      ../assets/fonts
+      ../assets/hicolor
+      ../packaging/install
+    ];
+  };
 in
 buildBloodPackage {
   pname = "bloodcam";
@@ -27,10 +38,7 @@ buildBloodPackage {
   env.BLOOD_CC = "${native.cc}/bin/clang";
   nativeBuildInputs = [ pkgs.makeWrapper ];
   postInstall = ''
-    install -D -m 644 ${../assets/bloodcam.desktop} $out/share/applications/bloodcam.desktop
-    mkdir -p $out/share/icons
-    cp -r --no-preserve=mode ${../assets/hicolor} $out/share/icons/hicolor
-    install -Dm644 -t $out/share/bloodcam/fonts ${../assets/fonts}/*.ttf ${../assets/fonts}/*.txt
+    bash ${shared}/packaging/install $out
     wrapProgram $out/bin/bloodcam --prefix LD_LIBRARY_PATH : ${native.libraries} --set-default BLOODCAM_MODELS ${native.models}
   '';
   meta = {

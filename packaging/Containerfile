@@ -1,0 +1,47 @@
+# What the packages are built with and almost never changes: the tools, what is downloaded, and wgpu-native. `build` makes
+# this image once, and then builds each package in it.
+
+# Of the family of Fedora, but older: what is built there also runs in the systems with glibc 2.39 or later, as Ubuntu
+# 24.04 and Debian 13.
+FROM docker.io/library/almalinux:10 AS tools
+RUN dnf -y -q install epel-release && \
+  dnf -y -q install --setopt=install_weak_deps=False dnf-plugins-core cpio git-core rpm-build rpmlint && dnf -q clean all
+WORKDIR /root/rpmbuild/SOURCES
+COPY packaging/sources app/models.blood /tmp/
+RUN <<'END'
+set -euo pipefail
+# To the folder $2, what the table $1 says.
+download() {
+  grep -E '^[^ ]+ [0-9]+ [0-9a-f]{64} https://' "$1" | while read -r file _ sum url; do
+    curl --disable --fail --silent --show-error --location --retry 3 --create-dirs --output "$2/$file" "$url"
+    echo "$sum  $2/$file" | sha256sum --check --quiet
+  done
+}
+download /tmp/sources .
+# High is large and few people choose it, so the window downloads it.
+sed -i /resnet50/d /tmp/models.blood
+download /tmp/models.blood models
+# The program wants what is in an archive in a folder with its name.
+find models -name '*.tar.gz' | while read -r archive; do
+  mkdir "${archive%.tar.gz}"
+  tar -xzf "$archive" -C "${archive%.tar.gz}" --strip-components=2 --no-same-owner --wildcards '*.onnx'
+  rm "$archive"
+done
+END
+
+# Rust is only here.
+FROM tools AS wgpu-native
+COPY packaging/wgpu-native.patch packaging/wgpu-native.spec ./
+RUN dnf -y -q builddep --setopt=install_weak_deps=False wgpu-native.spec && rpmbuild -bb wgpu-native.spec
+
+FROM tools
+COPY packaging/fedora/bloodcam.spec /tmp/
+RUN --mount=type=bind,from=wgpu-native,source=/root/rpmbuild/RPMS/x86_64,target=/tmp/wgpu-native \
+  dnf -y -q install --setopt=install_weak_deps=False /tmp/wgpu-native/*.rpm && \
+  dnf -y -q builddep --setopt=install_weak_deps=False --define 'app_version 0' /tmp/bloodcam.spec && \
+  dnf -q clean all
+# The packages of Blood, that package.lock names with their checksums.
+RUN --mount=type=bind,target=/repository,rw \
+  mkdir /tmp/blood && tar -xzf blood-*.tar.gz -C /tmp/blood && \
+  cd /repository && BLOOD_PKG_CACHE=/root/rpmbuild/SOURCES/packages /tmp/blood/blood pkg fetch && \
+  rm -r /tmp/blood /root/rpmbuild/SOURCES/packages/git
