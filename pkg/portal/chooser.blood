@@ -1,0 +1,131 @@
+/// The file chooser that the desktop has for every program: `org.freedesktop.portal.FileChooser`.
+namespace portal
+
+/// What went wrong, and while doing what.
+@derive(Eq, Show)
+pub struct Error { pub doing: str, pub message: str }
+
+/// A question to the user that has no answer yet.
+pub linear struct Chooser {
+    priv bus: dbus.Bus
+    /// The number of the call that opened it.
+    priv asked: u32
+    /// The object that will give the answer, once the portal says which one.
+    priv request: str
+}
+
+pub enum Answer {
+    /// The user is still looking.
+    Waiting
+    /// The user closed it.
+    Closed
+    Files { paths: Vec<str> }
+}
+
+/// A name for some kinds of files, as the chooser shows it, and what they are.
+@derive(dbus.Wire)
+pub struct Filter { pub name: str, pub kinds: Vec<Kind> }
+
+@derive(dbus.Wire)
+pub struct Kind {
+    /// 0 for a pattern such as `*.png`, and 1 for a MIME type.
+    priv how: u32
+    priv text: str
+}
+
+pub fn Kind.mime(text: str) -> Kind { Kind { how: 1, text: text.clone() } }
+
+const DESKTOP: str = "org.freedesktop.portal.Desktop"
+
+priv fn failed(message: str) -> Error { Error { doing: "asking for a file over D-Bus", message: message.clone() } }
+
+/// Opens the chooser of the desktop for files that `filter` lets through. It does not wait for the
+/// user: when [[Chooser.fd]] can be read, [[Chooser.read]] says what there is.
+pub fn open(title: str, filter: Filter) -> Chooser needs { std.sys.Env, std.sys.Unix, std.sys.Net } fails { Error } {
+    let c = Chooser { bus: dbus.Bus.open() catch { e => fail failed(e.message) }, asked: 0, request: "" }
+    errdefer c.close()
+    c.ask(title, filter) catch { e => fail failed(e.message) }
+    c
+}
+
+priv fn Chooser.ask(mut c: Chooser, title: str, filter: Filter) needs { std.sys.Net } fails { dbus.Error } {
+    c.bus.listen("type='signal',sender='org.freedesktop.portal.Desktop',interface='org.freedesktop.portal.Request',member='Response'")?
+    let desktop = dbus.Target { name: DESKTOP, path: "/org/freedesktop/portal/desktop", interface: "org.freedesktop.portal.FileChooser" }
+    let question = dbus.Message.call(desktop, "OpenFile")
+    // The window that it belongs to, which has no name here.
+    question.add("")
+    question.add(title)
+    let options = dbus.Properties.new()
+    options.put("multiple", true)
+    let filters: Vec<Filter> = [filter.clone()]
+    options.put("filters", filters)
+    question.add(options)
+    c.asked = c.bus.send(question)?
+}
+
+/// What can be read when there is something new.
+pub fn Chooser.fd(c: Chooser) -> i32 { c.bus.fd() }
+
+/// Takes what has come.
+pub fn Chooser.read(mut c: Chooser) -> Answer needs { std.sys.Net } fails { Error } {
+    try { c.take()? } catch {
+        dbus.Error { message, .. } => fail failed(message)
+        _ => ?
+    }
+}
+
+priv fn Chooser.take(mut c: Chooser) -> Answer needs { std.sys.Net } fails { dbus.Error, Error } {
+    while c.bus.read()? is .Some(m) {
+        let r = std.bytes.Reader.new(m.body)
+        if m.kind == dbus.ERROR {
+            fail Error { doing: "asking for a file", message: if m.signature.starts_with("s") { dbus.read_text(mut r)? } else { "the desktop has no file chooser" } }
+        }
+        if m.reply_to == c.asked { c.request = dbus.read_text(mut r)? }
+        // The answers for other programs also come here.
+        if m.member == "Response" && m.path == c.request {
+            c.request = ""
+            return read_answer(m)?
+        }
+    }
+    .Waiting
+}
+
+/// Stops asking, and takes the chooser away if it is still open.
+pub fn Chooser.close(move c: Chooser) needs { std.sys.Net } {
+    let Chooser { bus, request, .. } = move c
+    if request != "" {
+        // Without the bus there is no chooser either.
+        let _ = try bus.send(dbus.Message.call(dbus.Target { name: DESKTOP, path: request, interface: "org.freedesktop.portal.Request" }, "Close"))
+    }
+    bus.close()
+}
+
+/// `Response` gives how it ended, and what was chosen as names with values.
+priv fn read_answer(m: dbus.Message) -> Answer fails { dbus.Error } {
+    let r = std.bytes.Reader.new(m.body)
+    if dbus.read_number(mut r)? != 0 { return .Closed }
+    let bytes = dbus.read_number(mut r)?.to_u64()
+    dbus.read_align(mut r, 8)?
+    let end = r.pos() + bytes
+    let paths: Vec<str> = []
+    while r.pos() < end {
+        dbus.read_align(mut r, 8)?
+        let key = dbus.read_text(mut r)?
+        let kind = dbus.read_signature(mut r)?
+        if key != "uris" || kind != "as" {
+            let _ = dbus.skip(mut r, kind, 0)?
+            continue
+        }
+        let last = dbus.read_number(mut r)?.to_u64()
+        last += r.pos()
+        while r.pos() < last { if path_of(dbus.read_text(mut r)?) is .Some(path) { paths.push(path) } }
+    }
+    .Files { paths }
+}
+
+/// The path of a `file://` address. The portal gives no other kind.
+priv fn path_of(uri: str) -> Option<str> {
+    let .Ok(rest) = try uri.strip_prefix("file://") else { return .None }
+    let bytes = std.enc.percent_decode_bytes(std.bytes.of_str(rest)) catch { std.Malformed { .. } => return .None }
+    try std.text.from_utf8(bytes)
+}

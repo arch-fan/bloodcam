@@ -1,0 +1,6 @@
+/// `portal`: the file chooser of the desktop, asked for over D-Bus.
+Package {
+    name: "portal"
+    caps: [.Env, .Net]
+    deps: [Dep { name: "dbus", caps: [.Env, .Net] }]
+}

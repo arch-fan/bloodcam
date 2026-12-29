@@ -58,7 +58,9 @@ rec {
     let
       # What `blood lint` says of code that is right as it is. Blood has nothing to write that in the
       # code, and to turn off a rule would also hide what is new.
-      known = pkgs.writeText "known" "";
+      known = pkgs.writeText "known" ''
+        silent_try_discard portal.Chooser.close
+      '';
     in
     pkgs.writeShellApplication {
       name = "bloodcam-lint";
