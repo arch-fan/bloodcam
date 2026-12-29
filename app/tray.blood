@@ -30,7 +30,7 @@ fn show_icon(bus: std.sync.Channel<dbus.Bus>, wishes: view std.sync.Shared<std.s
 priv fn follow_tray(bus: std.sync.Channel<dbus.Bus>, wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, bells: Bells) needs { std.os.EpollSys, std.sys.Net } fails { Problem, std.sync.ChannelClosed, dbus.Error } {
     let (awake, asleep) = (icon("bloodcam", AWAKE)?, icon("bloodcam-off", ASLEEP)?)
     let now = std.sync.Shared.with_mutex(wishes) { mut w => w.clone() }
-    let t = tray.open(bus.recv()?, "bloodcam", awake, entries(now))?
+    let t = tray.open(bus.recv()?, "bloodcam", "Bloodcam", awake, entries(now))?
     defer t.close()
     let watched = watch([t.fd(), bells.tray])?
     // What the menu puts back.
@@ -83,7 +83,7 @@ priv fn entries(w: Wishes) -> Vec<tray.Entry> {
     let c = w.choices
     let (camera, microphone) = (w.flow() != .Off, c.microphone_off != .Some(true))
     [
-        .Text("Open bloodcam")
+        .Text("Open Bloodcam")
         .Separator
         .Check { text: "Camera", on: camera, enabled: true }
         .Check { text: "Freeze the picture", on: w.frozen, enabled: camera }

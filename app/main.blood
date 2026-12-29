@@ -91,7 +91,7 @@ fn start(options: Choices, no_window: bool) needs { rvm.Native, v4l2.Native, pip
                 .Err(.Closed(back) | .Full(back)) => back.close()
             }
             .None => {
-                say("bloodcam is already running. The options of this start are not used.")
+                say("Bloodcam is already running. The options of this start are not used.")
                 return
             }
         }

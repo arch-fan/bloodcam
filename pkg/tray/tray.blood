@@ -35,6 +35,7 @@ pub enum Event {
 
 pub linear struct Tray {
     priv bus: dbus.Bus
+    priv id: str
     priv title: str
     priv icon: Icon
     priv menu: Menu
@@ -47,11 +48,12 @@ pub linear struct Tray {
 }
 
 /// Puts an icon in the tray, now or when there is one. It does not wait: when [[Tray.fd]] can be read,
-/// [[Tray.read]] says what there is. The desktop also knows the program by `title`.
-pub fn open(move bus: dbus.Bus, title: str, icon: Icon, menu: Vec<Entry>) -> Tray needs { std.sys.Net } fails { dbus.Error }
+/// [[Tray.read]] says what there is. `title` is for the user, and by
+/// `id` the desktop knows the program from one day to another.
+pub fn open(move bus: dbus.Bus, id: str, title: str, icon: Icon, menu: Vec<Entry>) -> Tray needs { std.sys.Net } fails { dbus.Error }
     requires icon.is_whole()
 {
-    let t = Tray { bus: move bus, title: title.clone(), icon: icon.clone(), menu: Menu { entries: menu.clone() }, shown: false, taken: false, asked: 0 }
+    let t = Tray { bus: move bus, id: id.clone(), title: title.clone(), icon: icon.clone(), menu: Menu { entries: menu.clone() }, shown: false, taken: false, asked: 0 }
     errdefer t.close()
     t.bus.listen("type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0='$WATCHER'")?
     for member in ["StatusNotifierHostRegistered", "StatusNotifierHostUnregistered"] { t.bus.listen("type='signal',sender='$WATCHER',member='$member'")? }
@@ -140,7 +142,7 @@ priv fn Tray.describe(t: Tray, interface: str, mut p: dbus.Properties) {
     }
     if interface == ITEM {
         p.put("Category", "ApplicationStatus")
-        p.put("Id", t.title)
+        p.put("Id", t.id)
         p.put("Title", t.title)
         p.put("Status", "Active")
         p.put("IconName", t.icon.name)

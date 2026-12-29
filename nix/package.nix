@@ -33,7 +33,7 @@ buildBloodPackage {
     (pkgs.makeDesktopItem {
       # The name that the window gives itself, so that the desktop finds its icon.
       name = "bloodcam";
-      desktopName = "bloodcam";
+      desktopName = "Bloodcam";
       comment = "Clean camera and microphone for your calls";
       exec = "bloodcam";
       icon = "bloodcam";

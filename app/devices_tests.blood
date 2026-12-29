@@ -24,7 +24,7 @@ test "the camera is the one that is asked for, or the first that can be used" {
     // While it is unplugged, the first one, and never one that cannot be used nor a virtual one.
     for name in ["/dev/video9", "Infrared", "bloodcam", "/dev/video1"] { assert pick_camera(all, .Some(name.clone()))? == 2 }
     // Ours, while it is open.
-    assert (try pick_camera([a_device("/dev/video3", "bloodcam", false, [a_mode(.Nv12, 1280, 720, 30)])], .None)) is .Err(_)
+    for name in ["bloodcam", "Bloodcam"] { assert (try pick_camera([a_device("/dev/video3", name, false, [a_mode(.Nv12, 1280, 720, 30)])], .None)) is .Err(_) }
     assert (try pick_camera([], .None)) is .Err(_)
 }
 
@@ -39,6 +39,8 @@ test "a camera that cannot be opened now is not one that is not there" {
 
 test "the virtual camera is the one with our name before any other" {
     let all = some_devices()
+    assert pick_output(all, .None) == .Some("/dev/video3")
+    all[3].name = "Bloodcam"
     assert pick_output(all, .None) == .Some("/dev/video3")
     assert pick_output(all.view_of()[0..3], .None) == .Some("/dev/video1")
     assert pick_output(all.view_of()[2..3], .None) == .None

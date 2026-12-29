@@ -2,7 +2,7 @@
   <img src="assets/hicolor/256x256/apps/bloodcam.png" alt="" width="128" height="128">
 </p>
 
-<h1 align="center">bloodcam</h1>
+<h1 align="center">Bloodcam</h1>
 
 <p align="center">
   Takes the background out of your webcam and the noise out of your microphone, for all your calls on Linux.
@@ -28,7 +28,7 @@ your computer.
   picture or with silence. Freeze the picture, and the others go on seeing the last one.
 - **At rest.** When you close the window and no program uses the camera, the real one is turned off, with its
   light, and the GPU is left free. When nobody listens, the microphone is not read. Both come back by
-  themselves, so there is no need to quit bloodcam to save battery.
+  themselves, so there is no need to quit Bloodcam to save battery.
 
 <p align="center">
   <img src="assets/before-after.webp" alt="A marble bust with a headset, in front of an untidy room and then in front of a studio" width="860">
@@ -63,17 +63,17 @@ camera until the next boot, and with [two files](docs/settings.md#the-virtual-ca
 each one:
 
 ```sh
-sudo modprobe v4l2loopback video_nr=60 card_label=bloodcam exclusive_caps=1
+sudo modprobe v4l2loopback video_nr=60 card_label=Bloodcam exclusive_caps=1
 ```
 
 ## In a call
 
-1. As the camera, choose **bloodcam**.
+1. As the camera, choose **Bloodcam**.
 2. As the microphone, leave the default one: it already sounds clean.
 
-The second one needs WirePlumber 0.5 or later. With an older one, choose **bloodcam** as the microphone too.
+The second one needs WirePlumber 0.5 or later. With an older one, choose **Bloodcam** as the microphone too.
 
-You can close the window: bloodcam goes on in the tray. A click on its icon opens the window again. Its menu
+You can close the window: Bloodcam goes on in the tray. A click on its icon opens the window again. Its menu
 turns the camera and the microphone on and off, freezes the picture, and turns the background and the noise
 removal on and off. The eye of the icon is closed while the others do not see you live, and an amber point is
 there while they do not hear you. If your desktop has no tray, closing the window ends the program. GNOME needs an

@@ -13,7 +13,7 @@ let
 in
 {
   options.programs.bloodcam = {
-    enable = lib.mkEnableOption "the virtual camera of bloodcam";
+    enable = lib.mkEnableOption "the virtual camera of Bloodcam";
     device = lib.mkOption {
       type = lib.types.ints.between 0 255;
       default = 60;
@@ -28,7 +28,7 @@ in
       extraModprobeConfig = lib.mkBefore "options v4l2loopback devices=0";
     };
     systemd.services.bloodcam-device = {
-      description = "Virtual camera of bloodcam";
+      description = "Virtual camera of Bloodcam";
       wantedBy = [ "multi-user.target" ];
       after = [ "systemd-modules-load.service" ];
       serviceConfig = {

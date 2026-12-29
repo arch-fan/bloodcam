@@ -28,7 +28,7 @@ They have the same names in `config.toml` and on the command line: `noise = "goo
 | `microphone_off` | `false` | `true` leaves the microphone off: the other programs get silence |
 | `noise` | `"light"` | `"off"`, `"light"`, `"good"` or `"best"`. `off` gives the microphone as it is |
 | `limit` | `24` | How many decibels the noise goes down. `100` leaves nothing of it |
-| `output` | the one called bloodcam, or the first free one | The virtual camera, as `"/dev/video60"` |
+| `output` | the one called Bloodcam, or the first free one | The virtual camera, as `"/dev/video60"` |
 | `model`, `engine`, `framing`, `view` | | See [Models, engines and limits](models.md) |
 
 ```toml
@@ -51,7 +51,7 @@ picture is never kept: the program starts without it, and turning the camera off
 
 When nobody uses the camera, or its window is closed, minimized or in another workspace, it is closed after ten
 seconds. With X11 the program cannot know that its window is minimized, so there you have to close it. Then
-bloodcam only waits: it wakes up less than once a second, does not use the GPU, and lets the sound card
+Bloodcam only waits: it wakes up less than once a second, does not use the GPU, and lets the sound card
 sleep. There is no need to quit it to save battery.
 
 ## Home Manager
@@ -66,7 +66,7 @@ The [example of the README](../README.md#settings) installs the program and writ
 
 | Command | |
 | --- | --- |
-| `bloodcam` | Opens the window, also that of a bloodcam that is already running |
+| `bloodcam` | Opens the window, also when Bloodcam is already running |
 | `bloodcam --no-window` | Starts in the tray, without showing the window |
 | `bloodcam devices` | Lists the cameras with their modes, the virtual cameras, the microphones, the engines and the models |
 | `bloodcam bench` | Says whether the models give the right result on your computer, and how long they take |
@@ -91,14 +91,14 @@ v4l2loopback
 
 ```sh
 # /etc/modprobe.d/v4l2loopback.conf
-options v4l2loopback video_nr=60 card_label=bloodcam exclusive_caps=1
+options v4l2loopback video_nr=60 card_label=Bloodcam exclusive_caps=1
 ```
 
 If another program already uses `v4l2loopback`, the module is loaded and does not read its options again.
 Then add one more camera to it:
 
 ```sh
-sudo v4l2loopback-ctl add -n bloodcam -x 1 60
+sudo v4l2loopback-ctl add -n Bloodcam -x 1 60
 ```
 
 ## The models

@@ -9,10 +9,11 @@ fn problem(text: str) -> Problem { Problem { text: text.clone() } }
 /// The kernels write whole words, and the colour is shared by 2x2 pixels.
 fn is_usable(m: v4l2.Mode) -> bool { m.width % 4 == 0 && m.height % 2 == 0 && m.fps() > 0.0 }
 
-/// The name of our virtual camera. While this program writes to it, it looks like any other camera.
-const VIRTUAL: str = "bloodcam"
+/// Whether it is our virtual camera, which can be written "bloodcam" too: that is how the first versions called it.
+/// While this program writes to it, it looks like any other camera.
+fn is_ours(d: v4l2.Device) -> bool { d.name.lower() == "bloodcam" }
 
-fn cameras(all: [v4l2.Device]) -> Vec<u64> { [i for i in 0..all.len() if !all[i].output && all[i].name != VIRTUAL && all[i].modes.any { m => is_usable(m) }] }
+fn cameras(all: [v4l2.Device]) -> Vec<u64> { [i for i in 0..all.len() if !all[i].output && !is_ours(all[i]) && all[i].modes.any { m => is_usable(m) }] }
 
 priv fn is_called(d: v4l2.Device, wanted: str) -> bool { d.path == wanted || d.name.lower().contains(wanted.lower()) }
 
@@ -22,7 +23,7 @@ fn pick_camera(all: [v4l2.Device], wanted: Option<str>) -> u64 fails { Problem }
     let name = wanted ?? ""
     for i in found { if is_called(all[i], name) { return i } }
     // It is there, so no other camera takes its place.
-    for d in all { if d.problem != "" && d.name != VIRTUAL && is_called(d, name) { fail problem("${d.name}: ${d.problem}") } }
+    for d in all { if d.problem != "" && !is_ours(d) && is_called(d, name) { fail problem("${d.name}: ${d.problem}") } }
     if found.is_empty() { fail problem("there is no camera that gives NV12, I420, YUYV or MJPEG") }
     found[0]
 }
@@ -31,7 +32,7 @@ fn pick_camera(all: [v4l2.Device], wanted: Option<str>) -> u64 fails { Problem }
 fn pick_output(all: [v4l2.Device], wanted: Option<str>) -> Option<str> {
     if wanted is .Some(path) { return .Some(path.clone()) }
     let free = [d.clone() for d in all if d.output]
-    let i = free.find_index({ d => d.name == VIRTUAL }) ?? 0
+    let i = free.find_index({ d => is_ours(d) }) ?? 0
     if i < free.len() { .Some(free[i].path.clone()) } else { .None }
 }
 

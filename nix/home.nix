@@ -48,7 +48,7 @@ in
     xdg.configFile."bloodcam/config.toml" = lib.mkIf (cfg.settings != { }) { source = file; };
     systemd.user.services.bloodcam = lib.mkIf (cfg.autostart && cfg.package != null) {
       Unit = {
-        Description = "bloodcam, with its icon in the tray";
+        Description = "Bloodcam, with its icon in the tray";
         PartOf = [ "graphical-session.target" ];
         After = [ "graphical-session.target" ];
         # The settings are only read at the start.

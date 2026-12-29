@@ -19,6 +19,8 @@
 #define TEXT 256
 #define MOST 64
 #define NAME "bloodcam"
+/// What people read.
+#define TITLE "Bloodcam"
 /// The source that gives silence.
 #define SILENCE NAME "-silence"
 
@@ -462,7 +464,7 @@ uint64_t bloodcam_pipewire_open(uint64_t watch, uint32_t block) {
     pw_properties_set(in, "node.dont-fallback", "true");
     pw_properties_set(in, "node.linger", "true");
     pw_properties_set(out, PW_KEY_NODE_NAME, NAME);
-    pw_properties_set(out, PW_KEY_NODE_DESCRIPTION, NAME);
+    pw_properties_set(out, PW_KEY_NODE_DESCRIPTION, TITLE);
     pw_properties_set(out, PW_KEY_MEDIA_CLASS, "Audio/Source");
     // Programs hear it without choosing it: the default source goes on being the microphone of the user, and
     // WirePlumber gives ours to those that want that one. Before its version 0.5 it does not know this, and
