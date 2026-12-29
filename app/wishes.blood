@@ -28,6 +28,8 @@ struct Wishes {
     /// One more each time that a model comes, and each time that a virtual camera is made, for who missed it to
     /// look for it again.
     models: u64 = 0
+    /// Those of them that are for the noise, which are nothing to the camera.
+    voices: u64 = 0
     cameras: u64 = 0
 }
 

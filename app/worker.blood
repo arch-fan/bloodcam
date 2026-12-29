@@ -109,7 +109,7 @@ struct Stage {
 
 fn place_of(w: Wishes) -> Place { Place { camera: w.choices.camera.clone(), mode: w.choices.mode.clone(), output: w.choices.output.clone(), made: w.cameras } }
 
-fn eye_of(w: Wishes) -> Eye { Eye { framing: w.choices.framing ?? .Auto, model: w.choices.model.clone(), engine: w.choices.engine.clone(), came: w.models } }
+fn eye_of(w: Wishes) -> Eye { Eye { framing: w.choices.framing ?? .Auto, model: w.choices.model.clone(), engine: w.choices.engine.clone(), came: w.models - w.voices } }
 
 /// What goes on while an engine loads.
 priv struct Meanwhile {

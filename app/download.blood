@@ -103,7 +103,10 @@ fn bring_model(file: str, folder: str, errands: view std.sync.Shared<std.sync.Mu
         }?
         if bytes is .Some(b) {
             put(m, b.view_of(), folder)?
-            let _ = change(wishes, bells) { mut w => w.models += 1 }
+            let _ = change(wishes, bells) { mut w =>
+                w.models += 1
+                if m.file.starts_with("voice/") { w.voices += 1 }
+            }
         }
         ""
     } catch { Problem { text, .. } => text }
