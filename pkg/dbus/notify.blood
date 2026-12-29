@@ -4,7 +4,8 @@ namespace dbus
 /// A notification of the desktop, from the program `name`. `icon` is its name for the desktop.
 pub struct Note { pub name: str, pub icon: str, pub title: str, pub text: str }
 
-/// Shows `n`. When this comes back it is on its way, also if this program ends.
+/// Shows `n`, and waits until the desktop has it: that of GNOME shows nothing of a program that has ended by
+/// the time it looks. Without a desktop that shows notifications the bus says so at once.
 pub fn Bus.notify(mut b: Bus, n: Note) needs { std.sys.Net } fails { Error } {
     let m = Message.call(Target { name: "org.freedesktop.Notifications", path: "/org/freedesktop/Notifications", interface: "org.freedesktop.Notifications" }, "Notify")
     m.add(n.name)
@@ -20,7 +21,5 @@ pub fn Bus.notify(mut b: Bus, n: Note) needs { std.sys.Net } fails { Error } {
     // The desktop says for how long it is seen.
     let time: i32 = -1
     m.add(time)
-    let _ = b.send(m)?
-    // The bus takes the messages in order.
-    let _ = b.ask(Message.call(BUS, "GetId"))?
+    let _ = b.ask(m)?
 }
