@@ -2,5 +2,5 @@
 Package {
     name: "v4l2"
     caps: []
-    ffi: Ffi { symbols: ["ioctl", "open", "close", "mmap", "munmap", "poll", "write", "memcpy"] }
+    ffi: Ffi { symbols: ["ioctl", "open", "close", "mmap", "munmap", "poll", "memcpy"] }
 }

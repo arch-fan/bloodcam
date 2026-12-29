@@ -53,8 +53,9 @@ pub struct Device {
     pub problem: str = ""
 }
 
+/// A buffer of the driver in our memory. `offset` is its name for the driver.
 @derive(Copy)
-priv struct Mapped { at: u64, size: u64 }
+priv struct Mapped { at: u64, size: u64, offset: u64 }
 
 /// A camera that is giving frames.
 pub struct Camera {
@@ -68,11 +69,11 @@ pub struct Camera {
     priv buffers: Vec<Mapped> = []
 }
 
-/// A frame of a [[Camera]]: `bytes` of C memory at `at`, until it is given back.
+/// A frame in the memory of the driver: `bytes` at `at`, of a [[Camera]] until it is given back, or of an [[Output]].
 @derive(Copy)
 pub struct Shot { pub at: u64, pub bytes: u64, priv index: u32 }
 
-/// A virtual camera to which frames are written.
+/// A virtual camera that takes frames. The programs that look at it read the same memory in which they are written.
 pub struct Output {
     priv fd: i32
     priv path: str
@@ -81,7 +82,8 @@ pub struct Output {
     /// Its frames in a second.
     priv rate: u32
     /// Whether the driver says who looks.
-    priv tells: bool
+    priv tells: bool = false
+    priv buffers: Vec<Mapped> = []
 }
 
 priv const NV12: u32 = 0x3231564e
@@ -243,11 +245,29 @@ pub fn colors(path: str, mode: Mode) -> Colors needs { Native } fails { Error } 
     out
 }
 
+/// Asks for up to `count` buffers of `kind` and adds to `out` those that the driver gives.
+priv fn map_buffers(fd: i32, kind: u32, count: u32, mut out: Vec<Mapped>) needs { Native } fails { std.os.Errno } {
+    let request = BufferRequest { count, kind }
+    let _ = Native.buffer_request(fd, both_ways<BufferRequest>(8), mut request)?
+    for i in 0..request.count {
+        let b = BufferDesc { index: i, kind }
+        let _ = Native.buffer_desc(fd, both_ways<BufferDesc>(9), mut b)?
+        let at = Native.mmap(0, std.ffi.CSize.from_u64(b.length.to_u64()), 3, 1, fd, b.offset.to_i64())
+        if at == std.u64.MAX { fail std.os.Errno { code: 12 } }
+        out.push(Mapped { at, size: b.length.to_u64(), offset: b.offset })
+    }
+}
+
+/// What is mapped stays in memory until somebody says otherwise, also with the device closed.
+priv fn close_device(fd: i32, buffers: [Mapped]) needs { Native } {
+    for b in buffers { let _ = Native.munmap(b.at, std.ffi.CSize.from_u64(b.size)) }
+    let _ = Native.close(fd)
+}
+
 /// Opens the camera at `path` and starts it.
 pub fn Camera.open(path: str, mode: Mode) -> Camera needs { Native } fails { Error } {
     let fd = open_device(path)?
     let out = Camera { mode, colors: Colors {}, row_bytes: 0, bytes: 0, path: path.clone(), fd }
-    // What it has mapped stays in memory until somebody says otherwise, also with the camera closed.
     errdefer out.close()
     try {
         let f = PictureFormat { kind: CAPTURE, width: mode.width, height: mode.height, pixels: code(mode.pixels) }
@@ -261,14 +281,9 @@ pub fn Camera.open(path: str, mode: Mode) -> Camera needs { Native } fails { Err
         // Not every driver lets the rate be chosen, and then it is the one that it has.
         let r = Rate { kind: CAPTURE, numerator: mode.numerator, denominator: mode.denominator }
         let _ = Native.rate(fd, both_ways<Rate>(22), mut r) catch { std.os.Errno { .. } => 0 }
-        let request = BufferRequest { count: 4 }
-        let _ = Native.buffer_request(fd, both_ways<BufferRequest>(8), mut request)?
-        for i in 0..request.count {
-            let b = BufferDesc { index: i }
-            let _ = Native.buffer_desc(fd, both_ways<BufferDesc>(9), mut b)?
-            let at = Native.mmap(0, std.ffi.CSize.from_u64(b.length.to_u64()), 3, 1, fd, b.offset.to_i64())
-            if at == std.u64.MAX { fail std.os.Errno { code: 12 } }
-            out.buffers.push(Mapped { at, size: b.length.to_u64() })
+        map_buffers(fd, CAPTURE, 4, mut out.buffers)?
+        for i in 0..out.buffers.len() {
+            let b = BufferDesc { index: i.to_u32() }
             let _ = Native.buffer_desc(fd, both_ways<BufferDesc>(15), mut b)?
         }
         out
@@ -334,15 +349,19 @@ pub fn Camera.stop(c: Camera) needs { Native } {
 
 pub fn Camera.close(c: Camera) needs { Native } {
     c.stop()
-    for b in c.buffers { let _ = Native.munmap(b.at, std.ffi.CSize.from_u64(b.size)) }
-    let _ = Native.close(c.fd)
+    close_device(c.fd, c.buffers)
 }
 
-/// Opens the virtual camera at `path`, for NV12 frames with the size and the rate of `mode`.
+/// The most buffers that v4l2loopback can have. It gives as many as it was loaded with, two if nobody says.
+priv const MOST_BUFFERS: u32 = 32
+
+/// Opens the virtual camera at `path`, for NV12 frames with the size and the rate of `mode`. From now on the other
+/// programs see a camera, that waits for its first frame.
 pub fn Output.open(path: str, mode: Mode, colors: Colors) -> Output needs { Native } fails { Error } {
     let fd = open_device(path)?
-    errdefer { let _ = Native.close(fd) }
     let bytes = mode.width * mode.height * 3 / 2
+    let out = Output { fd, path: path.clone(), bytes: bytes.to_u64(), colors, rate: std.num.max(1, (mode.fps() + 0.5).to_u32()) }
+    errdefer out.close()
     let f = PictureFormat {
         kind: OUTPUT
         width: mode.width
@@ -358,11 +377,17 @@ pub fn Output.open(path: str, mode: Mode, colors: Colors) -> Output needs { Nati
     if f.pixels != NV12 || f.width != mode.width || f.height != mode.height {
         fail Error { doing: "starting $path", message: "another program is using it with another size", cause: "it does not take ${mode.width}x${mode.height} in NV12" }
     }
-    let rate = std.num.max(1, (mode.fps() + 0.5).to_u32())
-    say_rate(fd, rate)
+    say_rate(fd, out.rate)
+    try {
+        map_buffers(fd, OUTPUT, MOST_BUFFERS, mut out.buffers)?
+        if out.buffers.is_empty() { fail std.os.Errno { code: 12 } }
+        let kind = OUTPUT.to_i32()
+        let _ = Native.stream(fd, write_only<i32>(18), mut kind)?
+    } catch { std.os.Errno { code } => fail failed(path, "starting", std.os.Errno { code }) }
     let s = Subscription { kind: LOOKERS, flags: SEND_INITIAL }
     let answer = Native.subscribe(fd, write_only<Subscription>(90), mut s) catch { std.os.Errno { .. } => -1 }
-    Output { fd, path: path.clone(), bytes: bytes.to_u64(), colors, rate, tells: answer == 0 }
+    out.tells = answer == 0
+    out
 }
 
 /// Firefox takes a camera of PipeWire only when its rate is a whole number, written as N/1.
@@ -373,15 +398,36 @@ priv fn say_rate(fd: i32, rate: u32) needs { Native } {
 
 pub fn Output.path(o: Output) -> str { o.path.clone() }
 
-/// Writes a frame in NV12, of the size that it was opened with.
-pub fn Output.write(o: Output, frame: [u8]) needs { Native } fails { Error } {
-    let _ = Native.write(o.fd, frame, std.ffi.CSize.from_u64(std.num.min(frame.len(), o.bytes))) catch { e => fail failed(o.path, "writing to", e) }
+/// Where to write the next frame, in NV12, to [[Output.give]] it. `last` is the one before, that others can be reading.
+pub fn Output.next(o: Output, last: Option<Shot>) -> Shot needs { Native } fails { Error } {
+    let index = if last is .Some(s) { (s.index + 1) % o.buffers.len().to_u32() } else { 0 }
+    // Before 0.14 a program that asks for fewer buffers leaves everybody with fewer, and only here does the driver
+    // say which one it takes for another.
+    let b = BufferDesc { index, kind: OUTPUT }
+    let _ = Native.buffer_desc(o.fd, both_ways<BufferDesc>(9), mut b) catch { e => fail failed(o.path, "writing to", e) }
+    let i = o.buffers.find_index({ x => x.offset == b.offset }) ?? index.to_u64()
+    Shot { at: o.buffers[i].at, bytes: std.num.min(o.bytes, o.buffers[i].size), index: i.to_u32() }
+}
+
+/// Shows `s` to the others, also when it is the one that they had. v4l2loopback keeps no buffer for itself, so there is
+/// none to ask back.
+pub fn Output.give(o: Output, s: Shot) needs { Native } fails { Error } {
+    let b = BufferDesc { index: s.index, kind: OUTPUT, used: s.bytes.to_u32() }
+    let _ = Native.buffer_desc(o.fd, both_ways<BufferDesc>(15), mut b) catch { e => fail failed(o.path, "writing to", e) }
+}
+
+/// Gives a copy of `frame` after `last`, and answers where it is.
+pub fn Output.put(o: Output, frame: [u8], last: Option<Shot>) -> Shot needs { Native } fails { Error } {
+    let s = o.next(last)?
+    let _ = Native.put(s.at, frame, std.ffi.CSize.from_u64(std.num.min(frame.len(), s.bytes)))
+    o.give(s)?
+    s
 }
 
 /// The size of a frame.
 pub fn Output.bytes(o: Output) -> u64 { o.bytes }
 
-/// A black frame, to [[Output.write]] it.
+/// A black frame, to [[Output.put]] it.
 pub fn Output.black(o: Output) -> Vec<u8> {
     let frame: Vec<u8> = Vec.filled(o.bytes / 3 * 2, if o.colors.full { 0 } else { 16 })
     frame.resize_u8(o.bytes, 128)
@@ -411,4 +457,4 @@ pub fn wait(o: Option<Output>, bell: i32, millis: i32) needs { Native } {
     let _ = is_ready(move all, millis)
 }
 
-pub fn Output.close(o: Output) needs { Native } { let _ = Native.close(o.fd) }
+pub fn Output.close(o: Output) needs { Native } { close_device(o.fd, o.buffers) }

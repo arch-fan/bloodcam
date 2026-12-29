@@ -150,9 +150,9 @@ pub shareable extern service Native {
     priv fn stream(fd: i32, request: u64, ...mut kind: i32) -> i32 fails { std.os.Errno } = "ioctl"
     priv fn mmap(at: u64, n: std.ffi.CSize, protection: i32, flags: i32, fd: i32, offset: i64) -> u64 = "mmap"
     priv fn copy(@ptr mut to: [u8], from: u64, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn put(to: u64, @ptr from: [u8], n: std.ffi.CSize) -> u64 = "memcpy"
     priv fn munmap(at: u64, n: std.ffi.CSize) -> i32 = "munmap"
     priv fn subscribe(fd: i32, request: u64, ...mut x: Subscription) -> i32 fails { std.os.Errno } = "ioctl"
     priv fn event(fd: i32, request: u64, ...mut x: Event) -> i32 fails { std.os.Errno } = "ioctl"
     priv fn poll(@ptr mut w: [Waiting], count: u64, millis: i32) -> i32 fails { std.os.Errno } = "poll"
-    priv fn write(fd: i32, @ptr from: [u8], n: std.ffi.CSize) -> i64 fails { std.os.Errno } = "write"
 }
