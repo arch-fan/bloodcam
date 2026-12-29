@@ -25,10 +25,13 @@ pub struct Button {
 
 pub fn button<Msg>(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg, b: Button = Button {}) {
     let calm = ui.Style { font: ui.Font.aligned(13.0, STRONG, .Center), radius: ROUND, pad: ui.Insets.xy(14.0, 0.0), text_trim: .Cap, focus_for: v.scope_id().child(key) }
+    let bare = ui.Style { pad: ui.Insets.xy(4.0, 0.0), bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), ..calm }
     let style = match b.call {
         .Main => ui.Style { gradient: .Some(BLOOD), border_w: 1.0, border: .Some(ui.Color.from_rgb(0xff7584, 0.55)), color: .Some(ON_RED), hover_opacity: .Some(0.92), ..calm }
         .Plain => ui.Style { bg: .Some(RAISED), hover_bg: .Some(LINE), pressed_bg: .Some(CARD), border_w: 1.0, border: .Some(RIM), hover_border: .Some(FAINT), color: .Some(INK), ..calm }
-        .Quiet | .Sure => ui.Style { font: ui.Font.sized(12.0, if b.call == .Sure { STRONG } else { TEXT }), pad: ui.Insets.xy(4.0, 0.0), bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), color: .Some(if b.call == .Sure { Tone.Bad.color() } else { SOFT }), hover_color: .Some(INK), ..calm }
+        .Quiet => ui.Style { font: ui.Font.sized(12.0, TEXT), color: .Some(SOFT), hover_color: .Some(INK), ..bare }
+        // The pointer is still over it when it asks, so it keeps its colour there.
+        .Sure => ui.Style { font: ui.Font.sized(12.0, STRONG), color: .Some(Tone.Bad.color()), hover_color: .Some(Tone.Bad.color()), ..bare }
     }
     let h: f32 = match b.call { .Quiet | .Sure => 24.0, _ => HIGH }
     if !b.off {
