@@ -13,6 +13,10 @@ test "a camera that is in use can be seen in the list, and choosing it leaves th
     assert p.device() == .Some(0)
 }
 
+test "what does not work is said as a sentence, whatever the first letter is" {
+    assert sentence("the camera\n is in use") == "The camera  is in use." && sentence("Ñandú: it is in use.") == "Ñandú: it is in use." && sentence(" ") == ""
+}
+
 test "the window can quit the program" {
     let p = Panel { choices: Choices {} }
     on(mut p, .Quit)

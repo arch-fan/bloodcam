@@ -463,5 +463,7 @@ priv fn whole(x: f64) -> u64 { std.f64.round(x).to_u64() }
 priv fn sentence(text: str) -> str {
     let line = std.text.join(text.split("\n"), " ").trim()
     if line == "" { return line }
-    "${line[0..1].upper()}${line[1..line.len()]}${if line.ends_with(".") { "" } else { "." }}"
+    // A camera can have any name.
+    let first = std.text.decode_char(line, 0).len
+    "${line[0..first].upper()}${line[first..line.len()]}${if line.ends_with(".") { "" } else { "." }}"
 }
