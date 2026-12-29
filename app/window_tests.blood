@@ -18,3 +18,17 @@ test "the window can quit the program" {
     on(mut p, .Quit)
     assert p.todo.quit && p.todo.tell
 }
+
+test "what does not work is said before what is off" {
+    let p = Panel { choices: Choices { camera_off: .Some(true), microphone_off: .Some(true) }, heard: Heard { from: "mic" } }
+    assert p.camera_state().word == "Off" && p.microphone_state().word == "Off"
+    // Only the noise, and nobody hears it.
+    p.heard.problem = "there is no model"
+    assert p.microphone_state().word == "Off"
+    p.heard = Heard { problem: "PipeWire is not there" }
+    p.report.problem = "there is no camera"
+    for frozen in [false, true] {
+        p.frozen = frozen
+        assert p.camera_state().word == "Not working" && p.microphone_state().word == "Not working"
+    }
+}

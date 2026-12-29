@@ -14,7 +14,7 @@ priv const TOP: f32 = 56.0
 priv const COLORS_READY: [str; 7] = ["#78ff9b", "#00b140", "#0047bb", "#ffffff", "#8a8f98", "#22262c", "#000000"]
 
 /// How one of the two is now.
-priv struct State {
+struct State {
     tone: look.Tone
     word: str
     /// What it means, or what to do in the other programs.
@@ -173,11 +173,12 @@ priv fn sketch_microphone(mut c: ui.canvas.Ctx, ink: ui.Color) {
 }
 
 /// Whether others can see the picture, and what to do for it.
-priv fn Panel.camera_state(p: Panel) -> State {
+fn Panel.camera_state(p: Panel) -> State {
     let r = p.report
+    // Before what the user has chosen: it says why the others get nothing at all.
+    if r.problem != "" { return State { tone: .Bad, word: "Not working", line: sentence(r.problem) } }
     if p.is_off() { return State { tone: .Calm, word: "Off", line: "The other programs get a dark picture." } }
     if p.frozen { return State { tone: .Care, word: "Frozen", line: if p.picture.is_none() { "The other programs get a dark picture." } else { "The other programs go on with this picture." } } }
-    if r.problem != "" { return State { tone: .Bad, word: "Not working", line: sentence(r.problem) } }
     if !r.live { return State { tone: .Calm, word: "Starting", line: "One moment. Some cameras need 20 seconds.", starts: true } }
     let .Some(path) = r.output else { return State { tone: .Care, word: "Only you see it", line: "Your calls cannot see it yet: this computer has no virtual camera." } }
     let name = if p.devices.find({ d => d.path == path }) is .Some(d) { d.name } else { path }
@@ -185,11 +186,12 @@ priv fn Panel.camera_state(p: Panel) -> State {
 }
 
 /// Whether others can hear the microphone, and that there is nothing to do for it.
-priv fn Panel.microphone_state(p: Panel) -> State {
+fn Panel.microphone_state(p: Panel) -> State {
     let h = p.heard
-    if p.is_mute() { return State { tone: .Calm, word: "Off", line: "The other programs hear silence." } }
+    if h.from == "" && h.problem != "" { return State { tone: .Bad, word: "Not working", line: sentence(h.problem) } }
+    if p.is_mute() { return State { tone: .Calm, word: "Off", line: "Programs that use the default microphone hear silence." } }
     let wanted = p.choices.noise ?? NOISE
-    if h.from == "" { return if h.problem == "" { State { tone: .Calm, word: "Starting", line: "One moment…", starts: true } } else { State { tone: .Bad, word: "Not working", line: sentence(h.problem) } } }
+    if h.from == "" { return State { tone: .Calm, word: "Starting", line: "One moment…", starts: true } }
     if h.problem != "" { return State { tone: .Care, word: "Noise not removed", line: sentence(h.problem) } }
     if p.slow {
         let advice = match wanted {

@@ -516,6 +516,12 @@ priv fn Worker.attend(mut w: Worker, place: Place) -> End needs { Machine } fail
             let (seen, flow) = (w.is_seen(), w.flow())
             if seen && flow == .Live { break }
             if flow != .Frozen { w.darken()? }
+            if flow == .Off && w.said != "" {
+                // It does not matter now: the others get the black picture.
+                w.said = ""
+                std.sync.Shared.with_mutex(w.board) { mut b => b.report = Report {} }
+                ring(w.bells.window)
+            }
             v4l2.wait(w.output, w.bells.camera, w.repeat()?)
         }
         // They are looked for once, because that takes longer than to open one of them.
