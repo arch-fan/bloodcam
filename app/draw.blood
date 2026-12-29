@@ -109,11 +109,12 @@ priv fn draw_side(p: Panel, mut v: ui.View<Msg>) {
         .Daily => v.scroll("daily", page) { mut v =>
             draw_card(p, mut v, true) { mut v => draw_camera(p, mut v) }
             draw_card(p, mut v, false) { mut v => draw_microphone(p, mut v) }
-            if p.stays { look.hint(mut v, "stays", "You can close the window: Bloodcam stays in the tray.", look.FAINT) }
+            look.hint(mut v, "stays", if p.tray { "You can close the window: Bloodcam stays in the tray." } else { "You can close the window: Bloodcam goes on working. Open it again from your applications." }, look.FAINT)
         }
         .Settings => v.scroll("settings", page) { mut v =>
             draw_card(p, mut v, true) { mut v => draw_camera_settings(p, mut v) }
             draw_card(p, mut v, false) { mut v => draw_microphone_settings(p, mut v) }
+            look.button(mut v, "quit", quit_words(p.choices, "Quit Bloodcam"), .Quit, look.Button { call: .Quiet })
         }
     }
 }

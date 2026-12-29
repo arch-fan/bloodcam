@@ -92,6 +92,7 @@ fn start(options: Choices, no_window: bool) needs { rvm.Native, v4l2.Native, pip
     // For the thread of the icon. Without a bus it stays empty.
     let bus = std.sync.Channel.new<dbus.Bus>(1)
     defer std.sync.Channel.close_drain(move bus) { move b => b.close() }
+    let alone = false
     try {
         match move enter_session(!no_window)? {
             .Some(b) => match move bus.send(move b) {
@@ -104,7 +105,10 @@ fn start(options: Choices, no_window: bool) needs { rvm.Native, v4l2.Native, pip
             }
         }
     } catch {
-        dbus.Error { doing, message } => std.sys.Stdio.eprintln("$doing: $message. There will be no icon in the tray.")
+        dbus.Error { doing, message } => {
+            std.sys.Stdio.eprintln("$doing: $message. There will be no icon in the tray, and the program ends with its window.")
+            alone = true
+        }
     }
     bus.close()
     let folder = gallery_folder()
@@ -113,7 +117,7 @@ fn start(options: Choices, no_window: bool) needs { rvm.Native, v4l2.Native, pip
 
     let bells = make_bells()?
     let bell = watch([bells.microphone])?
-    let wishes = std.sync.Shared.new_mutex(Wishes { choices: choices.clone(), lost: lost.clone() })
+    let wishes = std.sync.Shared.new_mutex(Wishes { choices: choices.clone(), lost: lost.clone(), alone })
     defer std.sync.Shared.release_mutex(move wishes)
     let board = std.sync.Shared.new_mutex(Board {})
     defer std.sync.Shared.release_mutex(move board)

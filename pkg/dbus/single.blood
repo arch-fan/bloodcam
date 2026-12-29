@@ -32,7 +32,7 @@ pub fn Bus.wake(mut b: Bus, name: str) needs { std.sys.Net } fails { Error } {
 }
 
 /// Waits for the answer of the bus itself.
-priv fn Bus.ask(mut b: Bus, m: Message) -> Message needs { std.sys.Net } fails { Error } {
+fn Bus.ask(mut b: Bus, m: Message) -> Message needs { std.sys.Net } fails { Error } {
     let asked = b.send(m)?
     b.wait(true)?
     loop {

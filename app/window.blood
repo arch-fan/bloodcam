@@ -32,6 +32,7 @@ enum Msg {
     MicrophoneOn { to: bool }
     /// Leaves the picture that the others see as it is, or lets it go on.
     Freeze { to: bool }
+    Quit
     Camera { index: u64 }
     Mode { index: u64 }
     Model { index: u64 }
@@ -53,8 +54,8 @@ struct Panel {
     /// Whether the sound comes too late, by the last [[Count]].
     slow: bool = false
     count: Option<Count> = .None
-    /// Whether the program goes on when the window is closed.
-    stays: bool = false
+    /// Whether there is an icon in the tray.
+    tray: bool = false
     icon: ui.ImageId = ui.ImageId.none()
     page: Page = .Daily
     menu: Menu = .None
@@ -93,6 +94,7 @@ struct Todo {
     /// The worker has to be told of the choices.
     tell: bool = false
     freeze: Option<bool> = .None
+    quit: bool = false
     /// Look again at which cameras there are.
     list: bool = false
     choose: bool = false
@@ -167,6 +169,7 @@ priv fn on(mut p: Panel, move msg: Msg) {
         .CameraOn { to } => p.choices.camera_off = .Some(!to)
         .MicrophoneOn { to } => p.choices.microphone_off = .Some(!to)
         .Freeze { to } => p.todo.freeze = .Some(to)
+        .Quit => p.todo.quit = true
         // By its id, because two can have the same name.
         .Engine { index } => {
             let ids: Vec<str> = [SAVE, FAST]
@@ -311,7 +314,7 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
         if todo.look {
             hush(bells.window)
             let (over, version) = std.sync.Shared.with_mutex(wishes) { mut w =>
-                p.stays = w.icon
+                p.tray = w.icon
                 p.frozen = w.frozen
                 (w.quit || w.open, w.version)
             }
@@ -383,6 +386,7 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
                 w.choices = p.choices.merge(agreed, w.choices)
                 p.choices = w.choices.clone()
                 if todo.freeze is .Some(to) { w.frozen = to }
+                if todo.quit { w.quit = true }
             }
             agreed = p.choices.clone()
             changed = true

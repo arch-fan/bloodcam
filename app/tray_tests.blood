@@ -95,6 +95,14 @@ test "the marks of the menu say what is on, and what does nothing now cannot be 
     assert marks_of(Wishes { choices: Choices { microphone_off: .Some(true) } }) == ([true, false, true, false, true], [VOICE])
 }
 
+test "to quit says that the microphone goes on, when it is off" {
+    for off in [false, true] {
+        let all = entries(Wishes { choices: Choices { microphone_off: .Some(off) } })
+        assert all.len() == QUIT + 1
+        assert all[QUIT] is .Text(text) && text == if off { "Quit and turn the microphone on" } else { "Quit" }
+    }
+}
+
 test "each state has an icon of its own" {
     let icons: Vec<tray.Icon> = []
     for off in [false, true] {

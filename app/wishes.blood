@@ -18,9 +18,11 @@ struct Wishes {
     quit: bool = false
     /// Why what was chosen the last time is not used, until a window says it, or nothing.
     lost: str = ""
-    /// Whether a desktop shows the icon. Only the tray says it. Without the icon nobody could find the
-    /// program once its window is closed.
+    /// Whether a desktop shows the icon. Only the tray says it. Without the icon the user has to be told that the
+    /// program goes on when its window is closed.
     icon: bool = false
+    /// Whether there is no D-Bus, and then nobody can ask for the window. The tray says it when it loses it.
+    alone: bool = false
 }
 
 /// What the others get of the camera.

@@ -12,3 +12,9 @@ test "a camera that is in use can be seen in the list, and choosing it leaves th
     p.devices = [p.devices[0].clone()]
     assert p.device() == .Some(0)
 }
+
+test "the window can quit the program" {
+    let p = Panel { choices: Choices {} }
+    on(mut p, .Quit)
+    assert p.todo.quit && p.todo.tell
+}

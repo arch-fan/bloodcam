@@ -24,7 +24,10 @@ fn show_icon(bus: std.sync.Channel<dbus.Bus>, wishes: view std.sync.Shared<std.s
         Problem { text } => std.sys.Stdio.eprintln(text)
         dbus.Error { doing, message } => std.sys.Stdio.eprintln("the icon in the tray: $doing: $message")
     }
-    let _ = change(wishes, bells) { mut w => w.icon = false }
+    let _ = change(wishes, bells) { mut w =>
+        w.icon = false
+        w.alone = true
+    }
 }
 
 priv fn follow_tray(bus: std.sync.Channel<dbus.Bus>, wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, bells: Bells) needs { std.os.EpollSys, std.sys.Net } fails { Problem, std.sync.ChannelClosed, dbus.Error } {
@@ -90,9 +93,12 @@ priv fn entries(w: Wishes) -> Vec<tray.Entry> {
         .Check { text: "Microphone", on: microphone, enabled: true }
         .Check { text: "Remove the noise", on: removes_noise(c), enabled: microphone }
         .Separator
-        .Text("Quit")
+        .Text(quit_words(c, "Quit"))
     ]
 }
+
+/// What it is to quit, or `plain` when that changes nothing: without this program the calls hear the microphone.
+fn quit_words(c: Choices, plain: str) -> str { if c.microphone_off == .Some(true) { "Quit and turn the microphone on" } else { plain.clone() } }
 
 /// The eye is closed while the others do not see the user live, and there is a point while they do not hear them.
 priv fn icon_of(w: Wishes) -> tray.Icon fails { Problem } {
