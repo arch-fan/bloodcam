@@ -25,33 +25,9 @@ buildBloodPackage {
   # The flake does it apart, so that who installs it does not wait for the tests.
   doCheck = false;
   env.BLOOD_CC = "${native.cc}/bin/clang";
-  nativeBuildInputs = [
-    pkgs.copyDesktopItems
-    pkgs.makeWrapper
-  ];
-  desktopItems = [
-    (pkgs.makeDesktopItem {
-      # The name that the window gives itself, so that the desktop finds its icon.
-      name = "bloodcam";
-      desktopName = "Bloodcam";
-      comment = "Clean camera and microphone for your calls";
-      exec = "bloodcam";
-      icon = "bloodcam";
-      categories = [
-        "AudioVideo"
-        "Video"
-      ];
-      keywords = [
-        "webcam"
-        "camera"
-        "background"
-        "blur"
-        "microphone"
-        "noise"
-      ];
-    })
-  ];
+  nativeBuildInputs = [ pkgs.makeWrapper ];
   postInstall = ''
+    install -D -m 644 ${../assets/bloodcam.desktop} $out/share/applications/bloodcam.desktop
     mkdir -p $out/share/icons
     cp -r --no-preserve=mode ${../assets/hicolor} $out/share/icons/hicolor
     install -Dm644 -t $out/share/bloodcam/fonts ${../assets/fonts}/*.ttf ${../assets/fonts}/*.txt

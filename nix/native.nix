@@ -3,16 +3,8 @@
 let
   inherit (pkgs) lib;
   llvm = pkgs.llvmPackages;
-  # With https://github.com/gfx-rs/wgpu-native/pull/650, which nobody has merged yet. Without it the
-  # library ends the program when a GPU disappears.
   wgpu-native = pkgs.wgpu-native.overrideAttrs (old: {
-    patches = old.patches or [ ] ++ [
-      (pkgs.fetchpatch {
-        url = "https://github.com/gfx-rs/wgpu-native/compare/418b61e84a87cfb3230f11f89ec7230b43dd6f8d...f5a76d821b19a01298cb65108b0c3e4f8d4b7aa0.diff";
-        includes = [ "src/lib.rs" ];
-        hash = "sha256-ZOzYRzJ6lh8s2x00VhJU150iN4txE2Rh/1gxLkFKdPc=";
-      })
-    ];
+    patches = old.patches or [ ] ++ [ ../packaging/wgpu-native.patch ];
   });
   # What pkg/ui, pkg/wgpu, pkg/npu and pkg/pipewire compile and link against.
   libs = with pkgs; [

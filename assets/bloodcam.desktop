@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Bloodcam
+Comment=Clean camera and microphone for your calls
+Exec=bloodcam
+Icon=bloodcam
+Categories=AudioVideo;Video;
+Keywords=webcam;camera;background;blur;microphone;noise;
