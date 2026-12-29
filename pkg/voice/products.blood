@@ -110,13 +110,11 @@ fn Products.run_on(l: Products, native: bool, x: [f32], mut whole: Whole, mut y:
     let first = 0u64
     while first < rows {
         let some = std.num.min(most, rows - first)
-        for g in 0..some * l.groups {
-            let at = first * n + g * l.ins
-            if l.small {
-                let (lowest, scale) = round_to_bytes(x[at..at + l.ins], mut whole.pairs[g * words..g * words + words])
-                whole.lowest[g] = lowest
-                whole.scales[g] = scale
-            } else {
+        if l.small {
+            Native.round(x[first * n..(first + some) * n], some * l.groups, words, mut whole.pairs, mut whole.scales, mut whole.lowest)
+        } else {
+            for g in 0..some * l.groups {
+                let at = first * n + g * l.ins
                 whole.scales[g] = round(x[at..at + l.ins], mut whole.pairs[g * words..g * words + words])
             }
         }

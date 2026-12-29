@@ -31,14 +31,15 @@ priv fn shrink_tile(tile: [Part], mut to: Vec<Part>) {
     for word in 0..n / 4 {
         let of = [0u8; 256]
         for k in 0..256 {
-            // As `join_four` leaves them.
-            let (j, i) = (k / 4, word / 4 * 16 + word % 4 + k % 2 * 8 + k % 4 / 2 * 4)
+            // As `round` in `dot.c` leaves them.
+            let (j, i) = (k / 4, word / 4 * 16 + word % 4 * 2 + k % 4 / 2 + k % 2 * 8)
             let w = (whole_weight(tile, i, j) * less[j]).round()
             of[k] = (w.to_i32() & 255).to_u8()
-            ones[j] += w * steps[j]
+            ones[j] += w
         }
         words.push(Part { of: of })
     }
+    for j in 0..64 { ones[j] = ones[j] * steps[j] }
     to.push(bytes(steps))
     to.push(tile[1].clone())
     to.push(bytes(ones))
@@ -55,50 +56,4 @@ priv fn floats(p: Part) -> [f32; 64] {
     let x = [0.0f32; 64]
     for z in 0..8 { store(std.simd.f32x8.load(p.of, z * 32), mut x, z) }
     x
-}
-
-/// `x` as whole numbers from 0 to 255, four in each word. Gives the lowest number, and what one of the whole ones is worth.
-@inline(always)
-priv fn round_to_bytes(x: [f32], mut words: [u32]) -> (f32, f32) {
-    let (lowest, highest) = ends(x)
-    let range = std.num.max(highest - lowest, 1.0e-30)
-    let (from, scale) = (std.simd.f32x8.splat(lowest), std.simd.f32x8.splat(255.0 / range))
-    // As in `round`.
-    let whole = std.simd.f32x8.splat(12582912.0)
-    for i in 0..x.len() / 16 {
-        let c = x[i * 16..i * 16 + 16]
-        let a = std.simd.f32x8.to_array(std.simd.f32x8.fma(load(c, 0) - from, scale, whole))
-        let b = std.simd.f32x8.to_array(std.simd.f32x8.fma(load(c, 1) - from, scale, whole))
-        join_four(a, b, mut words[i * 4..i * 4 + 4])
-    }
-    (lowest, range * (1.0 / 255.0))
-}
-
-/// The lowest number and the highest. Those of `std` take one by one the eight of a vector, and take as long as the rest.
-@inline(always)
-priv fn ends(x: [f32]) -> (f32, f32) {
-    let first = load(x, 0)
-    let (high, low) = ([first, first], [std.simd.f32x8.neg(first), std.simd.f32x8.neg(first)])
-    for i in 0..x.len() / 16 {
-        let c = x[i * 16..i * 16 + 16]
-        for z in 0..2 {
-            high[z] = std.simd.f32x8.max(high[z], load(c, z))
-            low[z] = std.simd.f32x8.max(low[z], std.simd.f32x8.neg(load(c, z)))
-        }
-    }
-    let h = std.simd.f32x8.to_array(std.simd.f32x8.max(high[0], high[1]))
-    let l = std.simd.f32x8.to_array(std.simd.f32x8.max(low[0], low[1]))
-    let a = highest_of([h[0], h[1], h[2], h[3], l[0], l[1], l[2], l[3]], [h[4], h[5], h[6], h[7], l[4], l[5], l[6], l[7]])
-    let b = highest_of(a, [a[2], a[3], a[2], a[3], a[6], a[7], a[6], a[7]])
-    let c = highest_of(b, [b[1], b[1], b[1], b[1], b[5], b[5], b[5], b[5]])
-    (-c[4], c[0])
-}
-
-@inline(always)
-priv fn highest_of(a: [f32; 8], b: [f32; 8]) -> [f32; 8] { std.simd.f32x8.to_array(std.simd.f32x8.max(std.simd.f32x8.from_array(a), std.simd.f32x8.from_array(b))) }
-
-/// In a word, the numbers that are eight and four after each other: so few things have to be moved inside a vector.
-@inline(always)
-priv fn join_four(a: [f32; 8], b: [f32; 8], mut words: [u32]) {
-    for z in 0..4 { words[z] = (a[z].to_bits() & 255) | ((b[z].to_bits() & 255) << 8) | ((a[z + 4].to_bits() & 255) << 16) | (b[z + 4].to_bits() << 24) }
 }

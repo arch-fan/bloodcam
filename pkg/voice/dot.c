@@ -86,6 +86,38 @@ int bloodcam_voice_level(void) {
     return __builtin_cpu_supports("avxvnni") || (__builtin_cpu_supports("avx512vnni") && __builtin_cpu_supports("avx512vl")) ? 2 : 1;
 }
 
+/// Rows of numbers as whole ones, four in each word: from 0, which is the lowest of the row, to 255, the highest. `scales` gets
+/// what one of the whole ones is worth. A word has a number, the one that is eight after it, and the next ones of both: so
+/// they are joined with the fewest instructions.
+__attribute__((target("avx2,fma"))) void bloodcam_voice_round(const float *x, uint64_t rows, uint64_t words, uint32_t *to, float *scales, float *lowest) {
+    for (uint64_t r = 0; r < rows; r++, x += words * 4, to += words) {
+        __m256 high[2] = { _mm256_loadu_ps(x), _mm256_loadu_ps(x + 8) }, low[2] = { high[0], high[1] };
+        for (uint64_t i = 16; i < words * 4; i += 16)
+            for (int z = 0; z < 2; z++) {
+                __m256 v = _mm256_loadu_ps(x + i + z * 8);
+                high[z] = _mm256_max_ps(high[z], v);
+                low[z] = _mm256_min_ps(low[z], v);
+            }
+        __m256 h = _mm256_max_ps(high[0], high[1]), l = _mm256_min_ps(low[0], low[1]);
+        __m128 most = _mm_max_ps(_mm256_castps256_ps128(h), _mm256_extractf128_ps(h, 1)), least = _mm_min_ps(_mm256_castps256_ps128(l), _mm256_extractf128_ps(l, 1));
+        most = _mm_max_ps(most, _mm_movehl_ps(most, most));
+        least = _mm_min_ps(least, _mm_movehl_ps(least, least));
+        most = _mm_max_ss(most, _mm_movehdup_ps(most));
+        least = _mm_min_ss(least, _mm_movehdup_ps(least));
+        float range = _mm_cvtss_f32(_mm_max_ss(_mm_sub_ss(most, least), _mm_set_ss(1e-30f)));
+        lowest[r] = _mm_cvtss_f32(least);
+        scales[r] = range * (1.0f / 255.0f);
+        // Added to this, a number is left whole in the low bits.
+        __m256 from = _mm256_broadcastss_ps(least), scale = _mm256_set1_ps(255.0f / range), whole = _mm256_set1_ps(12582912.0f);
+        for (uint64_t i = 0; i < words * 4; i += 16) {
+            __m256i a = _mm256_castps_si256(_mm256_fmadd_ps(_mm256_sub_ps(_mm256_loadu_ps(x + i), from), scale, whole));
+            __m256i b = _mm256_castps_si256(_mm256_fmadd_ps(_mm256_sub_ps(_mm256_loadu_ps(x + i + 8), from), scale, whole));
+            __m256i pairs = _mm256_blend_epi16(a, _mm256_slli_epi32(b, 16), 0xaa);
+            _mm_storeu_si128((__m128i *)(to + i / 4), _mm_packus_epi16(_mm256_castsi256_si128(pairs), _mm256_extracti128_si256(pairs, 1)));
+        }
+    }
+}
+
 /// `y = weights * x + bias` for each row of `x`, whose groups have `words` words of two numbers, or of four `bytes`. The weights
 /// are in `tiles` of 64 outputs, one after the other, and `of` says the group of each quarter of the outputs of each one.
 __attribute__((target("avx2,fma"))) void bloodcam_voice_product(bool bytes, const void *tile, uint64_t tiles, uint64_t words, const uint32_t *x,
@@ -102,6 +134,8 @@ __attribute__((target("avx2,fma"))) void bloodcam_voice_product(bool bytes, cons
 #else
 
 int bloodcam_voice_level(void) { return 0; }
+
+void bloodcam_voice_round(const float *x, uint64_t rows, uint64_t words, uint32_t *to, float *scales, float *lowest) {}
 
 void bloodcam_voice_product(bool bytes, const void *tile, uint64_t tiles, uint64_t words, const uint32_t *x, uint64_t groups, uint64_t rows,
     const uint64_t *of, const float *scales, const float *lowest, float least, float *y) {}
