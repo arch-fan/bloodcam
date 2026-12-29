@@ -475,6 +475,19 @@ priv fn Worker.complain(mut w: Worker, text: str) needs { std.sys.Stdio, std.os.
     ring(w.bells.window)
 }
 
+/// Waits for `millis` or until the user changes something, and the others go on with the last picture.
+priv fn Worker.rest(mut w: Worker, place: Place, millis: i32) needs { v4l2.Native, std.sys.Clock, std.os.EpollSys } fails { v4l2.Error } {
+    let version = std.sync.Shared.with_mutex(w.wishes) { mut x => x.version }
+    let end = std.sys.Clock.now() + millis.to_u64() * 1_000_000
+    while w.is_over(place) is .None && std.sync.Shared.with_mutex(w.wishes, { mut x => x.version }) == version {
+        let left = end.saturating_sub(std.sys.Clock.now())
+        if left == 0 { return }
+        let _ = w.is_seen()
+        v4l2.wait(w.output, w.bells.camera, std.num.min(w.repeat()?, (left / 1_000_000 + 1).to_i32()))
+        hush(w.bells.camera)
+    }
+}
+
 /// Whether the user has quit, and whether the camera has to be another one than that of `place`.
 priv fn Worker.is_over(w: Worker, place: Place) -> Option<End> {
     let (quit, now) = std.sync.Shared.with_mutex(w.wishes) { mut x => (x.quit, place_of(x.choices)) }
@@ -515,9 +528,9 @@ priv fn Worker.attend(mut w: Worker, place: Place) -> End needs { Machine } fail
             let .Some(stage) = w.open(path, mode, eye, place)? else { continue }
             defer stage.close()
             let end = w.work(mut stage, place, eye)?
-            if end != .Alone { return end }
-            // A window that opens later has to wait for a new one.
+            // The next picture has to be waited for, also after a change of size and in a window that opens later.
             std.sync.Shared.with_mutex(w.board) { mut b => b.report = Report {} }
+            if end != .Alone { return end }
             w.said = ""
             continue
         } catch {
@@ -534,7 +547,7 @@ priv fn Worker.attend(mut w: Worker, place: Place) -> End needs { Machine } fail
         }
         w.darken()?
         w.complain(text)
-        v4l2.wait(w.output, w.bells.camera, SOON)
+        w.rest(place, SOON)?
         // It can have been plugged in again with another number. Another camera never takes its place by itself:
         // nobody expects that one to be on.
         let name = devices[device].name
