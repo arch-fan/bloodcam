@@ -10,9 +10,9 @@ of AVX-512: there Best counts with 8 bits, and Good with 16.
 
 | Level | Network | Delay | 10 ms of sound take | With ONNX Runtime |
 | --- | --- | --- | --- | --- |
-| Light | DeepFilterNet3 | 30 ms | 0.30 / 0.54 ms | 0.68 / 1.34 ms |
-| Good | DPDFNet2 | 50 ms | 0.70 / 1.29 ms | 1.74 / 3.83 ms |
-| Best | DPDFNet8 | 50 ms | 1.21 / 2.38 ms | 4.39 / 9.58 ms |
+| Light | DeepFilterNet3 | 30 ms | 0.28 / 0.35 ms | 0.68 / 1.34 ms |
+| Good | DPDFNet2 | 50 ms | 0.66 / 1.08 ms | 1.74 / 3.83 ms |
+| Best | DPDFNet8 | 50 ms | 0.99 / 1.88 ms | 4.39 / 9.58 ms |
 
 The two times are those of a performance core and of an efficiency core of a Core Ultra 5 125U, which has
 AVX-VNNI, with one hop each 10 ms as in a call. PipeWire adds some delay of its own: **Noise** in the window says how much it is in all.
