@@ -46,11 +46,28 @@ fn live(at_once: bool, named: [str], folder: str, places: [str], wishes: view st
     }
 }
 
+/// How long it waits for the desktop to show something, in nanoseconds. Meanwhile the window cannot be opened.
+priv const SHOWN: u64 = 2_000_000_000
+
 /// Says something on the desktop, for who does not see what the program writes.
-priv fn notify(title: str, text: str) needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Stdio } {
+priv fn notify(title: str, text: str) needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Stdio, std.sys.Clock, std.os.EpollSys } {
     try {
         let bus = dbus.Bus.open()?
         defer bus.close()
-        bus.notify(dbus.Note { name: "Bloodcam", icon: "bloodcam", title: title.clone(), text: text.clone() })?
-    } catch { dbus.Error { doing, message } => std.sys.Stdio.eprintln("$doing: $message") }
+        let asked = bus.notify(dbus.Note { name: "Bloodcam", icon: "bloodcam", title: title.clone(), text: text.clone() })?
+        let (watched, end) = (watch([bus.fd()])?, std.sys.Clock.now() + SHOWN)
+        loop {
+            if bus.read()? is .Some(m) {
+                if m.reply_to == asked && m.kind == dbus.ERROR { std.sys.Stdio.eprintln("this desktop does not show notifications") }
+                if m.reply_to == asked { return }
+                continue
+            }
+            let left = end.saturating_sub(std.sys.Clock.now())
+            if left == 0 { return }
+            sleep(watched, (left / 1_000_000 + 1).to_i32())
+        }
+    } catch {
+        dbus.Error { doing, message } => std.sys.Stdio.eprintln("$doing: $message")
+        Problem { text: why, .. } => std.sys.Stdio.eprintln(why)
+    }
 }
