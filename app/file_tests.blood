@@ -109,6 +109,20 @@ test "an option goes before what was left, and that before the settings" {
     }
 }
 
+test "who has chosen nothing gets the camera that is right for almost everybody" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.set("HOME", "/home/new")
+        let (c, _) = gather(Choices {}, gallery_folder())?
+        assert written(c) == ""
+        assert place_of(c) == Place { camera: .None, mode: .None, output: .None }
+        assert eye_of(c) == Eye { framing: .Auto, model: .None, engine: .None }
+        assert model_name(pick_model(["/a/rvm_resnet50_fp32.onnx", "/a/rvm_mobilenetv3_fp32.onnx"], c.model)?) == "mobilenetv3"
+        assert look_of(c)? == Look { background: .Blur, view: .Composition, blur: 50, color: read_color(GREEN)? }
+        // Both are on, and nothing is frozen.
+        assert Wishes { choices: c.clone() }.flow() == .Live && c.microphone_off is .None
+    }
+}
+
 test "a picture of the settings is looked for from their file, or from the home of the user" {
     provide { std.sys.MemFs, std.sys.Env.Test } {
         std.sys.Env.Test.set("HOME", "/home/a")
