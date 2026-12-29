@@ -1,0 +1,127 @@
+namespace dbus
+
+/// A bus of which this test is the other end: the socket that gives what the program writes, and takes what
+/// it is to read.
+priv fn meet() -> (Bus, std.os.Fd) needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Unix } fails { Error, std.sys.IoError } {
+    let folder = std.r#test.TempDir.with_prefix("dbus")?
+    defer std.r#test.TempDir.close_quiet(move folder)
+    let path = folder.join("socket")?
+    let listener = std.sys.Unix.listen(path, 1)?
+    defer std.sys.Net.close_quiet(move listener)
+    let bus = provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("DBUS_SESSION_BUS_ADDRESS", "tcp:host=localhost;unix:guid=5,path=$path")
+        Bus.open()?
+    }
+    errdefer bus.close()
+    (move bus, std.sys.Unix.accept(listener)?)
+}
+
+/// What a bus says before the first message.
+priv const WELCOME: str = "DATA\r\nOK 0123456789abcdef\r\n"
+
+priv fn text_of(m: Option<Message>) -> str {
+    if m is .Some(x) { read_text(mut std.bytes.Reader.new(x.body)) ?? "no text" } else { "no message" }
+}
+
+priv fn a_signal(text: str) -> std.bytes.Bytes {
+    let m = Message.signal("/a", "b.c", "D")
+    m.add(text)
+    m.write(1)
+}
+
+test "a bus says hello, and gives the messages in order however they are cut" {
+    provide { std.sys.Host } {
+        let (bus, other) = meet()?
+        defer bus.close()
+        defer std.sys.Net.close_quiet(move other)
+        let hello = std.bytes.Bytes.new()
+        let _ = std.sys.Net.recv_upto(other, mut hello, 65536)?
+        assert hello.view_of()[0..1] == b"\0" && std.bytes.of_str("AUTH EXTERNAL\r\n") == hello.view_of()[1..16].to_vec()
+        assert bus.read()? is .None
+
+        let all = std.bytes.Bytes.new()
+        all.push_str(WELCOME)
+        for text in ["one", "two", "three"] { all.push_bytes(a_signal(text)) }
+        let heard: Vec<str> = []
+        for i in 0..all.len() {
+            std.sys.Net.send(other, all.view_of()[i..i + 1])?
+            if bus.read()? is .Some(m) { heard.push(text_of(.Some(m))) }
+        }
+        assert heard == ["one", "two", "three"]
+    }
+}
+
+test "a message that cannot be read is passed over, and the next one is heard" {
+    provide { std.sys.Host } {
+        let (bus, other) = meet()?
+        defer bus.close()
+        defer std.sys.Net.close_quiet(move other)
+        std.sys.Net.send(other, std.bytes.of_str(WELCOME))?
+        // The first field says that its text is longer than the whole message.
+        let bad = a_signal("bad")
+        bad.put_u32_le(20, 5000)
+        std.sys.Net.send(other, bad)?
+        std.sys.Net.send(other, a_signal("good"))?
+        assert text_of(bus.read()?) == "good"
+    }
+}
+
+test "a message that is too large is passed over without keeping it" {
+    provide { std.sys.Host } {
+        let (bus, other) = meet()?
+        defer bus.close()
+        defer std.sys.Net.close_quiet(move other)
+        std.sys.Net.send(other, std.bytes.of_str(WELCOME))?
+        let head = a_signal("")
+        let size = 17 * 1024 * 1024u32
+        head.put_u32_le(4, size)
+        let left = head.len() - 5 + size.to_u64()
+        std.sys.Net.send(other, head.view_of()[0..head.len()])?
+        left -= head.len()
+        let part: Vec<u8> = Vec.filled(65536, 7)
+        while left > 0 {
+            let n = std.num.min(left, part.len())
+            std.sys.Net.send(other, part.view_of()[0..n])?
+            left -= n
+            assert bus.read()? is .None
+            assert bus.inbox.len() <= 65536
+        }
+        std.sys.Net.send(other, a_signal("after"))?
+        assert text_of(bus.read()?) == "after"
+    }
+}
+
+test "who has the name of the program is asked to the bus" {
+    provide { std.sys.Host } {
+        for (code, free) in [(1u32, true), (3u32, false)] {
+            let (bus, other) = meet()?
+            defer bus.close()
+            defer std.sys.Net.close_quiet(move other)
+            // The answers of the bus are there before the questions: the first one is to its hello.
+            std.sys.Net.send(other, std.bytes.of_str(WELCOME))?
+            for asked in [1u32, 2] {
+                let answer = Message { kind: REPLY, reply_to: asked }
+                if asked == 2 { answer.add(code) }
+                std.sys.Net.send(other, answer.write(asked))?
+            }
+            assert bus.claim("a.b")? == free
+        }
+    }
+}
+
+test "a bus that does not let us in, or that goes away, is an error that says so" {
+    provide { std.sys.Host } {
+        for (said, message) in [("REJECTED EXTERNAL\r\n", "D-Bus does not let us in"), (WELCOME, "D-Bus closed the connection")] {
+            let (bus, other) = meet()?
+            defer bus.close()
+            let sent = try {
+                // A socket that is closed with something to read breaks the connection, and a bus reads all.
+                let _ = std.sys.Net.recv_upto(other, mut std.bytes.Bytes.new(), 65536)?
+                std.sys.Net.send(other, std.bytes.of_str(said))?
+            }
+            std.sys.Net.close_quiet(move other)
+            assert sent.is_ok()
+            assert (try bus.read()).err() == .Some(Error { doing: TALKING, message: message.clone() })
+        }
+    }
+}

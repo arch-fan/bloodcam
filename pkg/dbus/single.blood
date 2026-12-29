@@ -1,0 +1,48 @@
+/// A program that runs once in each session: the first one has its name on the bus, and one that is started
+/// later asks it to show itself.
+namespace dbus
+
+/// The interface with which a desktop, or another start of the program, asks it to show itself: the call is
+/// `Activate`.
+pub const APPLICATION: str = "org.freedesktop.Application"
+
+/// Takes `name` for this program, and answers whether it was free. This is for the start: what came before
+/// is lost, and it waits for the bus, which answers at once.
+pub fn Bus.claim(mut b: Bus, name: str) -> bool needs { std.sys.Net } fails { Error } {
+    let m = Message.call(BUS, "RequestName")
+    m.add(name)
+    // Not to wait in a queue until it is free.
+    let now: u32 = 4
+    m.add(now)
+    let answer = b.ask(m)?
+    let r = std.bytes.Reader.new(answer.body)
+    read_number(mut r)? == 1
+}
+
+/// Asks the program that has `name` to show itself. When this comes back the question is on its way, also if
+/// this program ends.
+pub fn Bus.wake(mut b: Bus, name: str) needs { std.sys.Net } fails { Error } {
+    let path = "/${name.replace(".", "/").replace("-", "_")}"
+    let m = Message.call(Target { name: name.clone(), path, interface: APPLICATION }, "Activate")
+    // What the desktop would say of where the user clicked.
+    m.add(Properties.new())
+    let _ = b.send(m)?
+    // The bus takes the messages in order.
+    let _ = b.ask(Message.call(BUS, "GetId"))?
+}
+
+/// Waits for the answer of the bus itself.
+priv fn Bus.ask(mut b: Bus, m: Message) -> Message needs { std.sys.Net } fails { Error } {
+    let asked = b.send(m)?
+    b.wait(true)?
+    loop {
+        let .Some(answer) = b.read()? else { continue }
+        if answer.reply_to != asked { continue }
+        if answer.kind == ERROR {
+            let r = std.bytes.Reader.new(answer.body)
+            fail Error { doing: "asking D-Bus for a name", message: read_text(mut r)? }
+        }
+        b.wait(false)?
+        return answer
+    }
+}

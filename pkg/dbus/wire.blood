@@ -1,0 +1,254 @@
+/// How D-Bus writes values: each type has a signature, and starts at a multiple of its alignment.
+namespace dbus
+
+/// A type that a message can carry. A struct derives it.
+@deriver(dbus.derive_wire, uses: [dbus.align])
+pub trait Wire {
+    fn signature() -> str
+    fn alignment() -> u64
+    fn write(v: Self, mut to: std.bytes.Bytes)
+}
+
+/// Fills with zeros until the next value can start.
+pub fn align(mut to: std.bytes.Bytes, step: u64) { while to.len() % step != 0 { to.push_byte(0) } }
+
+impl Wire for u8 {
+    fn signature() -> str { "y" }
+    fn alignment() -> u64 { 1 }
+    fn write(v: Self, mut to: std.bytes.Bytes) { to.push_byte(v) }
+}
+
+impl Wire for u32 {
+    fn signature() -> str { "u" }
+    fn alignment() -> u64 { 4 }
+    fn write(v: Self, mut to: std.bytes.Bytes) {
+        align(mut to, 4)
+        to.push_u32_le(v)
+    }
+}
+
+impl Wire for i32 {
+    fn signature() -> str { "i" }
+    fn alignment() -> u64 { 4 }
+    fn write(v: Self, mut to: std.bytes.Bytes) { Wire.write<u32>(v.to_u32(), mut to) }
+}
+
+impl Wire for bool {
+    fn signature() -> str { "b" }
+    fn alignment() -> u64 { 4 }
+    fn write(v: Self, mut to: std.bytes.Bytes) { Wire.write<u32>(if v { 1 } else { 0 }, mut to) }
+}
+
+impl Wire for str {
+    fn signature() -> str { "s" }
+    fn alignment() -> u64 { 4 }
+    fn write(v: Self, mut to: std.bytes.Bytes) {
+        Wire.write<u32>(v.len().to_u32(), mut to)
+        to.push_str(v)
+        to.push_byte(0)
+    }
+}
+
+/// The name of an object.
+pub struct Path { pub text: str }
+
+impl Wire for Path {
+    fn signature() -> str { "o" }
+    fn alignment() -> u64 { 4 }
+    fn write(v: Self, mut to: std.bytes.Bytes) { Wire.write(v.text, mut to) }
+}
+
+/// The types of some values.
+struct Signature { text: str }
+
+impl Wire for Signature {
+    fn signature() -> str { "g" }
+    fn alignment() -> u64 { 1 }
+    fn write(v: Self, mut to: std.bytes.Bytes) {
+        to.push_byte(v.text.len().to_u8())
+        to.push_str(v.text)
+        to.push_byte(0)
+    }
+}
+
+impl<T: Wire> Wire for Vec<T> {
+    fn signature() -> str { "a${Wire.signature<T>()}" }
+    fn alignment() -> u64 { 4 }
+    fn write(v: Self, mut to: std.bytes.Bytes) {
+        let start = open_array(mut to, Wire.alignment<T>())
+        for x in v { Wire.write(x, mut to) }
+        close_array(mut to, start)
+    }
+}
+
+/// An array is its size in bytes and its items. The size is only known at the end.
+@derive(Copy)
+struct Start { size: u64, items: u64 }
+
+fn open_array(mut to: std.bytes.Bytes, alignment: u64) -> Start {
+    Wire.write<u32>(0, mut to)
+    let size = to.len() - 4
+    align(mut to, alignment)
+    Start { size, items: to.len() }
+}
+
+fn close_array(mut to: std.bytes.Bytes, start: Start) { to.put_u32_le(start.size, (to.len() - start.items).to_u32()) }
+
+/// A value that says its own type.
+fn write_variant<T: Wire>(mut to: std.bytes.Bytes, v: T) {
+    Wire.write(Signature { text: Wire.signature<T>() }, mut to)
+    Wire.write(v, mut to)
+}
+
+/// The same inside of another value.
+@derive(Copy)
+pub struct Any<T> { pub value: T }
+
+impl<T: Wire> Wire for Any<T> {
+    fn signature() -> str { "v" }
+    fn alignment() -> u64 { 1 }
+    fn write(v: Self, mut to: std.bytes.Bytes) { write_variant(mut to, v.value) }
+}
+
+/// Names with values of any type, which is how programs give options and properties.
+pub struct Properties {
+    priv bytes: std.bytes.Bytes
+    /// The only one that is wanted, which is kept without its name.
+    priv only: Option<str> = .None
+}
+
+pub fn Properties.new() -> Properties { Properties { bytes: std.bytes.Bytes.new() } }
+
+pub fn Properties.put<T: Wire>(mut p: Properties, name: str, v: T) {
+    if p.only is .Some(wanted) {
+        if wanted != name { return }
+    } else {
+        align(mut p.bytes, 8)
+        Wire.write(name, mut p.bytes)
+    }
+    write_variant(mut p.bytes, v)
+}
+
+impl Wire for Properties {
+    fn signature() -> str { "a{sv}" }
+    fn alignment() -> u64 { 4 }
+    fn write(v: Self, mut to: std.bytes.Bytes) {
+        let start = open_array(mut to, 8)
+        // They were written from a multiple of 8, and here they start at another one.
+        to.push_bytes(v.bytes)
+        close_array(mut to, start)
+    }
+}
+
+/// A struct is its fields one after another, from a multiple of 8.
+@budget(max_steps: 500000)
+pub fn derive_wire(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    let std.meta.DefShape.Struct { .. } = info.shape else {
+        fail std.meta.Refused { field: "", reason: "dbus.Wire can only be derived for a struct" }
+    }
+    let b = std.meta.builder(s)
+    let wire = s.trait_def
+    let align = std.meta.declared_use(s, "dbus.align")?
+    let v = std.meta.param(mut b, 0)
+    let to = std.meta.param(mut b, 1)
+    let types: Vec<std.meta.Expr> = [std.meta.str_lit(mut b, "(")]
+    let steps: Vec<std.meta.Step> = [std.meta.Step.Do { expr: quote { $align(mut $to, 8) } }]
+    for f in s.fields() {
+        let field = f.name.clone()
+        types.push(std.meta.trait_call_typed(mut b, wire, "signature", [f.ty], []))
+        steps.push(std.meta.Step.Do { expr: quote { $wire.write($v.$field, mut $to) } })
+    }
+    types.push(std.meta.str_lit(mut b, ")"))
+    let unit = quote { () }
+    let body = std.meta.seq(mut b, steps, unit)
+    std.meta.emit(b, [
+        std.meta.ImplFn { name: "signature", overflow: .Default, body: quote { std.text.join([..$types], "") } }
+        std.meta.ImplFn { name: "alignment", overflow: .Default, body: quote { 8 } }
+        std.meta.ImplFn { name: "write", overflow: .Default, body }
+    ])
+}
+
+/// Goes to where the next value can start.
+pub fn read_align(mut r: std.bytes.Reader, step: u64) fails { Error } { r.seek((r.pos() + step - 1) / step * step) ?? fail broken() }
+
+pub fn read_number(mut r: std.bytes.Reader) -> u32 fails { Error } {
+    read_align(mut r, 4)?
+    r.u32_le() ?? fail broken()
+}
+
+priv fn read_chars(mut r: std.bytes.Reader, count: u64) -> str fails { Error } {
+    let chars = (r.take(count) ?? fail broken()).to_vec()
+    r.skip(1) ?? fail broken()
+    std.text.from_utf8(chars) catch { _ => fail broken() }
+}
+
+pub fn read_text(mut r: std.bytes.Reader) -> str fails { Error } {
+    let count = read_number(mut r)?.to_u64()
+    read_chars(mut r, count)?
+}
+
+pub fn read_signature(mut r: std.bytes.Reader) -> str fails { Error } {
+    let count = (r.u8() ?? fail broken()).to_u64()
+    read_chars(mut r, count)?
+}
+
+priv fn alignment_of(kind: u8) -> u64 {
+    match kind {
+        'y' | 'g' | 'v' => 1
+        'n' | 'q' => 2
+        'x' | 't' | 'd' | '(' | '{' => 8
+        _ => 4
+    }
+}
+
+/// Where the type that starts at `at` of `signature` ends.
+priv fn type_end(signature: str, at: u64) -> u64 {
+    let (i, depth): (u64, u64) = (at, 0)
+    while i < signature.len() {
+        let kind = signature.byte(i)
+        i += 1
+        match kind {
+            'a' => continue
+            '(' | '{' => depth += 1
+            ')' | '}' => if depth > 0 { depth -= 1 }
+            _ => {}
+        }
+        if depth == 0 { break }
+    }
+    i
+}
+
+/// How many values can be one inside another: what D-Bus allows.
+priv const DEEPEST: u64 = 64
+
+/// Goes over the value whose type starts at `at` of `signature`. Answers where the next type starts.
+pub fn skip(mut r: std.bytes.Reader, signature: str, at: u64, depth: u64 = 0) -> u64 fails { Error } {
+    if at >= signature.len() || depth > DEEPEST { fail broken() }
+    let end = type_end(signature, at)
+    let size = alignment_of(signature.byte(at))
+    match signature.byte(at) {
+        's' | 'o' => { let _ = read_text(mut r)? }
+        'g' => { let _ = read_signature(mut r)? }
+        'v' => {
+            let inner = read_signature(mut r)?
+            let _ = skip(mut r, inner, 0, depth + 1)?
+        }
+        'a' => {
+            let bytes = read_number(mut r)?.to_u64()
+            if at + 1 >= signature.len() { fail broken() }
+            read_align(mut r, alignment_of(signature.byte(at + 1)))?
+            r.skip(bytes) ?? fail broken()
+        }
+        '(' | '{' => {
+            read_align(mut r, 8)?
+            let i = at + 1
+            while i + 1 < end { i = skip(mut r, signature, i, depth + 1)? }
+        }
+        _ => {
+            read_align(mut r, size)?
+            r.skip(size) ?? fail broken()
+        }
+    }
+    end
+}

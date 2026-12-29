@@ -1,0 +1,7 @@
+/// `dbus`: talks with the other programs of the session. Without libdbus: only a socket.
+Package {
+    name: "dbus"
+    caps: [.Env, .Net]
+    // The tests are the other end of a socket, which is in a folder.
+    test_caps: [.Fs]
+}

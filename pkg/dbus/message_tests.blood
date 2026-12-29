@@ -1,0 +1,140 @@
+namespace dbus
+
+/// The messages in hexadecimal are those that another program writes: jeepney 0.9, of Python.
+priv fn bytes_of(hex: str) -> Vec<u8> fails { std.Malformed } { std.enc.hex_decode_vec(hex)? }
+
+@derive(Wire)
+priv struct Inner { a: i32, b: i32, c: Vec<u8> }
+
+@derive(Wire)
+priv struct Row { id: i32, options: Properties, names: Vec<str> }
+
+test "a call is written as other programs write it" {
+    let hello = "6c01000100000000010000006d00000001016f00150000002f6f72672f667265656465736b746f702f4442757300000002017300140000006f72672e667265656465736b746f702e4442757300000000030173000500000048656c6c6f00000006017300140000006f72672e667265656465736b746f702e4442757300000000"
+    let to = Target { name: "org.freedesktop.DBus", path: "/org/freedesktop/DBus", interface: "org.freedesktop.DBus" }
+    assert Message.call(to, "Hello").write(1).view_of().to_vec() == bytes_of(hello)?
+}
+
+test "values of every type are written as other programs write them" {
+    let values = "6c040001e7000000020100004f00000001016f00020000002f610000000000000201730003000000622e63000000000003017300010000004400000000000000080167001979627569736f6173617b73767d612869617b73767d617329760000070000000100000005000000feffffff0300000068c3a900040000002f782f79000000001a000000030000006f6e6500000000000000000005000000746872656500000042000000010000006e00016900000000ffffffff040000007465787400017300010000007400000000000000040000006c6973740002617300000000060000000100000071000000340000000100000010000000010000006b000162000000000000000006000000010000007a000000000000000200000000000000000000000761286969617929000000000f00000000000000020000000100000003000000010203"
+    let (seven, five, less, one): (u8, u32, i32, i32) = (7, 5, -2, -1)
+    let m = Message.signal("/a", "b.c", "D")
+    m.add(seven)
+    m.add(true)
+    m.add(five)
+    m.add(less)
+    m.add("hé")
+    m.add(Path { text: "/x/y" })
+    m.add<Vec<str>>(["one", "", "three"])
+    let options = Properties.new()
+    options.put("n", one)
+    options.put("text", "t")
+    options.put<Vec<str>>("list", ["q"])
+    m.add(options)
+    let first = Properties.new()
+    first.put("k", false)
+    m.add<Vec<Row>>([Row { id: 1, options: first, names: ["z"] }, Row { id: 2, options: Properties.new(), names: [] }])
+    m.add(Any<Vec<Inner>> { value: [Inner { a: 2, b: 1, c: [1, 2, 3] }] })
+    assert m.signature == "ybuisoasa{sv}a(ia{sv}as)v"
+    assert m.write(258).view_of().to_vec() == bytes_of(values)?
+}
+
+test "the messages of a bus are read, with fields that this program does not know" {
+    let reply = Message.read(bytes_of("6c0200010b0000004d00000048000000050175000900000006017300040000003a312e350000000007017300140000006f72672e667265656465736b746f702e44427573000000000801670002757300090175000300000001000000020000006f6b00")?)?
+    assert reply.kind == REPLY && reply.reply_to == 9 && reply.signature == "us"
+    let r = std.bytes.Reader.new(reply.body)
+    assert read_number(mut r)? == 1
+    assert read_text(mut r)? == "ok"
+
+    let call = Message.read(bytes_of("6c01010106000000001000004700000001016f00020000002f700000000000000201730003000000692e6a000000000003017300010000004d0000000000000007017300040000003a312e39000000000801670001730000010000007800")?)?
+    assert call.kind == CALL && call.quiet
+    assert call.path == "/p" && call.interface == "i.j" && call.member == "M"
+    // The answer goes to who asked, with the number of the question.
+    let answer = Message.read(call.reply().write(3))?
+    assert answer.kind == REPLY && answer.reply_to == 4096
+    assert call.reply().destination == ":1.9"
+}
+
+test "a message is read as it was written" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    for _ in 0..50 {
+        let words = [std.text.join(["é" for _ in 0..r.below(12)], "x") for _ in 0..4]
+        let m = Message.signal("/${words[0]}", "i${words[1]}", "m${words[2]}")
+        m.add(words[3])
+        m.add(r.below(1000).to_u32())
+        let bytes = m.write(1)
+        assert size_of(bytes)? == .Some(bytes.len())
+        let back = Message.read(bytes)?
+        assert (back.path, back.interface, back.member, back.signature) == (m.path, m.interface, m.member, m.signature)
+        assert back.body.view_of().to_vec() == m.body.view_of().to_vec()
+    }
+}
+
+/// What the program does with the bytes that come: it waits, or reads a message, or finds that it is broken.
+priv fn read_as_bus(bytes: [u8]) fails { Error } {
+    if size_of(bytes)? is .Some(n) && n <= bytes.len() {
+        let m = Message.read(bytes[0..n])?
+        let r = std.bytes.Reader.new(m.body)
+        let i: u64 = 0
+        while i < m.signature.len() { i = skip(mut r, m.signature, i)? }
+    }
+}
+
+test "a message with bytes that are wrong never stops the program" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    let good = bytes_of("6c040001e7000000020100004f00000001016f00020000002f610000000000000201730003000000622e63000000000003017300010000004400000000000000080167001979627569736f6173617b73767d612869617b73767d617329760000070000000100000005000000feffffff0300000068c3a900040000002f782f79000000001a000000030000006f6e6500000000000000000005000000746872656500000042000000010000006e00016900000000ffffffff040000007465787400017300010000007400000000000000040000006c6973740002617300000000060000000100000071000000340000000100000010000000010000006b000162000000000000000006000000010000007a000000000000000200000000000000000000000761286969617929000000000f00000000000000020000000100000003000000010203")?
+    read_as_bus(good)?
+    for n in 0..good.len() { let _ = try read_as_bus(good.view_of()[0..n]) }
+    for _ in 0..500 {
+        let bytes = good.clone()
+        for _ in 0..1 + r.below(3) { bytes[r.below(bytes.len())] = if r.below(2) == 0 { 255 } else { r.below(256).to_u8() } }
+        let _ = try read_as_bus(bytes)
+    }
+}
+
+test "a message whose size is a lie is refused before anything waits for it" {
+    let bytes = Message.signal("/a", "b.c", "D").write(1)
+    bytes.put_u32_le(4, std.u32.MAX)
+    assert (try size_of(bytes)) is .Err(_)
+    // Those that are not in the order of this machine have a size too: they are passed over whole.
+    let big = b"B\x01\x00\x01\x00\x00\x00\x05\x00\x00\x00\x01\x00\x00\x00\x09"
+    assert size_of(big)? == .Some(37)
+    assert (try Message.read(big)) is .Err(_)
+    assert (try size_of(std.bytes.of_str("HTTP/1.1 400 Bad"))) is .Err(_)
+}
+
+priv fn nested(levels: u64) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    for _ in 0..levels { b.push_bytes(b"\x01v\x00") }
+    b.push_bytes(b"\x01y\x00\x07")
+    b
+}
+
+test "a value inside too many others is refused" {
+    let few = nested(10)
+    let r = std.bytes.Reader.new(few)
+    assert skip(mut r, "v", 0)? == 1 && r.pos() == few.len()
+    let many = nested(100000)
+    let r = std.bytes.Reader.new(many)
+    assert (try skip(mut r, "v", 0)) is .Err(_)
+}
+
+priv fn describe_ab(interface: str, mut p: Properties) {
+    if interface != "a.b" { return }
+    p.put("Id", "x")
+    p.put("Menu", true)
+}
+
+test "a program that asks for a property gets that one, all of them, or why not" {
+    let get = Message.call(Target { name: "", path: "/", interface: PROPERTIES }, "Get")
+    get.add("a.b")
+    let all = Message { member: "GetAll", ..get.clone() }
+    let other = get.clone()
+    get.add("Menu")
+    other.add("Nothing")
+    assert get.show(describe_ab)?.signature == "v"
+    let whole = all.show(describe_ab)?
+    let r = std.bytes.Reader.new(whole.body)
+    assert whole.signature == "a{sv}" && skip(mut r, "a{sv}", 0)? == 5 && r.pos() == whole.body.len()
+    assert other.show(describe_ab)?.kind == ERROR
+}

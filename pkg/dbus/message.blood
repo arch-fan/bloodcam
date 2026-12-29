@@ -1,0 +1,172 @@
+/// The messages of D-Bus, to write and to read.
+namespace dbus
+
+/// What went wrong, and while doing what.
+@derive(Eq, Show)
+pub struct Error { pub doing: str, pub message: str }
+
+fn broken() -> Error { Error { doing: "reading from D-Bus", message: "the message is broken" } }
+
+pub const CALL: u8 = 1
+pub const REPLY: u8 = 2
+pub const ERROR: u8 = 3
+pub const SIGNAL: u8 = 4
+
+pub struct Message {
+    pub kind: u8
+    /// The number of the call that it answers.
+    pub reply_to: u32 = 0
+    pub path: str = ""
+    pub interface: str = ""
+    pub member: str = ""
+    /// The types of its values.
+    pub signature: str = ""
+    pub body: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// Whether who calls does not want an answer.
+    pub quiet: bool = false
+    priv serial: u32 = 0
+    priv error: str = ""
+    priv destination: str = ""
+    priv sender: str = ""
+}
+
+/// What a call is for: an object of the program that has a name on the bus.
+pub struct Target { pub name: str, pub path: str, pub interface: str }
+
+pub fn Message.call(to: Target, member: str) -> Message {
+    Message { kind: CALL, path: to.path.clone(), interface: to.interface.clone(), member: member.clone(), destination: to.name.clone() }
+}
+
+/// What an object tells to whoever listens.
+pub fn Message.signal(path: str, interface: str, member: str) -> Message {
+    Message { kind: SIGNAL, path: path.clone(), interface: interface.clone(), member: member.clone() }
+}
+
+/// The answer to a call, still without values.
+pub fn Message.reply(m: Message) -> Message { Message { kind: REPLY, reply_to: m.serial, destination: m.sender.clone() } }
+
+/// Why a call cannot be answered. The names of `error` are those of `org.freedesktop.DBus.Error`.
+pub fn Message.refuse(m: Message, error: str) -> Message {
+    let out = Message { kind: ERROR, error: "org.freedesktop.DBus.Error.$error", ..m.reply() }
+    out.add("${m.interface}.${m.member}: $error")
+    out
+}
+
+/// Adds a value.
+pub fn Message.add<T: Wire>(mut m: Message, x: T) {
+    m.signature.push(Wire.signature<T>())
+    Wire.write(x, mut m.body)
+}
+
+/// Answers `Get` and `GetAll` of [[PROPERTIES]]. `describe` puts all those that an interface has.
+pub fn Message.show(m: Message, describe: (str, mut Properties) -> ()) -> Message fails { Error } {
+    let r = std.bytes.Reader.new(m.body)
+    let interface = read_text(mut r)?
+    let p = Properties.new()
+    let out = m.reply()
+    match m.member {
+        "GetAll" => {
+            describe(interface, mut p)
+            out.add(p)
+        }
+        "Get" => {
+            p.only = .Some(read_text(mut r)?)
+            describe(interface, mut p)
+            if p.bytes.is_empty() { return m.refuse("UnknownProperty") }
+            out.signature = "v"
+            out.body = p.bytes
+        }
+        _ => return m.refuse("UnknownMethod")
+    }
+    out
+}
+
+/// The interface with which a program asks for the properties of an object of another one.
+pub const PROPERTIES: str = "org.freedesktop.DBus.Properties"
+
+/// The first byte says the order of the others.
+const LITTLE: u8 = 'l'
+const BIG: u8 = 'B'
+
+const PATH: u8 = 1
+const INTERFACE: u8 = 2
+const MEMBER: u8 = 3
+const ERROR_NAME: u8 = 4
+const REPLY_TO: u8 = 5
+const DESTINATION: u8 = 6
+const SENDER: u8 = 7
+const SIGNATURE: u8 = 8
+
+/// The flag of a call that does not want an answer.
+const QUIET: u8 = 1
+
+priv fn write_field<T: Wire>(mut to: std.bytes.Bytes, code: u8, v: T) {
+    align(mut to, 8)
+    to.push_byte(code)
+    write_variant(mut to, v)
+}
+
+/// The bytes of `m` with the number `serial`.
+fn Message.write(m: Message, serial: u32) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes([LITTLE, m.kind, 0, 1])
+    out.push_u32_le(m.body.len().to_u32())
+    out.push_u32_le(serial)
+    let fields = open_array(mut out, 8)
+    if m.path != "" { write_field(mut out, PATH, Path { text: m.path.clone() }) }
+    if m.interface != "" { write_field(mut out, INTERFACE, m.interface) }
+    if m.member != "" { write_field(mut out, MEMBER, m.member) }
+    if m.error != "" { write_field(mut out, ERROR_NAME, m.error) }
+    if m.reply_to != 0 { write_field(mut out, REPLY_TO, m.reply_to) }
+    if m.destination != "" { write_field(mut out, DESTINATION, m.destination) }
+    if m.signature != "" { write_field(mut out, SIGNATURE, Signature { text: m.signature.clone() }) }
+    close_array(mut out, fields)
+    align(mut out, 8)
+    out.push_bytes(m.body)
+    out
+}
+
+/// The largest message that D-Bus lets anybody send.
+priv const LARGEST: u64 = 128 * 1024 * 1024
+
+/// The size of the message that starts at `bytes`, once enough of it has come to know it.
+fn size_of(bytes: [u8]) -> Option<u64> fails { Error } {
+    if bytes.len() < 16 { return .None }
+    let big = bytes[0] == BIG
+    if !big && bytes[0] != LITTLE { fail broken() }
+    let r = std.bytes.Reader.new(bytes)
+    r.seek(4) ?? fail broken()
+    let body = (if big { r.u32_be() } else { r.u32_le() }) ?? fail broken()
+    r.seek(12) ?? fail broken()
+    let fields = (if big { r.u32_be() } else { r.u32_le() }) ?? fail broken()
+    let size = (16 + fields.to_u64() + 7) / 8 * 8 + body.to_u64()
+    if size > LARGEST { fail broken() }
+    .Some(size)
+}
+
+/// Reads a whole message.
+fn Message.read(bytes: [u8]) -> Message fails { Error } {
+    if bytes[0] != LITTLE { fail Error { doing: "reading from D-Bus", message: "the bytes are in the order of another machine" } }
+    let r = std.bytes.Reader.new(bytes)
+    r.seek(4) ?? fail broken()
+    let body = read_number(mut r)?.to_u64()
+    let serial = read_number(mut r)?
+    let end = 16 + read_number(mut r)?.to_u64()
+    let m = Message { kind: bytes[1], quiet: bytes[2] & QUIET != 0, serial }
+    while r.pos() < end {
+        read_align(mut r, 8)?
+        let code = r.u8() ?? fail broken()
+        let kind = read_signature(mut r)?
+        match code {
+            PATH => m.path = read_text(mut r)?
+            INTERFACE => m.interface = read_text(mut r)?
+            MEMBER => m.member = read_text(mut r)?
+            REPLY_TO => m.reply_to = read_number(mut r)?
+            SENDER => m.sender = read_text(mut r)?
+            SIGNATURE => m.signature = read_signature(mut r)?
+            _ => { let _ = skip(mut r, kind, 0)? }
+        }
+    }
+    m.body.push_bytes(bytes[bytes.len() - body..])
+    m
+}

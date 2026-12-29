@@ -1,0 +1,120 @@
+/// The bus of the session: a socket to the program that carries the messages of all the others.
+namespace dbus
+
+/// The bus itself, which also answers calls.
+const BUS: Target = Target { name: "org.freedesktop.DBus", path: "/org/freedesktop/DBus", interface: "org.freedesktop.DBus" }
+
+/// The most that is kept of a message. What is larger is passed over, so that no other program can fill
+/// the memory of this one.
+priv const LARGEST_KEPT: u64 = 16 * 1024 * 1024
+
+pub linear struct Bus {
+    priv socket: std.os.Fd
+    priv inbox: std.bytes.Bytes
+    /// How many of the next bytes are of a message that is too large.
+    priv unwanted: u64
+    /// Whether the bus has let us in. Before that it speaks in lines of text.
+    priv inside: bool
+    /// The number of the last message sent.
+    priv last: u32
+}
+
+priv const TALKING: str = "talking over D-Bus"
+
+priv fn failed(e: std.sys.IoError) -> Error { Error { doing: TALKING, message: e.kind.message() } }
+
+/// The socket of the bus of the session.
+priv fn address() -> str needs { std.sys.Env } {
+    for address in (std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? "").split(";") {
+        let .Ok(rest) = try address.strip_prefix("unix:") else { continue }
+        for part in rest.split(",") { if (try part.strip_prefix("path=")) is .Ok(path) { return path } }
+    }
+    "${std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""}/bus"
+}
+
+pub fn Bus.open() -> Bus needs { std.sys.Env, std.sys.Unix, std.sys.Net } fails { Error } {
+    let socket = std.sys.Unix.connect(address()) catch { e => fail failed(e) }
+    let b = Bus { socket: move socket, inbox: std.bytes.Bytes.new(), unwanted: 0, inside: false, last: 0 }
+    errdefer b.close()
+    // The kernel tells the bus who we are, so nothing has to be waited for before the first call.
+    b.write(std.bytes.of_str("\0AUTH EXTERNAL\r\nDATA\r\nBEGIN\r\n"))?
+    let _ = b.send(Message.call(BUS, "Hello"))?
+    b
+}
+
+/// What can be read when [[Bus.read]] may have something new to say.
+pub fn Bus.fd(b: Bus) -> i32 { b.socket.borrow().raw_fd() }
+
+pub fn Bus.close(move b: Bus) needs { std.sys.Net } {
+    let Bus { socket, .. } = move b
+    std.sys.Net.close_quiet(move socket)
+}
+
+/// Whether to wait when nothing can be read, or when there is no room to write.
+fn Bus.wait(b: Bus, on: bool) needs { std.sys.Net } fails { Error } { std.sys.Net.set_nonblocking(b.socket, !on) catch { e => fail failed(e) } }
+
+/// Sends all of `bytes`. It waits for room, because the bus always reads.
+priv fn Bus.write(b: Bus, bytes: [u8]) needs { std.sys.Net } fails { Error } {
+    b.wait(true)?
+    std.sys.Net.send(b.socket, bytes) catch { e => fail failed(e) }
+    b.wait(false)?
+}
+
+/// Sends a message and answers its number, which its reply will have in `reply_to`.
+pub fn Bus.send(mut b: Bus, m: Message) -> u32 needs { std.sys.Net } fails { Error } {
+    b.last += 1
+    b.write(m.write(b.last))?
+    b.last
+}
+
+/// Asks for the signals that fit `rule`.
+pub fn Bus.listen(mut b: Bus, rule: str) needs { std.sys.Net } fails { Error } {
+    let m = Message.call(BUS, "AddMatch")
+    m.add(rule)
+    let _ = b.send(m)?
+}
+
+/// The next message, or nothing when no whole one has come. After an error the only thing to do is to close.
+pub fn Bus.read(mut b: Bus) -> Option<Message> needs { std.sys.Net } fails { Error } {
+    loop {
+        if b.take()? is .Some(m) { return .Some(m) }
+        let got = std.sys.Net.recv_upto(b.socket, mut b.inbox, 65536) catch {
+            e => {
+                if e.kind == .WouldBlock { return .None }
+                fail failed(e)
+            }
+        }
+        if got == 0 { fail Error { doing: TALKING, message: "D-Bus closed the connection" } }
+    }
+}
+
+/// The first message of what has been received. One that cannot be read is passed over: that is the
+/// fault of who sent it, and those that come after are good.
+priv fn Bus.take(mut b: Bus) -> Option<Message> fails { Error } {
+    while !b.inside {
+        let .Some(line) = b.take_line()? else { return .None }
+        if line.starts_with("OK") { b.inside = true }
+        if line.starts_with("REJECTED") || line.starts_with("ERROR") { fail Error { doing: TALKING, message: "D-Bus does not let us in" } }
+    }
+    loop {
+        let passed = std.num.min(b.unwanted, b.inbox.len())
+        b.inbox.consume(passed)
+        b.unwanted -= passed
+        let .Some(size) = size_of(b.inbox)? else { return .None }
+        if size > LARGEST_KEPT {
+            b.unwanted = size
+            continue
+        }
+        if b.inbox.len() < size { return .None }
+        let m = try Message.read(b.inbox.view_range(0, size))
+        b.inbox.consume(size)
+        if m is .Ok(good) { return .Some(good) }
+    }
+}
+
+priv fn Bus.take_line(mut b: Bus) -> Option<str> fails { Error } {
+    let .Some(end) = b.inbox.view_of().find_index({ x => x == '\n' }) else { return .None }
+    let line = b.inbox.to_str_range(0, end) catch { _ => fail broken() }
+    b.inbox.consume(end + 1)
+    .Some(line)
+}
