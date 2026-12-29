@@ -71,16 +71,16 @@ priv fn draw_picture(p: Panel, mut v: ui.View<Msg>, room: ui.Size) {
     let frame = v.style(ui.Style { bg: .Some(look.CARD), radius: 8.0, border_w: 1.0, border: .Some(look.LINE), clip_children: true })
     v.stack("frame", ui.Box { style: frame, ..ui.Box.fixed(size.w, size.h) }) { mut v =>
         if p.is_off() {
-            look.empty(mut v, "off", false, "The camera is off", .Some(("Turn on", Msg.CameraOn { to: true })))
+            look.empty(mut v, "off", false, "The camera is off", .Some(("Turn on", Msg.CameraOn { to: true })), size.h)
         } else if !p.picture.is_none() {
             v.image("picture", size, p.picture)
             // While it starts there is nothing to freeze.
             if p.frozen || p.report.live { draw_freeze(p, mut v) }
         } else if p.frozen {
-            look.empty(mut v, "frozen", false, "No picture to freeze", .Some(("Unfreeze", Msg.Freeze { to: false })))
+            look.empty(mut v, "frozen", false, "No picture to freeze", .Some(("Unfreeze", Msg.Freeze { to: false })), size.h)
         } else {
             let broken = p.report.problem != ""
-            look.empty(mut v, "empty", !broken, if broken { "No picture" } else { "Starting the camera…" })
+            look.empty(mut v, "empty", !broken, if broken { "No picture" } else { "Starting the camera…" }, .None, size.h)
         }
     }
 }

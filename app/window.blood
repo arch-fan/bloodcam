@@ -103,8 +103,9 @@ struct Todo {
 const WIDTH: f32 = 1240.0
 const HEIGHT: f32 = 740.0
 
-/// The smallest one where everything can still be used: a card is never narrower than beside the picture.
-priv const SMALLEST: ui.Size = ui.Size { w: SIDE, h: 480.0 }
+/// The smallest one where everything can still be used: a card is never narrower than beside the picture, and under
+/// the picture there is room for the longest list.
+priv const SMALLEST: ui.Size = ui.Size { w: SIDE, h: 540.0 }
 
 /// The camera that is running, or the one that would be.
 fn Panel.device(p: Panel) -> Option<u64> {

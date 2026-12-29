@@ -2,10 +2,12 @@
 namespace look
 
 /// What fills the place of the picture while there is none: the drop, under it what happens, and what solves it
-/// when there is something. The drop is `lit` when a picture is going to come.
-pub fn empty<Msg>(mut v: ui.View<Msg>, key: str, lit: bool, text: str, move action: Option<(str, Msg)> = .None) {
+/// when there is something. The drop is `lit` when a picture is going to come. The place is `high`: in a small one
+/// the drop is smaller, or there is none.
+pub fn empty<Msg>(mut v: ui.View<Msg>, key: str, lit: bool, text: str, move action: Option<(str, Msg)> = .None, high: f32 = 240.0) {
     v.col(key, ui.Box { w: .Fill, h: .Fill, gap: 16.0, align: .Center, justify: .Center }) { mut v =>
-        drop(mut v, "drop", 112.0, lit)
+        let left = std.f32.min(high - 72.0 - (if action is .Some(_) { 50.0 } else { 0.0 }), 112.0)
+        if left > 32.0 { drop(mut v, "drop", left, lit) }
         v.text("text", text, v.style(ui.Style { font: ui.Font.sized(13.0, TEXT), color: .Some(SOFT) }))
         v.describe_live_polite()
         if move action is .Some((label, msg)) { button(mut v, "action", label, move msg, Button { call: .Main }) }
