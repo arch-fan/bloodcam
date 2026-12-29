@@ -1,0 +1,56 @@
+# Contributing
+
+If something does not work, open an issue with what `bloodcam bench` prints.
+
+To change the program, you need Nix:
+
+```sh
+nix develop           # The compiler, the libraries, the models and the linters. It installs the hooks of Git
+blood run bloodcam.main -- --background blur
+nix fmt               # Formats everything
+bloodcam-lint         # What the hook runs before each commit
+nix flake check       # All that GitHub runs: the linters, the tests and the package
+```
+
+`blood run` builds and runs it at once. `blood build bloodcam.main -o bloodcam` takes longer and gives the
+fast one. The compiler, and how the package is built, come from
+[blood-nix](https://github.com/grisetio/blood-nix).
+
+- Tests are in `*_tests.blood`, beside what they test. They run where there is no GPU, camera or sound
+  card, so what needs one is tried by hand. Say in the pull request with which hardware you tried it.
+- `blood lint` gives some messages about code that is right. They are in `nix/tools.nix`, and any other
+  one fails.
+- The messages of the commits follow [Conventional Commits](https://www.conventionalcommits.org), because
+  the versions and the changelog are made from them. `feat` and `fix` make a version, and what is written
+  after them is what people read in the release.
+- What you send is under the license of the project, the [GPL 3.0](LICENSE).
+
+## Packages
+
+Each one does one thing and can be read alone.
+
+| Package | |
+| --- | --- |
+| `app` | The program: its window, and a thread for each of the camera, the microphone, the tray and the pictures |
+| `pkg/rvm` | Runs the model of the camera: plans the network, joins its steps, and writes a shader for each |
+| `pkg/wgpu` | Compute on the GPU, over `wgpu-native`. The bindings of a shader are derived from a struct |
+| `pkg/npu` | Runs a part of a model on an NPU of Intel, over Level Zero |
+| `pkg/voice` | Takes the noise out of a voice, 10 ms at a time, on one core of the processor |
+| `pkg/onnx` | Reads an ONNX file: the operations of a network and its weights |
+| `pkg/v4l2` | Cameras and virtual cameras |
+| `pkg/pipewire` | The microphones, and the virtual one that other programs hear |
+| `pkg/tray` | An icon in the system tray, with its menu. Says whether the desktop shows it |
+| `pkg/portal` | The file chooser of the desktop |
+| `pkg/dbus` | Talks with the other programs of the session, without libdbus. How D-Bus writes a struct is derived from it |
+
+What runs the model of the camera is an engine: one for each GPU, and one for the NPU.
+`pkg/rvm/engine.blood` has how to list them, get a part of the model ready, run it and close it. A new kind
+of engine is a package of its own and its case in that file.
+
+C is only where Blood cannot do it, and each file says why at the top: `pkg/wgpu/stream.c`,
+`pkg/npu/driver.c`, `pkg/pipewire/pipewire.c` and `pkg/voice/floats.c`.
+
+## Release
+
+In GitHub, **Actions → Release → Run workflow**. It runs all the checks, and then [cocogitto](https://docs.cocogitto.io)
+chooses the version, writes it in `app/main.blood` and in the changelog, and the release is published.

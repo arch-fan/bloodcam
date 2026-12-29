@@ -1,0 +1,122 @@
+<p align="center">
+  <img src="assets/hicolor/256x256/apps/bloodcam.png" alt="" width="128" height="128">
+</p>
+
+<h1 align="center">bloodcam</h1>
+
+<p align="center">
+  Takes the background out of your webcam and the noise out of your microphone, for all your calls on Linux.
+</p>
+
+<p align="center">
+  <a href="https://github.com/arch-fan/bloodcam/actions/workflows/check.yml"><img src="https://github.com/arch-fan/bloodcam/actions/workflows/check.yml/badge.svg?branch=main" alt="State of the checks"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPLv3-a51d1d" alt="License: GPLv3"></a>
+</p>
+
+<p align="center">
+  <img src="assets/window.webp" alt="The window: the picture of the camera, and beside it a card for the camera and another for the microphone" width="860">
+</p>
+
+It gives Meet, OBS and any other program a virtual camera and a virtual microphone. All the work is done on
+your computer.
+
+- **Camera.** Put a blur, a color or a picture of yours behind you. It runs on the GPU, through Vulkan, and
+  can share the work with the NPU of an Intel processor.
+- **Microphone.** Leave the noise around you out of the call. There are three levels, Light, Good and Best:
+  each one sounds better and works more than the one before. It runs on the processor.
+- **At rest.** When you close the window and no program uses the camera, the real one is turned off, with its
+  light, and the GPU is left free. When nobody listens, the microphone is not read. Both come back by
+  themselves.
+
+<p align="center">
+  <img src="assets/before-after.webp" alt="A marble bust with a headset, in front of an untidy room and then in front of a studio" width="860">
+</p>
+
+## Install
+
+With [Nix](https://nixos.org/download/) and its flakes:
+
+```sh
+nix run github:arch-fan/bloodcam           # try it
+nix profile add github:arch-fan/bloodcam   # install it, with its entry in the menu of the desktop
+```
+
+The first time takes some minutes, because Nix has to build it. The models come with it. If you build it
+without Nix, [this is where to put them](docs/settings.md#the-models).
+
+## The virtual camera
+
+The microphone needs nothing, but only root can make a virtual camera. On NixOS, a module makes it at each
+boot. Add `github:arch-fan/bloodcam` to the inputs of your flake, as `bloodcam`, and then:
+
+```nix
+{ inputs, ... }: {
+  imports = [ inputs.bloodcam.nixosModules.default ];
+  programs.bloodcam.enable = true;
+}
+```
+
+On other systems, install [`v4l2loopback`](https://github.com/umlaeute/v4l2loopback). This command makes the
+camera until the next boot, and with [two files](docs/settings.md#the-virtual-camera-at-each-boot) it is there at
+each one:
+
+```sh
+sudo modprobe v4l2loopback video_nr=60 card_label=bloodcam exclusive_caps=1
+```
+
+## In a call
+
+1. As the camera, choose **bloodcam**.
+2. As the microphone, leave the default one: it already sounds clean.
+
+The second one needs WirePlumber 0.5 or later. With an older one, choose **bloodcam** as the microphone too.
+
+You can close the window: bloodcam goes on in the tray. A click on its icon opens the window again. Its menu
+turns the background and the noise removal on and off, and quits. If your desktop has no tray, closing the
+window ends the program. GNOME needs an
+[extension](https://extensions.gnome.org/extension/615/appindicator-support/) to have one.
+
+## Settings
+
+What you choose in the window is kept. If you prefer to write it, there is a
+[file for it](docs/settings.md), and a module for Home Manager:
+
+```nix
+{ inputs, ... }: {
+  imports = [ inputs.bloodcam.homeModules.default ];
+  programs.bloodcam = {
+    enable = true; # Installs it, and starts it in the tray with your desktop.
+    images = [ ./office.jpg ./backgrounds ];
+    settings = { background = "image"; noise = "light"; };
+  };
+}
+```
+
+## If something does not work
+
+The program is new. It has been run on NixOS, on a laptop with an Intel GPU. AMD GPUs, arm64, other
+distributions and the trays of KDE and GNOME are not tried yet: see [all the limits](docs/models.md#limits).
+
+Open an [issue](https://github.com/arch-fan/bloodcam/issues) with what `bloodcam bench` prints. It says which
+processor, kernel, GPU and drivers you have, and nothing else of you.
+
+## More
+
+- [Settings](docs/settings.md): the options, the files and the commands.
+- [Models, engines and limits](docs/models.md): what runs, where, and how long it takes.
+- [Contributing](CONTRIBUTING.md): how to change the program, and what each package does.
+
+## License and credits
+
+[GPL 3.0](LICENSE). It is written in [Blood](https://github.com/anomalyco/blood), and runs the models with
+code of its own: no ONNX Runtime, no CUDA, no Python. The models are the work of others, and are not in this
+repository:
+
+| | By | License |
+| --- | --- | --- |
+| [Robust Video Matting](https://github.com/PeterL1n/RobustVideoMatting), for the background | Shanchuan Lin and others | GPL 3.0 |
+| [DeepFilterNet3](https://github.com/Rikorose/DeepFilterNet), for the noise | Hendrik Schröter | MIT or Apache 2.0 |
+| [DPDFNet](https://github.com/ceva-ip/DPDFNet), for the noise | Ceva | Apache 2.0 |
+
+The photo with which `bloodcam bench` checks the camera models is of the astronaut Eileen Collins, by NASA, in
+the public domain.
