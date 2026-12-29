@@ -436,7 +436,7 @@ priv fn Worker.work(mut w: Worker, mut s: Stage, place: Place, opened: Eye) -> E
         // Until the first one the others go on with what they had.
         let came = s.take_shot(if started { 100 } else { std.num.min(w.repeat()?, 100) })?
         let .Some(start) = came else {
-            if std.sys.Clock.now() - last > PATIENCE { fail problem("the camera gives no picture that can be read") }
+            if std.sys.Clock.now() - last > PATIENCE { fail v4l2.Error { doing: "reading ${report.camera}", message: v4l2.UNREADABLE } }
             continue
         }
         if !w.give(mut s, preview)? { continue }
@@ -476,10 +476,11 @@ const SOON: i32 = 2000
 const LATER: i32 = 10000
 
 /// Says on the board, and once to who started the program, why there is no picture.
-priv fn Worker.complain(mut w: Worker, text: str) needs { std.sys.Stdio, std.os.EpollSys } {
-    if text != w.said { std.sys.Stdio.eprintln(text) }
-    w.said = text.clone()
-    std.sync.Shared.with_mutex(w.board) { mut b => b.report = Report { problem: text.clone(), ..b.report } }
+priv fn Worker.complain(mut w: Worker, p: Problem) needs { std.sys.Stdio, std.os.EpollSys } {
+    let whole = p.whole()
+    if whole != w.said { std.sys.Stdio.eprintln(whole) }
+    w.said = whole
+    std.sync.Shared.with_mutex(w.board) { mut b => b.report = Report { problem: p.text.clone(), ..b.report } }
     ring(w.bells.window)
 }
 
@@ -544,7 +545,7 @@ priv fn Worker.attend(mut w: Worker, place: Place) -> End needs { Machine } fail
             w.engines.all = find_engines()
             std.sync.Shared.with_mutex(w.board) { mut b => b.engines = w.engines.all.clone() }
         }
-        let text = try {
+        let trouble = try {
             let eye = std.sync.Shared.with_mutex(w.wishes) { mut x => eye_of(x) }
             let .Some(stage) = w.open(path, mode, eye, place)? else { continue }
             defer stage.close()
@@ -555,20 +556,19 @@ priv fn Worker.attend(mut w: Worker, place: Place) -> End needs { Machine } fail
             w.said = ""
             continue
         } catch {
-            Problem { text } => text
-            // The user knows the camera by its name.
-            v4l2.Error { doing, message } => if doing.ends_with(path) { "${devices[device].name}: $message" } else { "$doing: $message" }
+            Problem { text, detail } => problem(text, detail)
+            v4l2.Error { doing, message, cause } => explain_device(devices, v4l2.Error { doing, message, cause })
             rvm.Error { doing, message } | wgpu.Error { doing, message } => {
                 // The next try is with another engine, if there is one.
-                let why = "$doing: $message"
-                w.engines.trouble.why = why.clone()
-                w.engines.trouble.failed.push(w.engines.trouble.now.clone())
+                let now = w.engines.trouble.now.clone()
+                let name = if w.engines.all.find({ e => e.id == now }) is .Some(e) { engine_name(e) } else { "the GPU" }
+                w.engines.trouble.failed.push(now)
                 w.engines.all = []
-                why
+                problem("$name failed, and Bloodcam is trying again", "$doing: $message")
             }
         }
         w.darken()?
-        w.complain(text)
+        w.complain(trouble)
         w.rest(place, SOON)?
         // It can have been plugged in again with another number. Another camera never takes its place by itself:
         // nobody expects that one to be on.
@@ -584,14 +584,17 @@ fn serve(places: [str], speeds: str, wishes: view std.sync.Shared<std.sync.Mutex
     let w = Worker { engines: Engines { speeds: speeds.clone(), places: places.to_vec() }, wishes, board, ask, bells }
     loop {
         let place = std.sync.Shared.with_mutex(wishes) { mut x => place_of(x) }
-        let text = try {
+        let trouble = try {
             if w.attend(place)? == .Quit { return }
             continue
         } catch {
-            Problem { text } => text
-            v4l2.Error { doing, message } => "$doing: $message"
+            Problem { text, detail } => problem(text, detail)
+            v4l2.Error { doing, message, cause } => {
+                let devices = std.sync.Shared.with_mutex(board) { mut b => b.devices.clone() }
+                explain_device(devices, v4l2.Error { doing, message, cause })
+            }
         }
-        w.complain(text)
+        w.complain(trouble)
         // Without a virtual camera nobody else can look.
         let watched = std.sync.Shared.with_mutex(board) { mut b => b.watched }
         v4l2.wait(.None, bells.camera, if watched { SOON } else { LATER })

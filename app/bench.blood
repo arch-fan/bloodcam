@@ -46,7 +46,7 @@ fn bench(c: Choices, steps: bool) needs { rvm.Native, pipewire.Native, voice.Nat
         for i in 0..models.len() {
             // Another engine or model can still work.
             measure_model(e, models[i], model_name(paths[i]), look, sizes, c.framing ?? .Auto, steps) catch {
-                Problem { text } => say("    it fails: $text")
+                Problem { text, detail } => say("    it fails: ${problem(text, detail).whole()}")
                 rvm.Error { doing, message } | wgpu.Error { doing, message } => say("    it fails: $doing: $message")
             }
         }

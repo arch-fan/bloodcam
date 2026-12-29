@@ -90,9 +90,9 @@ priv fn read_filters(places: [str], asked: std.sync.Channel<Noise>, ready: std.s
         let f = Filter { noise }
         if noise != .Off {
             try { f.voice = [read_voice(places, noise)?] } catch {
-                Problem { text } => {
-                    std.sys.Stdio.eprintln(text)
-                    f.problem = text
+                p => {
+                    std.sys.Stdio.eprintln(p.whole())
+                    f.problem = p.text.clone()
                 }
             }
         }
@@ -138,13 +138,13 @@ fn listen(places: [str], bell: i32, wishes: view std.sync.Shared<std.sync.Mutex<
         let (ear, tries) = (Ear {}, 0u64)
         while !std.sync.Shared.with_mutex(wishes, { mut w => w.quit }) {
             let start = std.sys.Clock.now()
-            let text = try {
+            let why = try {
                 ear.work(asked, ready, wishes, heard, bells)?
                 break
             } catch { pipewire.Error { doing, message } => "$doing: $message" }
-            let now = Heard { problem: text, noise: ear.now.noise, late: ear.now.late }
+            let now = Heard { problem: "the sound of this computer (PipeWire) does not answer, and Bloodcam is trying again", noise: ear.now.noise, late: ear.now.late }
             if now != ear.now {
-                std.sys.Stdio.eprintln(now.problem)
+                std.sys.Stdio.eprintln("${now.problem} ($why)")
                 std.sync.Shared.with_mutex(heard) { mut h => h = now.clone() }
                 ring(bells.window)
                 ear.now = now
@@ -243,14 +243,16 @@ priv fn Ear.work(mut e: Ear, asked: std.sync.Channel<Noise>, ready: std.sync.Cha
 /// How much of the noise is left when it goes down `limit` decibels.
 priv fn left_of(limit: u64) -> f32 { if limit >= 100 { 0.0 } else { std.f32.pow(10.0, -(limit.to_f32()) / 20.0) } }
 
+priv const DAMAGED: str = "the file of this noise removal cannot be used: choose another one"
+
 /// The network that takes out `noise`, from the first of `places` that has its files.
 fn read_voice(places: [str], noise: Noise) -> voice.Voice needs { voice.Native, std.sys.Fs } fails { Problem } {
     let models: Vec<onnx.Model> = []
     for path in find_voice(places, noise)? {
-        let bytes = std.sys.Fs.read(path) catch { e => fail problem("$path: ${e.kind.message()}") }
-        models.push(onnx.Model.read(bytes) catch { e => fail problem("$path: ${e.doing}: ${e.message}") })
+        let bytes = std.sys.Fs.read(path) catch { e => fail problem(DAMAGED, "$path: ${e.kind.message()}") }
+        models.push(onnx.Model.read(bytes) catch { e => fail problem(DAMAGED, "$path: ${e.doing}: ${e.message}") })
     }
     try {
         if noise == .Light { voice.Voice.deep_filter(models[0], models[1], models[2])? } else { voice.Voice.dual_path(models[0])? }
-    } catch { voice.Error { doing, message } => fail problem("$doing: $message") }
+    } catch { voice.Error { doing, message } => fail problem(DAMAGED, "$doing: $message") }
 }

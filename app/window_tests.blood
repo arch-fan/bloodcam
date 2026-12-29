@@ -45,6 +45,16 @@ test "what comes back is the last one that was used, and not that it was off" {
     assert last == Last { background: .Image, noise: .Best }
 }
 
+test "another camera is offered when the problem is of a camera" {
+    let mode = v4l2.Mode { pixels: .Nv12, width: 1280, height: 720, numerator: 1, denominator: 30 }
+    let two = [v4l2.Device { path: "/dev/video$n", name: "Webcam $n", output: false, modes: [mode] } for n in 0..2]
+    let p = Panel { choices: Choices {}, devices: two }
+    p.report.problem = "Webcam 0: it does not answer"
+    assert p.camera_state().action is .Some(("Choose another", _))
+    p.report.problem = "this computer has no GPU that Bloodcam can use"
+    assert p.camera_state().action is .None
+}
+
 test "a button turns the background and the noise removal off, and on again as they were" {
     let p = Panel { choices: Choices { background: .Some(.Color), noise: .Some(.Best) }, last: Last { background: .Color, noise: .Best } }
     for (part, word) in [(Part.Background, "Color"), (Part.Noise, "Best")] {

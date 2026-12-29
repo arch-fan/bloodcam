@@ -19,7 +19,7 @@ fn live(at_once: bool, named: [str], folder: str, places: [str], wishes: view st
                 p => {
                     notify("Bloodcam cannot open its window", p.text)
                     if first { fail p }
-                    std.sys.Stdio.eprintln(p.text)
+                    std.sys.Stdio.eprintln(p.whole())
                     if alone { return }
                 }
             }
@@ -32,7 +32,7 @@ fn live(at_once: bool, named: [str], folder: str, places: [str], wishes: view st
             now
         }
         // Here and not at the end, which can come without a warning when the session ends.
-        save(state_path(), saved, now.kept()) catch { p => std.sys.Stdio.eprintln(p.text) }
+        save(state_path(), saved, now.kept()) catch { p => std.sys.Stdio.eprintln(p.whole()) }
         saved = now.kept()
         if now.quit || (closed && !now.open && now.alone) { return }
         // The bus was lost, so the window opens by itself. When it is because the session has ended, it cannot open, and

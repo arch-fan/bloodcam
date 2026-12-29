@@ -106,7 +106,7 @@ fn bring_model(file: str, folder: str, errands: view std.sync.Shared<std.sync.Mu
             let _ = change(wishes, bells) { mut w => w.models += 1 }
         }
         ""
-    } catch { Problem { text } => text }
+    } catch { Problem { text, .. } => text }
     if problem != "" { std.sys.Stdio.eprintln("${m.url}: $problem") }
     std.sync.Shared.with_mutex(errands) { mut e => e.download = Download { file: file.clone(), problem: problem.clone() } }
     ring(bells.window)

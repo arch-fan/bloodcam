@@ -1,10 +1,26 @@
 /// What there is to choose from: cameras, their modes, virtual cameras and microphones.
 namespace bloodcam
 
-/// Why something that was asked for cannot be done.
-pub struct Problem { pub text: str }
+/// Why something that was asked for cannot be done. The window says `text`, so it is for anybody. `detail` is for who looks
+/// for the cause, and only the terminal says it.
+pub struct Problem { pub text: str, pub detail: str = "" }
 
-fn problem(text: str) -> Problem { Problem { text: text.clone() } }
+fn problem(text: str, detail: str = "") -> Problem { Problem { text: text.clone(), detail: detail.clone() } }
+
+/// All of it, for the terminal.
+fn Problem.whole(p: Problem) -> str { if p.detail == "" { p.text.clone() } else { "${p.text} (${p.detail})" } }
+
+/// What a camera has to give.
+const FORMATS: str = "NV12, I420, YUYV or MJPEG"
+
+/// What went wrong with one of `devices`, which the user knows by its name and not by its path.
+fn explain_device(devices: [v4l2.Device], e: v4l2.Error) -> Problem {
+    let name = match devices.find_index({ d => e.doing.ends_with(d.path) }) {
+        .Some(i) => if devices[i].output || is_ours(devices[i]) { "the virtual camera" } else { devices[i].name }
+        .None => "the camera"
+    }
+    problem("$name: ${e.message}", "${e.doing}${if e.cause == "" { "" } else { ": ${e.cause}" }}")
+}
 
 /// The kernels write whole words, and the colour is shared by 2x2 pixels.
 fn is_usable(m: v4l2.Mode) -> bool { m.width % 4 == 0 && m.height % 2 == 0 && m.fps() > 0.0 }
@@ -32,7 +48,14 @@ fn find_camera(all: [v4l2.Device], wanted: Option<str>) -> Option<u64> {
 
 /// The same, if it can be used now. No other camera takes the place of one that is in use.
 fn pick_camera(all: [v4l2.Device], wanted: Option<str>) -> u64 fails { Problem } {
-    let .Some(i) = find_camera(all, wanted) else { fail problem("there is no camera that gives NV12, I420, YUYV or MJPEG") }
+    let .Some(i) = find_camera(all, wanted) else {
+        // One that is there and cannot be used is not the same as none.
+        if all.find_index({ d => !d.output && !is_ours(d) }) is .Some(i) {
+            let why = if all[i].problem == "" { v4l2.UNREADABLE } else { all[i].problem }
+            fail problem("${all[i].name}: $why", if why == v4l2.UNREADABLE { "it has to give $FORMATS" } else { "" })
+        }
+        fail problem("no camera is connected")
+    }
     if all[i].is_busy() { fail problem("${all[i].name}: ${all[i].problem}") }
     i
 }
@@ -81,7 +104,7 @@ fn worth(modes: [v4l2.Mode]) -> Vec<v4l2.Mode> {
 /// fluid.
 fn pick_mode(modes: [v4l2.Mode], wanted: Option<str>) -> v4l2.Mode fails { Problem } {
     let all = worth(modes)
-    if all.is_empty() { fail problem("the camera has no mode that this program can use") }
+    if all.is_empty() { fail problem("the camera gives no picture that Bloodcam can read", "none of its sizes can be used") }
     let name = wanted ?? ""
     for m in all { if mode_name(m) == name || "${m.width}x${m.height}" == name { return m } }
     for m in all { if m.fps() > 23.0 && m.width * m.height <= 1920 * 1080 { return m } }

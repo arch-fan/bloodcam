@@ -34,8 +34,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 }
                 0
             } catch {
-                Problem { text } => {
-                    std.sys.Stdio.eprintln(text)
+                p => {
+                    std.sys.Stdio.eprintln(p.whole())
                     1
                 }
             }
@@ -53,12 +53,12 @@ priv fn recall() -> (Choices, str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdi
         let _ = look_of(left)?
         (left, "")
     } catch {
-        Problem { text } => {
+        Problem { text, .. } => {
             std.sys.Stdio.eprintln("$text. What was chosen the last time is not used, and that file is now $path.broken")
             std.sys.Fs.rename(path, "$path.broken") catch { e => std.sys.Stdio.eprintln("$path: ${e.kind.message()}") }
             let off = Choices { camera_off: .Some(true), microphone_off: .Some(true) }
             // Also for the next start.
-            save(path, Choices {}, off) catch { p => std.sys.Stdio.eprintln(p.text) }
+            save(path, Choices {}, off) catch { p => std.sys.Stdio.eprintln(p.whole()) }
             (off, "What you had chosen could not be read, so the camera and the microphone start off.")
         }
     }
@@ -183,7 +183,7 @@ fn start(options: Choices, no_window: bool) needs { rvm.Native, v4l2.Native, pip
         // An engine that is loading cannot be stopped, and nobody has to wait for it: the camera is off, and what the user
         // chose is saved.
         if !ended.wait_timeout(BYE) {
-            if trouble is .Some(p) { std.sys.Stdio.eprintln(p.text) }
+            if trouble is .Some(p) { std.sys.Stdio.eprintln(p.whole()) }
             std.sys.Process.exit(if trouble is .None { 0 } else { 1 })
         }
         camera.join_ok()
@@ -197,7 +197,7 @@ fn start(options: Choices, no_window: bool) needs { rvm.Native, v4l2.Native, pip
 
 fn show_devices() needs { rvm.Native, v4l2.Native, pipewire.Native, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     for d in v4l2.list([]) {
-        say("${d.path}  ${d.name}${if d.output { "  (virtual camera, free)" } else if d.problem != "" { "  (${d.problem})" } else { "" }}")
+        say("${d.path}  ${d.name}${if d.output { "  (virtual camera, free)" } else if d.problem != "" { "  (${d.problem}${if d.problem == v4l2.UNREADABLE { ": $FORMATS" } else { "" }})" } else { "" }}")
         for m in worth(d.modes) { say("    ${mode_name(m)}") }
     }
     show_microphones()

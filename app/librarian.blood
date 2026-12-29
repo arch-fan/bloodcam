@@ -59,16 +59,16 @@ fn read_pictures(jobs: std.sync.Channel<Job>, folder: str, board: view std.sync.
         match move job {
             .Backdrop { path, width, height } => {
                 let b = Backdrop { path: path.clone(), width, height }
-                try { b.pixels = read_backdrop(path, width, height)? } catch { Problem { text } => b.problem = text }
+                try { b.pixels = read_backdrop(path, width, height)? } catch { Problem { text, .. } => b.problem = text }
                 std.sync.Shared.with_mutex(board) { mut on => on.backdrop = .Some(b) }
             }
             .Thumbnail { path } => {
                 let t = Thumbnail { path: path.clone() }
-                try { t.pixels = read_backdrop(path, THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT)? } catch { Problem { text } => t.problem = text }
+                try { t.pixels = read_backdrop(path, THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT)? } catch { Problem { text, .. } => t.problem = text }
                 std.sync.Shared.with_mutex(board) { mut on => on.thumbnails.push(t) }
             }
             .Keep { path } => {
-                let t = try { take_in(path, folder)? } catch { Problem { text } => Thumbnail { path: path.clone(), problem: text, kept: true } }
+                let t = try { take_in(path, folder)? } catch { Problem { text, .. } => Thumbnail { path: path.clone(), problem: text, kept: true } }
                 std.sync.Shared.with_mutex(board) { mut on => on.thumbnails.push(t) }
             }
         }

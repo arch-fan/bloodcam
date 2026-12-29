@@ -31,8 +31,8 @@ test "the camera is the one that is asked for, or the first that can be used" {
 test "a camera that cannot be opened now is not one that is not there" {
     let all = some_devices()
     all.push(v4l2.Device { path: "/dev/video5", name: "Loopback", output: false, problem: "another program is using it" })
-    assert (try pick_camera(all, .Some("loopback"))) is .Err(Problem { text: "Loopback: another program is using it" })
-    assert (try pick_camera([all[5].clone()], .None)) is .Err(Problem { text: "Loopback: another program is using it" })
+    assert (try pick_camera(all, .Some("loopback"))) is .Err(Problem { text: "Loopback: another program is using it", .. })
+    assert (try pick_camera([all[5].clone()], .None)) is .Err(Problem { text: "Loopback: another program is using it", .. })
     // It is in the list, after those that can be used, and nobody asked for it.
     assert cameras(all) == [2, 4, 5]
     assert pick_camera(all, .None)? == 2
@@ -42,10 +42,31 @@ test "a camera that cannot be opened now is not one that is not there" {
 test "only a camera that is in use counts among those that cannot be opened" {
     let odd = v4l2.Device { path: "/dev/video0", name: "Odd", output: false, problem: "permission denied" }
     let busy = v4l2.Device { path: "/dev/video5", name: "Loopback", output: false, problem: "another program is using it" }
-    assert (try pick_camera([odd.clone(), busy.clone()], .None)) is .Err(Problem { text: "Loopback: another program is using it" })
-    assert (try pick_camera([odd.clone()], .Some("odd"))) is .Err(p) && p.text.starts_with("there is no camera")
+    assert (try pick_camera([odd.clone(), busy.clone()], .None)) is .Err(Problem { text: "Loopback: another program is using it", .. })
+    assert (try pick_camera([odd.clone()], .Some("odd"))) is .Err(p) && p.text == "Odd: permission denied"
     // Ours is full when many programs look at it.
     assert cameras([odd.clone(), v4l2.Device { name: "Bloodcam", ..busy.clone() }]).is_empty()
+}
+
+test "no camera is not the same as one that cannot be used" {
+    let ours = v4l2.Device { path: "/dev/video3", name: "Bloodcam", output: false, problem: v4l2.UNREADABLE }
+    assert (try pick_camera([a_device("/dev/video1", "Dummy", true, []), ours], .None)) is .Err(Problem { text: "no camera is connected", .. })
+    let raw = v4l2.Device { path: "/dev/video0", name: "Raw", output: false, problem: v4l2.UNREADABLE }
+    // The formats are for the terminal.
+    assert (try pick_camera([raw.clone()], .None)) is .Err(p) && p.text == "Raw: it gives no picture that Bloodcam can read" && p.whole().ends_with("(it has to give NV12, I420, YUYV or MJPEG)")
+    assert (try pick_camera([some_devices()[0].clone()], .None)) is .Err(Problem { text: "Infrared Camera: it gives no picture that Bloodcam can read", .. })
+    // With another one nobody has to know, and it is not among those to choose.
+    let all = some_devices()
+    all.push(raw)
+    assert pick_camera(all, .None)? == 2 && cameras(all) == [2, 4]
+}
+
+test "what is wrong with a device is said with its name" {
+    let all = some_devices()
+    let text = explain_device(all, v4l2.Error { doing: "reading /dev/video4", message: "it does not answer", cause: "Input/output error" })
+    assert text.text == "USB Webcam: it does not answer" && text.whole() == "USB Webcam: it does not answer (reading /dev/video4: Input/output error)"
+    assert explain_device(all, v4l2.Error { doing: "starting /dev/video3", message: "another program is using it" }).text == "the virtual camera: another program is using it"
+    assert explain_device([], v4l2.Error { doing: "opening /dev/video4", message: "it does not answer" }).text == "the camera: it does not answer"
 }
 
 test "the virtual camera is the one with our name before any other" {

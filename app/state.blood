@@ -83,7 +83,8 @@ fn Panel.camera_state(p: Panel) -> State {
     if p.lack(.Camera) is .Some(s) { return s }
     // Before what the user has chosen: it says why the others get nothing at all.
     if r.problem != "" {
-        let action: Option<(str, Msg)> = if cameras(p.devices).len() > 1 { .Some(("Choose another", Msg.Open { part: .Some(.Camera) })) } else { .None }
+        // Another one is no help when it is not about a camera.
+        let action: Option<(str, Msg)> = if cameras(p.devices).len() > 1 && p.devices.any({ d => r.problem.starts_with("${d.name}: ") }) { .Some(("Choose another", Msg.Open { part: .Some(.Camera) })) } else { .None }
         return State { tone: .Bad, word: "Not working", line: sentence(r.problem), action }
     }
     if p.is_off() { return State { tone: .Calm, word: "Off", line: "The other programs get a dark picture." } }

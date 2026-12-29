@@ -15,7 +15,6 @@ struct Trouble {
     /// The one in use, and those that failed.
     now: str = ""
     failed: Vec<str> = []
-    why: str = ""
 }
 
 /// The engines of this computer, and what is needed to choose one of them.
@@ -77,10 +76,12 @@ fn find_engine(engines: [rvm.Engine], wanted: str) -> Option<u64> {
     engines.find_index({ e => e.id == wanted || device_name(e).lower().contains(wanted.lower()) })
 }
 
+priv const BROKEN: str = "the file of this quality cannot be used: choose another one in Settings"
+
 fn read_model(path: str) -> onnx.Model needs { std.sys.Fs } fails { Problem } {
-    let bytes = std.sys.Fs.read(path) catch { e => fail problem("the model is not at $path: ${e.kind.message()}") }
+    let bytes = std.sys.Fs.read(path) catch { e => fail problem(BROKEN, "$path: ${e.kind.message()}") }
     // Not an error of the engine, which would make the worker try another one.
-    onnx.Model.read(bytes) catch { e => fail problem("${e.doing}: ${e.message}: use rvm_mobilenetv3_fp32.onnx") }
+    onnx.Model.read(bytes) catch { e => fail problem(BROKEN, "$path: ${e.doing}: ${e.message}") }
 }
 
 /// The engine for `eye` and a camera, which does not have to be on. The first time each one is measured, and that takes
@@ -90,13 +91,13 @@ fn Engines.choose(mut e: Engines, camera: v4l2.Camera, eye: Eye, stop: || -> boo
     let model = read_model(path)?
     let left = [x.clone() for x in e.all if !e.trouble.failed.contains(x.id)]
     if left.len() == 0 {
-        if e.all.len() == 0 { fail problem("there is no GPU with a Vulkan driver") }
+        if e.all.len() == 0 { fail problem("this computer has no GPU that Bloodcam can use", "no driver of Vulkan was found") }
         // All of them failed, so it starts again.
         e.trouble.failed = []
         left = e.all.clone()
     }
     let which: u64 = 0
-    let note = if e.trouble.failed.len() > 0 { "Another engine failed: ${e.trouble.why}" } else { "" }
+    let note = if e.trouble.failed.len() > 0 { "Another one failed, so this one was chosen for you." } else { "" }
     let wanted = eye.engine ?? SAVE
     if find_engine(left, wanted) is .Some(i) { which = i } else {
         if wanted != SAVE && wanted != FAST && note == "" { note = "There is no `$wanted` now, so the engine is chosen for you." }
@@ -107,7 +108,7 @@ fn Engines.choose(mut e: Engines, camera: v4l2.Camera, eye: Eye, stop: || -> boo
         }
     }
     let engine = left[which].clone()
-    if engine.kind == .Software { note = "There is no GPU with a Vulkan driver, so the processor does its work, and it is slow." }
+    if engine.kind == .Software { note = "There is no GPU that Bloodcam can use, so the processor does its work, and it is slow." }
     e.trouble.now = engine.id.clone()
     .Some(Pick { engine: move engine, model: move model, note })
 }

@@ -1,8 +1,10 @@
 /// Cameras of Linux, real and virtual.
 namespace v4l2
 
+/// What went wrong. `message` is for anybody, and is about "it", the device of the path at the end of `doing`. `cause` is
+/// what Linux says, when that is not the same.
 @derive(Eq, Show)
-pub struct Error { pub doing: str, pub message: str }
+pub struct Error { pub doing: str, pub message: str, pub cause: str = "" }
 
 /// How the pixels of a frame are in memory. These are the ones that this package gives a name to: a
 /// camera can have others, that [[list]] leaves out.
@@ -99,12 +101,23 @@ priv const CLOSE_ON_EXEC: i32 = 0x80000
 /// Why a device cannot be used, when it is because of other programs.
 priv const BUSY: str = "another program is using it"
 
+/// Why a camera cannot be used, when all that it gives is in formats without a name in [[Pixels]].
+pub const UNREADABLE: str = "it gives no picture that Bloodcam can read"
+
 /// Whether other programs leave no room to look at it, and nobody knows what it can do.
 pub fn Device.is_busy(d: Device) -> bool { d.problem == BUSY }
 
 priv fn failed(path: str, doing: str, e: std.os.Errno) -> Error {
     let kind = std.sys.io_of(e.code, path).kind
-    Error { doing: "$doing $path", message: match kind { .Other { code: 16 } => BUSY, .NotFound | .Other { code: 19 } => "it is not connected any more", _ => kind.message() } }
+    let message = match kind {
+        .Other { code: 16 } => BUSY
+        .NotFound | .Other { code: 19 } => "it is not connected any more"
+        .Denied | .NotPermitted => "your user is not allowed to use it"
+        // Linux says that there is no space, and it is that of the cable.
+        .Other { code: 28 } => "there is no room for it where it is connected: use another USB port"
+        _ => "it does not answer"
+    }
+    Error { doing: "$doing $path", message, cause: kind.message() }
 }
 
 priv fn open_device(path: str) -> i32 needs { Native } fails { Error } {
@@ -162,6 +175,13 @@ priv fn modes(fd: i32) -> Vec<Mode> needs { Native } {
     }
 }
 
+/// Whether it gives something, also if this package has no name for it.
+priv fn has_format(fd: i32) -> bool needs { Native } {
+    let format = FormatDesc { index: 0 }
+    let _ = Native.format_desc(fd, both_ways<FormatDesc>(2), mut format) catch { std.os.Errno { .. } => return false }
+    true
+}
+
 /// What to say of the device at `path` while it cannot be opened: what it was in `known`, or only its name and
 /// why. The number can be of another one now, but not with the same name.
 priv fn unopened(path: str, name: str, why: str, known: [Device]) -> Device {
@@ -192,7 +212,10 @@ pub fn list(known: [Device]) -> Vec<Device> needs { Native, std.sys.Fs } {
         if describe(fd) is .Some(c) {
             let output = c.device_caps & HAS_OUTPUT != 0 && c.device_caps & HAS_CAPTURE == 0
             let found = if output { [] } else { modes(fd) }
-            if output || found.len() > 0 { out.push(Device { path, name: text(c.card), output, modes: found }) }
+            // The devices with only the data of the pictures, that many cameras have too, and the virtual ones that nobody
+            // writes to are not cameras.
+            let odd = c.device_caps & (HAS_OUTPUT | HAS_CAPTURE) == HAS_CAPTURE && found.is_empty() && has_format(fd)
+            if output || odd || found.len() > 0 { out.push(Device { path, name: text(c.card), output, modes: found, problem: if odd { UNREADABLE } else { "" } }) }
         }
         let _ = Native.close(fd)
     }
@@ -230,7 +253,7 @@ pub fn Camera.open(path: str, mode: Mode) -> Camera needs { Native } fails { Err
         let f = PictureFormat { kind: CAPTURE, width: mode.width, height: mode.height, pixels: code(mode.pixels) }
         let _ = Native.picture_format(fd, both_ways<PictureFormat>(5), mut f)?
         if f.pixels != code(mode.pixels) || f.width != mode.width || f.height != mode.height {
-            fail Error { doing: "starting $path", message: "it does not give ${mode.width}x${mode.height} in this format now" }
+            fail Error { doing: "starting $path", message: "it does not give the size that was chosen: choose another one", cause: "it gives ${f.width}x${f.height} and not ${mode.width}x${mode.height}, or another format" }
         }
         out.colors = colors_of(f)
         out.row_bytes = f.row_bytes
@@ -333,7 +356,7 @@ pub fn Output.open(path: str, mode: Mode, colors: Colors) -> Output needs { Nati
     }
     let _ = Native.picture_format(fd, both_ways<PictureFormat>(5), mut f) catch { e => fail failed(path, "starting", e) }
     if f.pixels != NV12 || f.width != mode.width || f.height != mode.height {
-        fail Error { doing: "starting $path", message: "it does not take ${mode.width}x${mode.height} in NV12: is another program using it with another size?" }
+        fail Error { doing: "starting $path", message: "another program is using it with another size", cause: "it does not take ${mode.width}x${mode.height} in NV12" }
     }
     let rate = std.num.max(1, (mode.fps() + 0.5).to_u32())
     say_rate(fd, rate)

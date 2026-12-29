@@ -327,7 +327,7 @@ priv const OPENING: u64 = 4
 /// Shows the window until it is closed, the user quits, or somebody asks for the window again: then the main
 /// thread opens another one. What is chosen in it goes to `wishes`, and what others change there comes back. `saved` is
 /// what the file has.
-fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sync.Shared<std.sync.Mutex<Board>>, heard: view std.sync.Shared<std.sync.Mutex<Heard>>, ask: std.sync.Sink<Job>, errands: view std.sync.Shared<std.sync.Mutex<Errands>>, send: std.sync.Sink<Errand>, bells: Bells, pictures: Vec<Picture>, places: [str], mut saved: Choices) needs { ui.WindowHost, rvm.Native, v4l2.Native, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Unix, std.os.EpollSys } fails { Problem } {
+fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sync.Shared<std.sync.Mutex<Board>>, heard: view std.sync.Shared<std.sync.Mutex<Heard>>, ask: std.sync.Sink<Job>, errands: view std.sync.Shared<std.sync.Mutex<Errands>>, send: std.sync.Sink<Errand>, bells: Bells, pictures: Vec<Picture>, places: [str], mut saved: Choices) needs { ui.WindowHost, rvm.Native, v4l2.Native, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Stdio, std.os.EpollSys } fails { Problem } {
     if (std.sys.Env.var("WAYLAND_DISPLAY") ?? "") == "" { fail problem("Bloodcam needs a desktop with Wayland, and this session has none. Log out, and choose one with Wayland when you log in.") }
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
@@ -468,7 +468,7 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
         }
         if todo.stop { std.sync.Shared.with_mutex(errands) { mut e => e.download.cancelled = true } }
         if todo.starts is .Some(on) {
-            set_starts(autostart_path(), on) catch { Problem { text } => p.trouble = text }
+            set_starts(autostart_path(), on) catch { Problem { text, .. } => p.trouble = text }
             p.starts = starts(autostart_path())
             r.invalidate(ui.app.MAIN)
         }
@@ -495,7 +495,7 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
         // Now, because the end of the session does not wait for the window to be closed.
         if changed {
             let kept = std.sync.Shared.with_mutex(wishes) { mut w => w.kept() }
-            save(state_path(), saved, kept) catch { Problem { text } => p.trouble = text }
+            save(state_path(), saved, kept) catch { Problem { text, .. } => p.trouble = text }
             saved = kept
         }
     }
@@ -556,20 +556,26 @@ priv fn Panel.hear(mut p: Panel, move heard: Heard, now: u64) {
     p.count = .Some(Count { at: now, late: p.heard.late })
 }
 
+/// What the window says without a file chooser. Why goes to the terminal.
+priv fn no_chooser(doing: str, message: str) -> str needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("$doing: $message")
+    "the desktop did not open its file chooser"
+}
+
 /// Opens the file chooser of the desktop.
-priv fn Panel.choose(mut p: Panel, mut chooser: Option<portal.Chooser>) needs { std.sys.Env, std.sys.Unix, std.sys.Net } {
+priv fn Panel.choose(mut p: Panel, mut chooser: Option<portal.Chooser>) needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Stdio } {
     try {
         put_chooser(mut chooser, .Some(portal.open("Pictures for the background", pictures_filter())?))
         p.choosing = true
-    } catch { portal.Error { doing, message } => p.trouble = "$doing: $message" }
+    } catch { portal.Error { doing, message } => p.trouble = no_chooser(doing, message) }
 }
 
 /// Takes what the file chooser has to say, and closes it once it has said all.
-priv fn Panel.take_files(mut p: Panel, mut chooser: Option<portal.Chooser>, ask: std.sync.Sink<Job>) needs { std.sys.Net } {
+priv fn Panel.take_files(mut p: Panel, mut chooser: Option<portal.Chooser>, ask: std.sync.Sink<Job>) needs { std.sys.Net, std.sys.Stdio } {
     let .Some(c) = std.mem.replace(mut chooser, .None) else { return }
     let answer = try { c.read()? } catch {
         portal.Error { doing, message } => {
-            p.trouble = "$doing: $message"
+            p.trouble = no_chooser(doing, message)
             portal.Answer.Closed
         }
     }
