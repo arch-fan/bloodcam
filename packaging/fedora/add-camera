@@ -80,7 +80,8 @@ fi
 if [ ! -s "$key" ] || mokutil --test-key "$key" | grep -q 'already enrolled'; then fail camera; fi
 # Digits, because the keyboard of that screen is always the American one.
 code=$(shuf -i 10000000-99999999 -n 1)
-mokutil --revoke-import >&2
+# One of before would keep its old code. What else is waiting to be accepted is not of this program.
+if mokutil --test-key "$key" | grep -q 'in the enrollment request'; then mokutil --revoke-import >&2; fi
 mokutil --import "$key" --hash-file <(mokutil --generate-hash="$code") >&2 || fail camera
 # From the next start on, without this program.
 systemctl enable "$unit" >&2
