@@ -93,3 +93,5 @@ And these are known:
   window freezes.
 - **+ Add** needs a desktop portal with a file chooser.
 - The first time that the NPU sees a model or a size, its driver takes some seconds to get it ready.
+- The first time that an NVIDIA GPU sees a model or a size, its driver goes on making the kernels better while they already
+  work: on an RTX 3060, half a minute of one core. It keeps them in `~/.cache/nvidia` for the next time, once it ends.
