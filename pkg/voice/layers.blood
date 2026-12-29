@@ -131,6 +131,12 @@ fn Encoder.new(bins: u64, move front: Front, move steps: Vec<Separable>) -> Enco
     Encoder { front: front, steps: steps, found: found }
 }
 
+/// Leaves its weights in 8 bits, as [[Products.shrink]].
+fn Encoder.shrink(mut e: Encoder) {
+    e.front.l.shrink()
+    for l in mut e.steps { l.mix.shrink() }
+}
+
 /// Memory for the bins between two rows of zeros.
 priv fn rows(bins: u64) -> Vec<f32> { Vec.filled((bins + 2) * 64, 0.0) }
 
@@ -168,6 +174,11 @@ fn Gru.run(mut g: Gru, x: [f32], mut work: Work) needs { Native } {
     }
 }
 
+fn Gru.shrink(mut g: Gru) {
+    g.from.shrink()
+    g.own.shrink()
+}
+
 /// A dense layer down to 256 numbers, and then GRU, one after the other: where a network remembers the voice.
 struct Memory {
     start: Products
@@ -182,6 +193,11 @@ fn Memory.run(mut m: Memory, x: [f32], mut work: Work) needs { Native } {
         g.run(m.x, mut work)
         copy(g.h, mut m.x)
     }
+}
+
+fn Memory.shrink(mut m: Memory) {
+    m.start.shrink()
+    for g in mut m.grus { g.shrink() }
 }
 
 /// From what is known of a hop to how much of each band is voice.
@@ -227,6 +243,19 @@ fn GainsDecoder.run(mut d: GainsDecoder, x: [f32], found: [Vec<f32>], mut work: 
     sigmoid(mut d.gains)
 }
 
+fn GainsDecoder.shrink(mut d: GainsDecoder) {
+    d.memory.shrink()
+    d.end.shrink()
+    d.more = match move d.more {
+        .Some(l) => {
+            l.shrink()
+            .Some(l)
+        }
+        .None => .None
+    }
+    for l in mut d.wider { l.mix.shrink() }
+}
+
 /// From what is known of a hop to the filter over time of the lowest bins.
 struct FilterDecoder {
     memory: Memory
@@ -251,6 +280,13 @@ fn FilterDecoder.run(mut d: FilterDecoder, x: [f32], found: [f32], mut work: Wor
     over_time(work.a[0..LOW * 64], mut d.later, mut d.by)
     // Six bins of each group, and four numbers of nothing.
     for g in 0..16 { add_to(work.b[g * 64..g * 64 + 60], mut d.by[g * 60..g * 60 + 60]) }
+}
+
+fn FilterDecoder.shrink(mut d: FilterDecoder) {
+    d.memory.shrink()
+    d.skip.shrink()
+    d.end.shrink()
+    d.path.shrink()
 }
 
 /// Two layers in one: the sum over five hops, `over`, has ten channels, each from half of the 64; and `mix` has ten from ten.

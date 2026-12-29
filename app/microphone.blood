@@ -82,7 +82,7 @@ priv fn Path.settle(mut p: Path) {
 /// Reads the networks that are asked for until nobody can ask. It is a thread of its own because it takes
 /// longer than a block of sound, and the one of the microphone goes before all other programs, so the kernel
 /// would end this one if it worked that long without a rest. Meanwhile the voice goes on as it was.
-priv fn read_filters(places: [str], asked: std.sync.Channel<Noise>, ready: std.sync.Channel<Filter>) needs { std.sys.Fs, std.sys.Stdio } {
+priv fn read_filters(places: [str], asked: std.sync.Channel<Noise>, ready: std.sync.Channel<Filter>) needs { voice.Native, std.sys.Fs, std.sys.Stdio } {
     loop {
         let noise = asked.recv() catch { std.sync.ChannelClosed { .. } => return }
         let f = Filter { noise }
@@ -211,7 +211,7 @@ priv fn Ear.work(mut e: Ear, asked: std.sync.Channel<Noise>, ready: std.sync.Cha
 priv fn left_of(limit: u64) -> f32 { if limit >= 100 { 0.0 } else { std.f32.pow(10.0, -(limit.to_f32()) / 20.0) } }
 
 /// The network that takes out `noise`, from the first of `places` that has its files.
-fn read_voice(places: [str], noise: Noise) -> voice.Voice needs { std.sys.Fs } fails { Problem } {
+fn read_voice(places: [str], noise: Noise) -> voice.Voice needs { voice.Native, std.sys.Fs } fails { Problem } {
     let models: Vec<onnx.Model> = []
     for path in find_voice(places, noise)? {
         let bytes = std.sys.Fs.read(path) catch { e => fail problem("$path: ${e.kind.message()}") }

@@ -7,5 +7,5 @@ pub shareable extern service Native {
     /// Whether this processor has the instruction that `tile` is made with.
     priv fn has_dot() -> bool = "bloodcam_voice_has_dot"
     /// The rows of `x` through the weights of 64 outputs.
-    priv fn tile(@ptr tile: [Part], words: u64, @ptr x: [u32], groups: u64, rows: u64, @ptr of: [u64], @ptr scales: [f32], least: f32, @ptr mut seen: [u64], @ptr mut y: [f32], every: u64) = "bloodcam_voice_tile"
+    priv fn tile(bytes: bool, @ptr tile: [Part], words: u64, @ptr x: [u32], groups: u64, rows: u64, @ptr of: [u64], @ptr scales: [f32], @ptr lowest: [f32], least: f32, @ptr mut seen: [u64], @ptr mut y: [f32], every: u64) = "bloodcam_voice_tile"
 }

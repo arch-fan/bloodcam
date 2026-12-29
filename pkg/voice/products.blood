@@ -1,7 +1,8 @@
 /// The product of rows of numbers by a matrix: most of the work of a network.
 ///
 /// It is made with whole numbers of 16 bits. A processor makes a tenth more products of them than of `f32`, whose weights
-/// take twice the memory; and twice those of `f16`, or five times on an E-core, that widens them slowly.
+/// take twice the memory; and twice those of `f16`, or five times on an E-core, that widens them slowly. In `bytes.blood` is
+/// how they are made with 8, for the networks and the processors that can.
 ///
 /// Each row of the matrix and each row of numbers is scaled by its length, and the product of two lengths is the most that
 /// their sum of products can be. So no sum leaves 32 bits, whatever the numbers are, and nothing is lost by adding.
@@ -21,24 +22,29 @@ pub struct Products {
     priv ins: u64
     /// 0 for a layer that ends in a ReLU.
     priv least: f32
+    /// Whether the weights are in 8 bits, after [[Products.shrink]].
+    priv small: bool
 }
 
 /// Rows of numbers as whole numbers, on their way to a product: memory that all products share.
 pub struct Whole {
-    /// Two numbers in each word.
+    /// Two numbers in each word, or four in 8 bits.
     priv pairs: Vec<u32>
     /// What brings a product back to its size, for each group of each row.
     priv scales: Vec<f32>
+    /// In 8 bits, the lowest number of each group of each row.
+    priv lowest: Vec<f32>
     /// What [[Native]] remembers, to have the weights of the next product near.
     priv seen: Vec<u64>
 }
 
-pub fn Whole.new() -> Whole { Whole { pairs: Vec.filled(2048, 0), scales: Vec.filled(256, 0.0), seen: Vec.filled(4097, 0) } }
+pub fn Whole.new() -> Whole { Whole { pairs: Vec.filled(2048, 0), scales: Vec.filled(256, 0.0), lowest: Vec.filled(256, 0.0), seen: Vec.filled(4097, 0) } }
 
 /// The weights of 64 outputs: as many as there are registers to add them.
 struct Tile {
-    /// What a whole weight is worth and what is added, for each output; and the weights for each two inputs. They are together
-    /// because they are used together, and come from far.
+    /// What a whole weight is worth and what is added, for each output; and the weights for each two inputs. In 8 bits, before
+    /// the weights is what an output gets when all its numbers are 1. They are together because they are used together, and come
+    /// from far.
     parts: Vec<Part>
     /// The group of each quarter of the outputs.
     groups: [u64; 4]
@@ -86,7 +92,7 @@ pub fn Products.new(groups: u64, ins: u64, outs: u64, relu: bool, weight: (u64, 
         }
         tiles.push(Tile { parts: parts, groups: of })
     }
-    Products { tiles: tiles, groups: groups, ins: n, least: if relu { 0.0 } else { std.f32.NEG_INFINITY } }
+    Products { tiles: tiles, groups: groups, ins: n, least: if relu { 0.0 } else { std.f32.NEG_INFINITY }, small: false }
 }
 
 priv fn up(x: u64, to: u64) -> u64 { (x + to - 1) / to * to }
@@ -103,18 +109,24 @@ pub fn Products.run(l: Products, x: [f32], mut whole: Whole, mut y: [f32]) needs
 /// `dot` is whether the rows go through a tile in [[Native]] or here. The same bits come out.
 fn Products.run_on(l: Products, dot: bool, x: [f32], mut whole: Whole, mut y: [f32]) needs { Native } {
     let (n, m) = (l.groups * l.ins, l.tiles.len() * 64)
-    let (rows, most) = (x.len() / n, whole.pairs.len() / (n / 2))
+    let (rows, most, words) = (x.len() / n, whole.pairs.len() / (n / 2), l.ins / (if l.small { 4 } else { 2 }))
     let first = 0u64
     while first < rows {
         let some = std.num.min(most, rows - first)
         for g in 0..some * l.groups {
             let at = first * n + g * l.ins
-            whole.scales[g] = round(x[at..at + l.ins], mut whole.pairs[g * l.ins / 2..g * l.ins / 2 + l.ins / 2])
+            if l.small {
+                let (lowest, scale) = round_to_bytes(x[at..at + l.ins], mut whole.pairs[g * words..g * words + words])
+                whole.lowest[g] = lowest
+                whole.scales[g] = scale
+            } else {
+                whole.scales[g] = round(x[at..at + l.ins], mut whole.pairs[g * words..g * words + words])
+            }
         }
         for t in 0..l.tiles.len() {
             let to = first * m + t * 64
-            if dot {
-                Native.tile(l.tiles[t].parts, l.ins / 2, whole.pairs, l.groups, some, l.tiles[t].groups, whole.scales, l.least, mut whole.seen, mut y[to..(first + some) * m], m)
+            if dot || l.small {
+                Native.tile(l.small, l.tiles[t].parts, words, whole.pairs, l.groups, some, l.tiles[t].groups, whole.scales, whole.lowest, l.least, mut whole.seen, mut y[to..(first + some) * m], m)
                 continue
             }
             for r in 0..some {

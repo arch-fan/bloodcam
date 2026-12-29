@@ -1,0 +1,102 @@
+/// Products in 8 bits, for a processor that has an instruction for them: they take half the memory of those of 16, and half the
+/// work. DeepFilterNet3 loses too much with them, and DPDFNet2 when somebody speaks low.
+///
+/// From DPDFNet8 a voice comes out as good. A steady buzz that it half takes for noise comes out a decibel quieter, and a
+/// sound 60 decibels under a normal one comes out worse.
+///
+/// The numbers of a row go from 0, which is the lowest of them, to 255, the highest; and the weights of an output, up to 127.
+namespace voice
+
+/// From 16 bits to 8. It is only for where [[Native]] has the instruction.
+fn Products.shrink(mut l: Products) {
+    let tiles: Vec<Tile> = []
+    for t in l.tiles { tiles.push(t.shrunk()) }
+    l.tiles = tiles
+    l.small = true
+}
+
+priv fn Tile.shrunk(t: Tile) -> Tile {
+    let n = (t.parts.len() - 2) * 2
+    let (steps, ones) = (floats(t.parts[0]), [0.0f32; 64])
+    // How much smaller the weights of each output get.
+    let less = [0.0f32; 64]
+    for j in 0..64 {
+        let most = 1.0f32
+        for i in 0..n { most = std.num.max(most, t.whole(i, j).abs()) }
+        less[j] = 127.0 / most
+        steps[j] = steps[j] / less[j]
+    }
+    let parts: Vec<Part> = [t.parts[0], t.parts[1], t.parts[1]]
+    for word in 0..n / 4 {
+        let of = [0u8; 256]
+        for k in 0..256 {
+            // As `join_four` leaves them.
+            let (j, i) = (k / 4, word / 4 * 16 + word % 4 + k % 2 * 8 + k % 4 / 2 * 4)
+            let w = (t.whole(i, j) * less[j]).round()
+            of[k] = (w.to_i32() & 255).to_u8()
+            ones[j] += w * steps[j]
+        }
+        parts.push(Part { of: of })
+    }
+    parts[0] = bytes(steps)
+    parts[2] = bytes(ones)
+    Tile { parts: parts, groups: t.groups }
+}
+
+/// The whole weight of the output `j` for the input `i`.
+priv fn Tile.whole(t: Tile, i: u64, j: u64) -> f32 {
+    let (part, at) = (2 + i / 16 * 8 + i % 8, j * 4 + i / 8 % 2 * 2)
+    ((t.parts[part].of[at].to_u32() | (t.parts[part].of[at + 1].to_u32() << 8)).to_u16()).to_i16().to_f32()
+}
+
+priv fn floats(p: Part) -> [f32; 64] {
+    let x = [0.0f32; 64]
+    for z in 0..8 { store(std.simd.f32x8.load(p.of, z * 32), mut x, z) }
+    x
+}
+
+/// `x` as whole numbers from 0 to 255, four in each word. Gives the lowest number, and what one of the whole ones is worth.
+@inline(always)
+priv fn round_to_bytes(x: [f32], mut words: [u32]) -> (f32, f32) {
+    let (lowest, highest) = ends(x)
+    let range = std.num.max(highest - lowest, 1.0e-30)
+    let (from, scale) = (std.simd.f32x8.splat(lowest), std.simd.f32x8.splat(255.0 / range))
+    // As in `round`.
+    let whole = std.simd.f32x8.splat(12582912.0)
+    for i in 0..x.len() / 16 {
+        let c = x[i * 16..i * 16 + 16]
+        let a = std.simd.f32x8.to_array(std.simd.f32x8.fma(load(c, 0) - from, scale, whole))
+        let b = std.simd.f32x8.to_array(std.simd.f32x8.fma(load(c, 1) - from, scale, whole))
+        join_four(a, b, mut words[i * 4..i * 4 + 4])
+    }
+    (lowest, range * (1.0 / 255.0))
+}
+
+/// The lowest number and the highest. Those of `std` take one by one the eight of a vector, and take as long as the rest.
+@inline(always)
+priv fn ends(x: [f32]) -> (f32, f32) {
+    let first = load(x, 0)
+    let (high, low) = ([first, first], [std.simd.f32x8.neg(first), std.simd.f32x8.neg(first)])
+    for i in 0..x.len() / 16 {
+        let c = x[i * 16..i * 16 + 16]
+        for z in 0..2 {
+            high[z] = std.simd.f32x8.max(high[z], load(c, z))
+            low[z] = std.simd.f32x8.max(low[z], std.simd.f32x8.neg(load(c, z)))
+        }
+    }
+    let h = std.simd.f32x8.to_array(std.simd.f32x8.max(high[0], high[1]))
+    let l = std.simd.f32x8.to_array(std.simd.f32x8.max(low[0], low[1]))
+    let a = highest_of([h[0], h[1], h[2], h[3], l[0], l[1], l[2], l[3]], [h[4], h[5], h[6], h[7], l[4], l[5], l[6], l[7]])
+    let b = highest_of(a, [a[2], a[3], a[2], a[3], a[6], a[7], a[6], a[7]])
+    let c = highest_of(b, [b[1], b[1], b[1], b[1], b[5], b[5], b[5], b[5]])
+    (-c[4], c[0])
+}
+
+@inline(always)
+priv fn highest_of(a: [f32; 8], b: [f32; 8]) -> [f32; 8] { std.simd.f32x8.to_array(std.simd.f32x8.max(std.simd.f32x8.from_array(a), std.simd.f32x8.from_array(b))) }
+
+/// In a word, the numbers that are eight and four after each other: so few things have to be moved inside a vector.
+@inline(always)
+priv fn join_four(a: [f32; 8], b: [f32; 8], mut words: [u32]) {
+    for z in 0..4 { words[z] = (a[z].to_bits() & 255) | ((b[z].to_bits() & 255) << 8) | ((a[z + 4].to_bits() & 255) << 16) | (b[z + 4].to_bits() << 24) }
+}

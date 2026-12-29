@@ -1,12 +1,16 @@
 namespace voice
 
+/// The ways to make a product that this processor has: whether it is in [[Native]], and whether in 8 bits.
+priv fn ways() -> Vec<(bool, bool)> needs { Native } { if Native.has_dot() { [(false, false), (true, false), (true, true)] } else { [(false, false)] } }
+
 /// The largest difference between the rows that `l` gives and plain products, against the most that each product could be:
 /// the length of its weights by that of its numbers.
-priv fn product_error(dot: bool, groups: u64, ins: u64, outs: u64, rows: u64, relu: bool, loud: f32, seed: u64) -> f64 needs { Native } {
+priv fn product_error(dot: bool, small: bool, groups: u64, ins: u64, outs: u64, rows: u64, relu: bool, loud: f32, seed: u64) -> f64 needs { Native } {
     let r = std.rand.seeded(seed)
     let weights = Vec.from_fn(groups * outs * ins) { _ => r.normal_f32() * r.range_f32(0.0, 0.3) }
     let bias = Vec.from_fn(groups * outs) { _ => r.normal_f32() * loud }
     let l = Products.new(groups, ins, outs, relu, { g, o, i => weights[(g * outs + o) * ins + i] }, { o => bias[o] })
+    if small { l.shrink() }
     let (n, m) = (up(ins, 16), up(outs, 16))
     // What fills a group is zeros.
     let x = Vec.from_fn(rows * groups * n) { i => if i % n < ins { r.normal_f32() * loud } else { 0.0 } }
@@ -33,12 +37,14 @@ priv fn product_error(dot: bool, groups: u64, ins: u64, outs: u64, rows: u64, re
     most
 }
 
-test "products in 16 bits are plain products, for any shape and loudness" (seed: u64) {
+test "products are plain products, for any shape and loudness, in 16 bits and in 8" (seed: u64) {
     // Groups, numbers of a group, outputs of a group and rows: those of the networks, and some that fill nothing.
     provide { Native } {
-        for (groups, ins, outs, rows) in [(1u64, 256u64, 256u64, 1u64), (8, 64, 32, 3), (32, 16, 16, 2), (1, 5, 70, 9), (1, 481, 32, 2), (2, 17, 3, 20)] {
+        for (groups, ins, outs, rows) in [(1u64, 256u64, 256u64, 1u64), (8, 64, 32, 3), (32, 16, 16, 2), (32, 80, 16, 1), (1, 5, 70, 9), (1, 481, 32, 2), (2, 17, 3, 20)] {
             for loud in [1.0f32, 1.0e-6, 30000.0] {
-                for dot in [false, Native.has_dot()] { assert product_error(dot, groups, ins, outs, rows, seed % 2 == 0, loud, seed) < 2.0e-4 }
+                for (dot, small) in ways() {
+                    assert product_error(dot, small, groups, ins, outs, rows, seed % 2 == 0, loud, seed) < if small { 2.0e-2 } else { 2.0e-4 }
+                }
             }
         }
     }
@@ -57,9 +63,13 @@ test "the same bits come out with VPDPWSSD and without, and for a row alone and 
             l.run_on(false, x, mut whole, mut plain)
             l.run_on(Native.has_dot(), x, mut whole, mut dot)
             for i in 0..rows * m { assert plain[i].to_bits() == dot[i].to_bits() }
-            for row in 0..rows {
-                l.run_on(Native.has_dot(), x[row * n..row * n + n], mut whole, mut alone)
-                for o in 0..m { assert plain[row * m + o].to_bits() == alone[o].to_bits() }
+            for (native, small) in ways() {
+                if small { l.shrink() }
+                l.run_on(native, x, mut whole, mut dot)
+                for row in 0..rows {
+                    l.run_on(native, x[row * n..row * n + n], mut whole, mut alone)
+                    for o in 0..m { assert dot[row * m + o].to_bits() == alone[o].to_bits() }
+                }
             }
         }
     }
@@ -74,7 +84,8 @@ test "the loudest product that there can be does not leave 32 bits" {
         let (whole, y): (Whole, Vec<f32>) = (Whole.new(), Vec.filled(64, 0.0))
         let sum = count.to_f32() * 1.5
         provide { Native } {
-            for dot in [false, Native.has_dot()] {
+            for (dot, small) in ways() {
+                if small { l.shrink() }
                 l.run_on(dot, x, mut whole, mut y)
                 assert (y[0] - sum).abs() < sum * 1.0e-3
             }
@@ -85,8 +96,13 @@ test "the loudest product that there can be does not leave 32 bits" {
 test "a row of silence gives the biases" {
     let l = Products.new(1, 16, 64, false, { _, _, _ => 1.0 }, { o => o.to_f32() })
     let (x, whole, y): (Vec<f32>, Whole, Vec<f32>) = (Vec.filled(16, 0.0), Whole.new(), Vec.filled(64, 9.0))
-    provide { Native } { l.run(x, mut whole, mut y) }
-    for o in 0..64 { assert y[o] == o.to_f32() }
+    provide { Native } {
+        for (dot, small) in ways() {
+            if small { l.shrink() }
+            l.run_on(dot, x, mut whole, mut y)
+            for o in 0..64 { assert y[o] == o.to_f32() }
+        }
+    }
 }
 
 test "a filter over the bins is a plain sum, also when it takes bins away or makes them" {
