@@ -2,6 +2,20 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v0.1.1](https://github.com/arch-fan/bloodcam/compare/5466c206932f8498b853ce9fda46a5b7647d5d93..v0.1.1) - 2026-12-29
+#### Bug Fixes
+- let the bench take the engines that are chosen by themselves - ([19b9bbd](https://github.com/arch-fan/bloodcam/commit/19b9bbdc534186c31a038725d5a930c92e9f074a)) - arch-fan
+#### Performance Improvements
+- (**microphone**) add with VPDPWSSD where the processor has it - ([c8c1ab1](https://github.com/arch-fan/bloodcam/commit/c8c1ab18c01bc1b9ef8a172f3c933ee638bafaf5)) - arch-fan
+- (**microphone**) take four vectors at a time through the sigmoids of a GRU - ([4c7cca5](https://github.com/arch-fan/bloodcam/commit/4c7cca5edb6e26b343cf6cd1d6316ca2bbfdf182)) - arch-fan
+- (**microphone**) convolve a few rows at a time - ([c1e9516](https://github.com/arch-fan/bloodcam/commit/c1e9516357e9eb13dad62e4f74bd62119262f7a5)) - arch-fan
+- (**microphone**) copy what the GRU along the bins give as whole rows - ([5466c20](https://github.com/arch-fan/bloodcam/commit/5466c206932f8498b853ce9fda46a5b7647d5d93)) - arch-fan
+#### Documentation
+- give the new times of the noise removal - ([b64e891](https://github.com/arch-fan/bloodcam/commit/b64e891d06b681819ce3281fffc1dc11cde1d082)) - arch-fan
+- say why the NPU and the sound are in C - ([e9a2c37](https://github.com/arch-fan/bloodcam/commit/e9a2c379fb6d1fc68574bc87114fe7dfa2bb4e53)) - arch-fan
+
+- - -
+
 ## [v0.1.0](https://github.com/arch-fan/bloodcam/compare/b319bc58af264b24df1916d37b3dcaf87587663b..v0.1.0) - 2026-12-29
 #### Features
 - (**camera**) read the webcam, and give other programs a virtual one - ([0f4a69c](https://github.com/arch-fan/bloodcam/commit/0f4a69cfd0817828add845328eb4cc92a08f2b90)) - arch-fan
