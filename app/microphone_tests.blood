@@ -1,0 +1,20 @@
+namespace bloodcam
+
+/// The bell can ring once for two filters, and who rests is not woken by the second one.
+test "the microphone does not rest while a filter that was asked for is not in its place" {
+    let ready = std.sync.Channel.unbounded<Filter>()
+    defer ready.release()
+    // The user went from Off to Light, to Good and to Light again.
+    let ear = Ear { noise: .Light, waiting: 3 }
+    for noise in [Noise.Good, .Light] { let _ = ready.send(Filter { noise }) }
+    assert !ear.take(ready) && !ear.is_settled()
+    assert ear.take(ready) && !ear.is_settled()
+    // Not while this one is coming in.
+    let _ = ready.send(Filter { noise: .Light })
+    assert !ear.take(ready) && ear.waiting == 1
+    ear.path.settle()
+    assert !ear.is_settled()
+    assert ear.take(ready)
+    ear.path.settle()
+    assert ear.is_settled() && ear.path.filters[0].noise == .Light
+}

@@ -440,7 +440,7 @@ static void set_turn(Microphone *m, uint32_t frames) {
     pw_stream_update_properties(m->source, &turn);
 }
 
-/// Gives a source with our name. It has silence until `listen_to`.
+/// Gives a source with our name. Who listens to it gets nothing until `listen_to` or `leave`.
 uint64_t bloodcam_pipewire_open(uint64_t watch, uint32_t block) {
     Microphone *m = calloc(1, sizeof(Microphone));
     m->watch = (Watch *)watch;
@@ -501,7 +501,7 @@ void bloodcam_pipewire_listen_to(uint64_t handle, const char *name, uint64_t len
 /// gives another in its place, so there is one with silence. With the class Internal no program shows it.
 void bloodcam_pipewire_leave(uint64_t handle) {
     Microphone *m = (Microphone *)handle;
-    if (atomic_exchange_explicit(&m->left, true, memory_order_release) || !*m->from) return;
+    if (atomic_exchange_explicit(&m->left, true, memory_order_release)) return;
     snprintf(m->from, TEXT, "%s", SILENCE);
     m->told = 0;
     set_turn(m, IDLE);

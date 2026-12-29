@@ -26,11 +26,14 @@ struct Heard {
 const FADE: u64 = 960
 /// How long it waits for sound that should come, or to see that there is none any more, in milliseconds.
 const NAP: i32 = 500
-/// How long it waits to look for PipeWire again, in milliseconds.
+/// How long it waits to look for PipeWire again, in milliseconds: the first times, because while PipeWire starts
+/// again the other programs hear the microphone as it is, and after so many.
+const AT_ONCE: i32 = 100
+const MANY: u64 = 30
 const AGAIN: i32 = 2000
 
 /// What takes the noise out.
-priv struct Filter {
+struct Filter {
     /// What was asked for.
     noise: Noise = .Off
     /// The network, or nothing, and then the voice goes through as it is. A `Vec`, because what is in an
@@ -45,7 +48,7 @@ priv fn Filter.hop(mut f: Filter, mut block: [f32], left: f32) needs { voice.Nat
 priv fn Filter.delay(f: Filter) -> u64 { if f.voice.is_empty() { 0 } else { f.voice[0].delay().to_u64() } }
 
 /// The way of the sound through the filters.
-priv struct Path {
+struct Path {
     /// The one that is heard and, while it changes, the one that takes its place.
     filters: Vec<Filter> = [Filter {}]
     /// The sound of the second one, and the frames that it has had.
@@ -73,7 +76,7 @@ priv fn Path.hop(mut p: Path, mut block: Vec<f32>, left: f32) needs { voice.Nati
 }
 
 /// Leaves only the filter that was coming.
-priv fn Path.settle(mut p: Path) {
+fn Path.settle(mut p: Path) {
     p.filters = [p.filters.pop() ?? Filter {}]
     p.age = 0
 }
@@ -99,12 +102,28 @@ priv fn read_filters(places: [str], asked: std.sync.Channel<Noise>, ready: std.s
 }
 
 /// What the thread of the microphone keeps while PipeWire comes and goes.
-priv struct Ear {
+struct Ear {
     path: Path = Path {}
     /// The last thing that was asked of [[read_filters]].
     noise: Noise = .Off
+    /// How many of those have not been taken yet.
+    waiting: u64 = 0
     now: Heard = Heard {}
 }
+
+/// Takes the next filter that is ready, if no other one is coming in. Answers whether it is the one to put there.
+fn Ear.take(mut e: Ear, ready: std.sync.Channel<Filter>) -> bool {
+    if e.path.filters.len() > 1 { return false }
+    let .Ok(f) = ready.try_recv() else { return false }
+    e.waiting -= 1
+    // Of those that were asked for in a row only the last one counts.
+    if f.noise != e.noise { return false }
+    e.path.filters.push(f)
+    true
+}
+
+/// Whether what was asked for is in its place.
+fn Ear.is_settled(e: Ear) -> bool { e.waiting == 0 && e.path.filters.len() == 1 }
 
 /// Runs the microphone until the user quits. What fails is said in `heard`, and it tries again after some
 /// time: PipeWire can start later, or again. `bell` is that of the microphone, to [[sleep]] on it.
@@ -115,8 +134,9 @@ fn listen(places: [str], bell: i32, wishes: view std.sync.Shared<std.sync.Mutex<
     defer ready.release()
     scope {
         let reader = fork { read_filters(places, asked, ready, bells.microphone) }
-        let ear = Ear {}
+        let (ear, tries) = (Ear {}, 0u64)
         while !std.sync.Shared.with_mutex(wishes, { mut w => w.quit }) {
+            let start = std.sys.Clock.now()
             let text = try {
                 ear.work(asked, ready, wishes, heard, bells)?
                 break
@@ -128,8 +148,11 @@ fn listen(places: [str], bell: i32, wishes: view std.sync.Shared<std.sync.Mutex<
                 ring(bells.window)
                 ear.now = now
             }
+            // It was there until now.
+            if std.sys.Clock.now() - start > 1_000_000_000 { tries = 0 }
             hush(bells.microphone)
-            sleep(bell, AGAIN)
+            sleep(bell, if tries < MANY { AT_ONCE } else { AGAIN })
+            tries += 1
         }
         asked.close()
         reader.join_ok()
@@ -145,7 +168,8 @@ priv fn Ear.work(mut e: Ear, asked: std.sync.Channel<Noise>, ready: std.sync.Cha
     defer m.close()
     let block: Vec<f32> = []
     let (seen, late): (u64, u64) = (0, e.now.late)
-    let (left, wanted, off): (f32, Option<str>, bool) = (1.0, .None, false)
+    // Off until the choices are read.
+    let (left, wanted, off): (f32, Option<str>, bool) = (1.0, .None, true)
     let (since, busy): (u64, u64) = (std.sys.Clock.now(), 0)
     let (sources, told, stale): (Vec<pipewire.Source>, Heard, bool) = ([], Heard {}, true)
     // Whether nothing is left to do until something changes.
@@ -170,17 +194,12 @@ priv fn Ear.work(mut e: Ear, asked: std.sync.Channel<Noise>, ready: std.sync.Cha
                 stale = true
                 if (c.noise ?? NOISE) != e.noise {
                     e.noise = c.noise ?? NOISE
+                    e.waiting += 1
                     let _ = asked.send(e.noise)
                 }
             }
         }
-        if e.path.filters.len() == 1 && ready.try_recv() is .Ok(f) {
-            // Of two that were asked for in a row only the last one counts.
-            if f.noise == e.noise {
-                e.path.filters.push(f)
-                stale = true
-            }
-        }
+        if e.take(ready) { stale = true }
 
         let whole = start - since >= 1_000_000_000
         if some && !whole && !stale { continue }
@@ -211,7 +230,7 @@ priv fn Ear.work(mut e: Ear, asked: std.sync.Channel<Noise>, ready: std.sync.Cha
             ring(bells.window)
         }
         let known = now is .Some((_, version)) && version == seen
-        rest = known && told == e.now && e.now.load == 0.0 && busy == 0 && e.path.filters.len() == 1
+        rest = known && told == e.now && e.now.load == 0.0 && busy == 0 && e.is_settled()
     }
 }
 
