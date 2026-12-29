@@ -28,9 +28,8 @@ fn show_icon(bus: std.sync.Channel<dbus.Bus>, wishes: view std.sync.Shared<std.s
 }
 
 priv fn follow_tray(bus: std.sync.Channel<dbus.Bus>, wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, bells: Bells) needs { std.os.EpollSys, std.sys.Net } fails { Problem, std.sync.ChannelClosed, dbus.Error } {
-    let (awake, asleep) = (icon("bloodcam", AWAKE)?, icon("bloodcam-off", ASLEEP)?)
     let now = std.sync.Shared.with_mutex(wishes) { mut w => w.clone() }
-    let t = tray.open(bus.recv()?, "bloodcam", "Bloodcam", awake, entries(now))?
+    let t = tray.open(bus.recv()?, "bloodcam", "Bloodcam", icon_of(now)?, entries(now))?
     defer t.close()
     let watched = watch([t.fd(), bells.tray])?
     // What the menu puts back.
@@ -38,8 +37,7 @@ priv fn follow_tray(bus: std.sync.Channel<dbus.Bus>, wishes: view std.sync.Share
     while !now.quit {
         if removes_background(now.choices) { behind = now.choices.background ?? behind }
         if removes_noise(now.choices) { noise = now.choices.noise ?? noise }
-        let eye = if now.flow() == .Live { awake } else { asleep }
-        t.set_icon(if now.choices.microphone_off == .Some(true) { mark(eye) } else { eye.clone() })?
+        t.set_icon(icon_of(now)?)?
         t.set_menu(entries(now))?
         sleep(watched, -1)
         hush(bells.tray)
@@ -96,22 +94,14 @@ priv fn entries(w: Wishes) -> Vec<tray.Entry> {
     ]
 }
 
-/// `i` with a point in a corner, which says that the microphone is off: an eye cannot. It has no name, because
-/// no theme has it, and then the desktops take the picture.
-priv fn mark(i: tray.Icon) -> tray.Icon {
-    let out = tray.Icon { name: "", ..i.clone() }
-    let r = i.width.to_f32() / 5.0
-    let (x0, y0) = (i.width.to_f32() - r - 1.0, i.height.to_f32() - r - 1.0)
-    for y in 0..i.height {
-        for x in 0..i.width {
-            let (dx, dy) = (x.to_f32() - x0, y.to_f32() - y0)
-            let d = std.f32.sqrt(dx * dx + dy * dy)
-            // The edge is dark, for the point to be seen on any color.
-            let color: [u8; 4] = if d <= r - 1.5 { [0xff, 0xc1, 0x4d, 255] } else if d <= r + 0.5 { [0x1b, 0x1b, 0x1d, 255] } else { continue }
-            for k in 0u64..4 { out.pixels[(y.to_u64() * i.width.to_u64() + x.to_u64()) * 4 + k] = color[k] }
-        }
+/// The eye is closed while the others do not see the user live, and there is a point while they do not hear them.
+priv fn icon_of(w: Wishes) -> tray.Icon fails { Problem } {
+    match (w.flow() == .Live, w.choices.microphone_off != .Some(true)) {
+        (true, true) => icon("bloodcam", AWAKE)?
+        (false, true) => icon("bloodcam-off", ASLEEP)?
+        (true, false) => icon("bloodcam-mute", AWAKE_MUTE)?
+        (false, false) => icon("bloodcam-off-mute", ASLEEP_MUTE)?
     }
-    out
 }
 
 /// The picture is for the desktops that do not have `name` in their theme, as when the program is not
@@ -174,4 +164,58 @@ priv const ASLEEP: str = """
     /OeKH+LjnY0A0pSNmzc1D/tOOD93fjZGW6rWqG06jQ40GpkIRkyjWCAiMhkyJTW0MqeqV8PUaVPb01JT544dP+4OPMYEiGIej6clJSWlELeay/Gc
     naaf7AyUfeZ45QbE04rO/o/uTEyApW8trcQRPD8uPq5iRJfSi5cuVWOvT0Z5d6P7huqGcEq0vEJCwCPXCm8sXuQrWFOw2+VyTUZC1fA0bPmy5c5V
     +at2FnxYULbh0/WRTZ9tkrZs2iLt3PGFtOfLPdKpH09GsHPK8N64E8k6h7vv32MFACT4uuLcAAAAAElFTkSuQmCC
+    """
+
+/// `assets/hicolor/32x32/apps/bloodcam-mute.png` in base64.
+priv const AWAKE_MUTE: str = """
+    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
+    """
+
+/// `assets/hicolor/32x32/apps/bloodcam-off-mute.png` in base64.
+priv const ASLEEP_MUTE: str = """
+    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
     """

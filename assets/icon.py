@@ -2,7 +2,8 @@
 
     blender --background --python assets/icon.py -- FOLDER [SIZE…]
 
-writes `FOLDER/hicolor/SIZExSIZE/apps/bloodcam.png`, and for the tray `bloodcam-off.png`, with the eye closed.
+writes `FOLDER/hicolor/SIZExSIZE/apps/bloodcam.png`, and for the tray `bloodcam-off.png`, with the eye closed, and
+`bloodcam-mute.png` and `bloodcam-off-mute.png`, with a point that says that the microphone is off.
 Then `oxipng -o max --strip all` on them. A few pixels have no room for the drop of the large sizes, so
 those have shapes of their own: a shorter drop and a larger eye.
 
@@ -39,6 +40,8 @@ SMALL_OFF = SMALL | dict(closed=True, sizes=(48, 32), width=.72, upper=.30, lowe
 TINY_OFF = SMALL_OFF | dict(px=528, sizes=(24, 22, 16), tip=1.46, line=.075, lash=.30)
 
 RED, GREY = (.86, .012, .045), (.33, .31, .32)
+# The point of `mute`, as it is seen.
+AMBER, EDGE = np.array((1, .76, .30)), np.array((.08, .07, .08))
 
 
 # The shape of the drop: a function that is negative inside, made into a mesh.
@@ -368,6 +371,20 @@ def reduce(p, size):
     return np.concatenate([p[..., :3] / np.maximum(p[..., 3:], 1e-6), p[..., 3:]], 2)
 
 
+def mute(p):
+    """`p` with a point in a corner, which says that the microphone is off: an eye cannot say it."""
+    n, k = p.shape[0], 8
+    radius, edge = .19 * n, max(1, .04 * n)
+    x, y = (np.mgrid[0:n * k, 0:n * k][::-1] + .5) / k
+    d = length(x - (n - radius - edge), y - (radius + edge))
+    inside, whole = ((d < q).reshape(n, k, n, k).mean((1, 3))[..., None] for q in (radius, radius + edge))
+    # The edge is dark, for the point to be seen on any colour.
+    under = p[..., 3:] * (1 - whole)
+    alpha = whole + under
+    color = inside * AMBER + (whole - inside) * EDGE + under * p[..., :3]
+    return np.concatenate([color / np.maximum(alpha, 1e-6), alpha], 2)
+
+
 def write(p, path):
     image = bpy.data.images.new("icon", p.shape[1], p.shape[0], alpha=True)
     image.pixels.foreach_set(p.astype(np.float32).ravel())
@@ -388,7 +405,11 @@ def main(folder, *wanted):
             bpy.ops.render.render(write_still=True)
             whole = pixels(bpy.context.scene.render.filepath)
         for n in sizes:
-            write(reduce(whole, n), os.path.join(folder, "hicolor", f"{n}x{n}", "apps", "bloodcam-off.png" if s.closed else "bloodcam.png"))
+            name = os.path.join(folder, "hicolor", f"{n}x{n}", "apps", "bloodcam-off" if s.closed else "bloodcam")
+            icon = reduce(whole, n)
+            write(icon, name + ".png")
+            if n <= 48:
+                write(mute(icon), name + "-mute.png")
 
 
 main(*sys.argv[sys.argv.index("--") + 1:])

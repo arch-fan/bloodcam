@@ -95,15 +95,15 @@ test "the marks of the menu say what is on, and what does nothing now cannot be 
     assert marks_of(Wishes { choices: Choices { microphone_off: .Some(true) } }) == ([true, false, true, false, true], [VOICE])
 }
 
-test "the pictures of the icon can be read" {
-    for png in [AWAKE, ASLEEP] { assert icon("x", png)?.pixels.len() == 32 * 32 * 4 }
-}
-
-test "the point of the microphone is in a corner, and leaves the eye as it is" {
-    let eye = icon("x", AWAKE)?
-    let marked = mark(eye)
-    assert marked.name == "" && marked.pixels.len() == eye.pixels.len()
-    assert marked.pixels[0..32 * 16 * 4] == eye.pixels[0..32 * 16 * 4]
-    let at = (25 * 32 + 25) * 4
-    assert marked.pixels[at..at + 4] == [0xffu8, 0xc1, 0x4d, 255]
+test "each state has an icon of its own" {
+    let icons: Vec<tray.Icon> = []
+    for off in [false, true] {
+        for mute in [false, true] { icons.push(icon_of(Wishes { choices: Choices { camera_off: .Some(off), microphone_off: .Some(mute) } })?) }
+    }
+    assert [i.name.clone() for i in icons] == ["bloodcam", "bloodcam-mute", "bloodcam-off", "bloodcam-off-mute"]
+    for i in icons {
+        assert i.pixels.len() == 32 * 32 * 4
+        assert icons.count({ other => other.pixels == i.pixels }) == 1
+    }
+    assert icon_of(Wishes { choices: Choices {}, frozen: true })?.name == "bloodcam-off"
 }
