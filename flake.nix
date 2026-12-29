@@ -12,9 +12,9 @@
 
   outputs =
     {
+      self,
       nixpkgs,
       blood-nix,
-      ...
     }:
     let
       each =
@@ -30,7 +30,53 @@
         );
     in
     {
+      packages = each (
+        {
+          pkgs,
+          native,
+          blood,
+          ...
+        }:
+        {
+          default = import ./nix/package.nix {
+            inherit pkgs native;
+            inherit (blood) buildBloodPackage;
+          };
+        }
+      );
+
       formatter = each ({ tools, ... }: tools.format);
+
+      # All that can be checked without a GPU, a camera or a sound card.
+      checks = each (
+        { pkgs, tools, ... }:
+        let
+          package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+          # Runs something where the package is built, with its compiler, libraries and dependencies.
+          run =
+            name: attributes:
+            package.overrideAttrs (
+              {
+                name = "bloodcam-${name}";
+                installPhase = "touch $out";
+                dontFixup = true;
+              }
+              // attributes
+            );
+        in
+        {
+          inherit package;
+          lint = run "lint" {
+            src = self;
+            nativeBuildInputs = package.nativeBuildInputs ++ [ tools.lint ];
+            buildPhase = "bloodcam-lint";
+          };
+          # Without any test, `blood test` fails.
+          test = run "test" {
+            buildPhase = "if grep -rq --include='*.blood' '^test ' .; then blood test; fi";
+          };
+        }
+      );
 
       devShells = each (
         {
