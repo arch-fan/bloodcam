@@ -1,469 +1,102 @@
-/// How the window looks: the picture of the camera, and beside it two cards that are the same: the camera
-/// and the microphone. Each one says whether it works, and has what changes from one day to another. What is
-/// chosen once is in another page.
+/// How the window looks: the picture that the others see, and under it a bar as that of a call. What each button of the
+/// bar opens is in [[panels]], and how all of it fits is in [[fit]].
 namespace bloodcam
 
-/// The column of the cards, what goes around it, and the row with the name of the program.
-priv const SIDE: f32 = 372.0
-priv const EDGE: f32 = look.EDGE
-/// What is between two pictures of the gallery.
-priv const GAP: f32 = 10.0
-priv const TOP: f32 = 56.0
-
-/// The first one is the default of RVM. The others are what a studio has behind.
-priv const COLORS_READY: [str; 7] = ["#78ff9b", "#00b140", "#0047bb", "#ffffff", "#8a8f98", "#22262c", "#000000"]
-
-/// How one of the two is now.
-struct State {
-    tone: look.Tone
-    word: str
-    /// What it means, or what to do in the other programs.
-    line: str
-    /// Whether it is going to change by itself soon.
-    starts: bool = false
-}
-
-/// In a window that is tall and narrow the cards go under the picture.
-priv fn Panel.stacked(p: Panel) -> bool { p.width < 760.0 && p.height > p.width * 0.9 }
-
-/// How wide the controls in a card are.
-priv fn Panel.inner(p: Panel) -> f32 { (if p.stacked() { std.f32.min(p.width, 640.0) } else { SIDE }) - EDGE * 4.0 }
-
 fn draw(p: Panel, mut v: ui.View<Msg>) {
+    let f = p.fit()
+    let places = f.places(p.width)
     // A little of the red comes from below, as in the picture of a drop.
     let ground = ui.Gradient { from: look.GROUND, to: ui.Color.from_rgb(0x1a070b, 1.0), vertical: true }
-    v.col("all", ui.Box { w: .Fill, h: .Fill, align: .Center, style: v.style(ui.Style { gradient: .Some(ground) }) }) { mut v =>
-        draw_top(p, mut v)
-        if p.stacked() {
-            draw_picture(p, mut v, ui.Size { w: p.width - EDGE * 2.0, h: p.height * 0.36 })
-            v.spacer("between", .Fill, .Fixed { pt: EDGE })
-            draw_side(p, mut v)
-            return
+    v.stack("all", ui.Box { style: v.style(ui.Style { gradient: .Some(ground) }), ..ui.Box.fill() }) { mut v =>
+        v.col("base", ui.Box { gap: OVER, pad: ui.Insets.xy(0.0, EDGE), ..ui.Box.fill() }) { mut v =>
+            draw_stage(p, mut v, f)
+            draw_bar(p, mut v, f, places)
         }
-        v.row("both", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            v.col("stage", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { left: EDGE, top: 0.0, right: 0.0, bottom: EDGE } }) { mut v =>
-                draw_picture(p, mut v, ui.Size { w: p.width - SIDE - EDGE, h: p.height - TOP - EDGE })
+        if p.open is .Some(part) { draw_panel(p, mut v, part, f, places[seat_of(part)]) }
+        // A field where the user writes would take it first.
+        if p.can_freeze() { v.key(ui.KeyIn.Char { ch: 'f' }, ui.Mods {}, Msg.Freeze { to: !p.frozen }) }
+    }
+}
+
+/// The key of the button that has no panel.
+const FREEZE_KEY: str = "Freeze"
+
+fn Panel.fit(p: Panel) -> Fit { fit(p.width, p.height, p.picture_height.to_f32() / p.picture_width.to_f32()) }
+
+/// Which button of the bar is that of `part`. The one that freezes is before the last one.
+priv fn seat_of(part: Part) -> u64 { if part == .Settings { TOOLS - 1 } else { PARTS.find_index({ x => x == part }) ?? 0 } }
+
+/// The picture as large as it can be, and over it what the user has to know.
+priv fn draw_stage(p: Panel, mut v: ui.View<Msg>, f: Fit) {
+    let room = f.room(p.width, p.height)
+    v.stack("stage", ui.Box { h: .Fixed { pt: room.h } }) { mut v =>
+        // Where there is much more height than picture it goes up, and the panels leave it in sight.
+        v.col("place", ui.Box { align: .Center, justify: if f.columns == TOOLS { .Center } else { .Start }, ..ui.Box.fill() }) { mut v => draw_picture(p, mut v, room) }
+        // A panel says the same of what it is about, and goes where this goes.
+        if p.open is .None && p.notice() is .Some(s) {
+            v.col("strip", ui.Box { align: .Center, justify: .End, pad: ui.Insets.xy(EDGE + 12.0, 12.0), ..ui.Box.fill() }) { mut v =>
+                v.col("all", ui.Box { max_w: 680.0 }) { mut v => look.notice(mut v, "notice", s.tone, s.line, s.action, room.w > 560.0, s.part) }
             }
-            draw_side(p, mut v)
         }
     }
 }
 
-/// The name of the program, and the way to the other page.
-priv fn draw_top(p: Panel, mut v: ui.View<Msg>) {
-    let settings = p.page == .Settings
-    v.row("top", ui.Box { h: .Fixed { pt: TOP }, gap: 9.0, align: .Center, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v =>
-        if !p.icon.is_none() { v.image("icon", ui.Size { w: 28.0, h: 28.0 }, p.icon) }
-        v.text("name", "Bloodcam", v.style(ui.Style { font: ui.Font.sized(21.0, look.NAME), color: .Some(look.RED_INK) }))
-        v.describe_heading()
-        if settings {
-            v.text("page-name", "/ Settings", v.style(ui.Style { font: ui.Font.sized(16.0, look.HEAD), color: .Some(look.SOFT) }))
-            v.describe_heading()
-        }
-        v.spacer("rest", .Fill, .Fill)
-        look.button(mut v, "page", if settings { "Done" } else { "Settings" }, Msg.Page { to: if settings { .Daily } else { .Settings } })
-    }
-}
-
-/// As large as it can be in `room`.
+/// As large as it can be in `room`, and whole: it is what the others get.
 priv fn draw_picture(p: Panel, mut v: ui.View<Msg>, room: ui.Size) {
     let (w, h) = (p.picture_width.to_f32(), p.picture_height.to_f32())
-    let scale = std.f32.max(std.f32.min(room.w / w, room.h / h), 0.01)
+    let scale = std.f32.min(room.w / w, room.h / h)
     let size = ui.Size { w: w * scale, h: h * scale }
     let frame = v.style(ui.Style { bg: .Some(look.CARD), radius: 8.0, border_w: 1.0, border: .Some(look.LINE), clip_children: true })
     v.stack("frame", ui.Box { style: frame, ..ui.Box.fixed(size.w, size.h) }) { mut v =>
         if p.is_off() {
-            look.empty(mut v, "off", false, "The camera is off", .Some(("Turn on", Msg.CameraOn { to: true })), size.h)
-        } else if !p.picture.is_none() {
-            v.image("picture", size, p.picture)
-            // While it starts there is nothing to freeze.
-            if p.frozen || p.report.live { draw_freeze(p, mut v) }
-        } else if p.frozen {
+            look.empty(mut v, "off", false, "The camera is off", .Some(("Turn on", Msg.Turn { part: .Camera, on: true })), size.h)
+        } else if !p.picture.is_none() { v.image("picture", size, p.picture) } else if p.frozen {
             look.empty(mut v, "frozen", false, "No picture to freeze", .Some(("Unfreeze", Msg.Freeze { to: false })), size.h)
         } else {
             let broken = p.report.problem != ""
-            look.empty(mut v, "empty", !broken, if broken { "No picture" } else { "Starting the camera…" }, .None, size.h)
+            look.empty(mut v, "empty", !broken, if broken { "The camera is not working" } else { "Starting the camera…" }, .None, size.h)
+        }
+        v.row("over", ui.Box { pad: ui.Insets.all(12.0) }) { mut v =>
+            if p.frozen { look.stamp(mut v, "mark", "Frozen") }
+            v.spacer("rest", .Fill, .Fixed { pt: 0.0 })
+            if p.bare { look.corner(mut v, "close", "Close the window", .Close, .Close) }
         }
     }
 }
 
-/// The button that leaves the picture as it is or lets it go on, over the picture.
-priv fn draw_freeze(p: Panel, mut v: ui.View<Msg>) {
-    look.foot(mut v, "foot", p.frozen) { mut v =>
-        if p.frozen { look.stamp(mut v, "mark", "Frozen") }
-        v.spacer("rest", .Fill, .Fill)
-        look.button(mut v, "freeze", if p.frozen { "Unfreeze" } else { "Freeze" }, Msg.Freeze { to: !p.frozen })
-    }
-}
-
-priv fn Panel.is_off(p: Panel) -> bool { p.choices.camera_off == .Some(true) }
-
-priv fn Panel.is_mute(p: Panel) -> bool { p.choices.microphone_off == .Some(true) }
-
-/// Whether what is chosen for one of the two changes what the others get now. A frozen picture stays as it is.
-priv fn Panel.works(p: Panel, camera: bool) -> bool { if camera { !p.is_off() && !p.frozen } else { !p.is_mute() } }
-
-priv fn draw_side(p: Panel, mut v: ui.View<Msg>) {
-    let page = ui.Box { w: .Fixed { pt: p.inner() + EDGE * 4.0 }, h: .Fill, gap: 12.0, pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: EDGE } }
-    match p.page {
-        .Daily => v.scroll("daily", page) { mut v =>
-            draw_card(p, mut v, true) { mut v => draw_camera(p, mut v) }
-            draw_card(p, mut v, false) { mut v => draw_microphone(p, mut v) }
-            look.hint(mut v, "stays", if p.tray { "You can close the window: Bloodcam stays in the tray." } else { "You can close the window: Bloodcam goes on working. Open it again from your applications." }, look.FAINT)
-        }
-        .Settings => v.scroll("settings", page) { mut v =>
-            draw_card(p, mut v, true) { mut v => draw_camera_settings(p, mut v) }
-            draw_card(p, mut v, false) { mut v => draw_microphone_settings(p, mut v) }
-            if p.fedora { draw_session(p, mut v) }
-            look.button(mut v, "quit", quit_words(p.choices, "Quit Bloodcam"), .Quit, look.Button { call: .Quiet })
-        }
-    }
-}
-
-/// Whether the program starts by itself, for the package of Fedora.
-priv fn draw_session(p: Panel, mut v: ui.View<Msg>) {
-    look.card(mut v, "session") { mut v =>
-        v.row("title", ui.Box { h: .Fixed { pt: 22.0 }, align: .Center }) { mut v =>
-            look.heading(mut v, "text", "Start with your session")
-            v.spacer("rest", .Fill, .Fill)
-            look.switch(mut v, "starts", "Start with your session", p.starts, Msg.Starts { on: !p.starts })
-        }
-        look.hint(mut v, "hint", "Without its window, so that your calls always find the camera.")
-        if p.trouble != "" { look.notice(mut v, "trouble", .Bad, sentence(p.trouble)) }
-    }
-}
-
-/// The page that moves, and the list that is open in it.
-fn Panel.open_list(p: Panel) -> Option<(ui.Id, ui.Id)> {
-    let all = ui.Id.root().child("all")
-    let page = (if p.stacked() { all } else { all.child("both") }).child(if p.page == .Settings { "settings" } else { "daily" })
-    let camera = page.child("camera").child("controls")
-    let place = match p.menu {
-        .None => return .None
-        .Camera => camera
-        .Mode => camera.child("Size")
-        .Model => camera.child("Quality")
-        .Engine => camera.child("Runs on")
-        .Microphone => page.child("microphone").child("controls")
-    }
-    .Some((page, place.child("which").child(look.OPEN)))
-}
-
-/// The card of one of the two: its name with its drawing, what turns it on and off, how it goes, and `body`, which
-/// are its controls.
-priv fn draw_card(p: Panel, mut v: ui.View<Msg>, camera: bool, body: |mut ui.View<Msg>| -> ()) {
-    let name = if camera { "Camera" } else { "Microphone" }
-    let off = if camera { p.is_off() } else { p.is_mute() }
-    let warning = if p.trouble != "" { p.trouble } else { p.report.warning }
-    look.card(mut v, if camera { "camera" } else { "microphone" }) { mut v =>
-        v.row("title", ui.Box { h: .Fixed { pt: 22.0 }, gap: 9.0, align: .Center }) { mut v =>
-            v.canvas_static("drawing", ui.Size { w: 20.0, h: 20.0 }) { mut c => if camera { sketch_camera(mut c, look.INK) } else { sketch_microphone(mut c, look.INK) } }
-            look.heading(mut v, "text", name)
-            v.spacer("rest", .Fill, .Fill)
-            look.switch(mut v, "power", name, !off, if camera { Msg.CameraOn { to: off } } else { Msg.MicrophoneOn { to: off } })
-        }
-        if p.page == .Daily {
-            let s = if camera { p.camera_state() } else { p.microphone_state() }
-            look.state(mut v, "state", s.tone, s.word, s.line, s.starts)
-            if camera { draw_making(p, mut v) }
-        }
-        look.ready(mut v, "controls", p.works(camera)) { mut v => body(mut v) }
-        if camera && p.page == .Daily && warning != "" { look.notice(mut v, "warning", .Care, sentence(warning)) }
-    }
-}
-
-/// These two are not letters of a font, because each computer has another one.
-priv fn sketch_camera(mut c: ui.canvas.Ctx, ink: ui.Color) {
-    // A box with round corners: the edges, and what is between them.
-    for y in [6.5f32, 13.5] { c.line(ui.canvas.Pt.new(3.5, y), ui.canvas.Pt.new(10.5, y), ui.canvas.StrokeStyle { width: 5.0, ink, caps: ui.CAP_ROUND }) }
-    c.line(ui.canvas.Pt.new(1.0, 10.0), ui.canvas.Pt.new(13.0, 10.0), ui.canvas.StrokeStyle { width: 7.0, ink })
-    c.tri_solid(ui.canvas.Pt.new(13.0, 10.0), ui.canvas.Pt.new(19.0, 5.5), ui.canvas.Pt.new(19.0, 14.5), ink, 0)
-}
-
-priv fn sketch_microphone(mut c: ui.canvas.Ctx, ink: ui.Color) {
-    c.line(ui.canvas.Pt.new(10.0, 4.5), ui.canvas.Pt.new(10.0, 9.5), ui.canvas.StrokeStyle { width: 6.0, ink, caps: ui.CAP_ROUND })
-    let thin = ui.canvas.StrokeStyle { width: 1.6, ink, caps: ui.CAP_ROUND }
-    c.arc(ui.canvas.Pt.new(10.0, 9.5), 5.6, 0.0, 3.1416, thin)
-    c.line(ui.canvas.Pt.new(10.0, 15.1), ui.canvas.Pt.new(10.0, 18.2), thin)
-}
-
-/// Whether others can see the picture, and what to do for it.
-fn Panel.camera_state(p: Panel) -> State {
-    let r = p.report
-    // Before what the user has chosen: it says why the others get nothing at all.
-    if r.problem != "" { return State { tone: .Bad, word: "Not working", line: sentence(r.problem) } }
-    if p.is_off() { return State { tone: .Calm, word: "Off", line: "The other programs get a dark picture." } }
-    if p.frozen { return State { tone: .Care, word: "Frozen", line: if p.picture.is_none() { "The other programs get a dark picture." } else { "The other programs go on with this picture." } } }
-    if !r.live { return State { tone: .Calm, word: "Starting", line: "One moment. Some cameras need 20 seconds.", starts: true } }
-    let .Some(path) = r.output else { return State { tone: .Care, word: "Only you see it", line: if p.fedora { "Your calls cannot see it yet." } else { "Your calls cannot see it yet: this computer has no virtual camera." } } }
-    let name = if p.devices.find({ d => d.path == path }) is .Some(d) { d.name } else { path }
-    State { tone: .Good, word: "Ready", line: "In your calls, choose the camera “$name”." }
-}
-
-/// Whether others can hear the microphone, and that there is nothing to do for it.
-fn Panel.microphone_state(p: Panel) -> State {
-    let h = p.heard
-    if h.from == "" && h.problem != "" { return State { tone: .Bad, word: "Not working", line: sentence(h.problem) } }
-    if p.is_mute() { return State { tone: .Calm, word: "Off", line: "Programs that use the default microphone hear silence." } }
-    let wanted = p.choices.noise ?? NOISE
-    if h.from == "" { return State { tone: .Calm, word: "Starting", line: "One moment…", starts: true } }
-    if h.problem != "" { return State { tone: .Care, word: "Noise not removed", line: sentence(h.problem) } }
-    if p.slow {
-        let advice = match wanted {
-            .Best => "Choose Good."
-            .Good => "Choose Light."
-            _ => "Close some other program."
-        }
-        return State { tone: .Care, word: "Too slow", line: "This computer cannot keep up, so your voice has gaps. $advice" }
-    }
-    let line = if wanted == .Off { "In your calls there is nothing to choose: they hear it as it is." } else { "In your calls there is nothing to choose: the default microphone already sounds clean." }
-    if h.load > 0.0 { State { tone: .Good, word: "In use", line } } else { State { tone: .Good, word: "Ready, nobody listening", line } }
-}
-
-priv fn draw_camera(p: Panel, mut v: ui.View<Msg>) {
-    if p.report.problem != "" { draw_missing(p, mut v, p.missing_model()) }
-    let found = cameras(p.devices)
-    let here = p.device()
-    look.select(mut v, "which", "No camera", ["${p.devices[i].name}${if p.devices[i].is_busy() { " (in use)" } else { "" }}" for i in found], found.find_index({ i => here == .Some(i) }), p.menu == .Camera, Msg.Open { menu: .Camera }, { index => Msg.Camera { index } })
-    v.col("behind", ui.Box { gap: look.NEAR }) { mut v => draw_background(p, mut v) }
-}
-
-priv fn draw_background(p: Panel, mut v: ui.View<Msg>) {
-    let c = p.choices
-    let now = c.background ?? .Blur
-    v.row("name", ui.Box { h: .Fixed { pt: 18.0 }, align: .Center }) { mut v =>
-        look.label(mut v, "Background")
-        v.spacer("rest", .Fill, .Fill)
-        if now == .Image && p.chosen() is .Some(i) && p.gallery[i].mine {
-            look.button(mut v, "remove", if p.sure { "Remove it for ever?" } else { "Remove picture" }, .Remove, look.Button { call: if p.sure { .Sure } else { .Quiet } })
-        }
-    }
-    let empty = p.gallery.len() == 0
-    // Without pictures, the way to have one behind is to add one.
-    look.segments(mut v, "background", ["Off", "Blur", "Color", "Picture"], ui.Choice.index(now), p.inner(), { i => match ui.Choice.from_index<Background>(i) ?? .Off { .Image if empty => .Choose, to => Msg.Background { to } } }, p.works(true))
-    match now {
-        .Off => {}
-        .Blur => look.slider(mut v, "strength", "How strong the blur is", (c.blur ?? 50).to_f32(), look.Reach { min: 1.0, max: 100.0 }, p.inner(), { to => Msg.Blur { to: to.to_u64() } }, p.works(true))
-        .Color => draw_colors(p, mut v)
-        .Image => draw_gallery(p, mut v)
-    }
-}
-
-priv fn draw_microphone(p: Panel, mut v: ui.View<Msg>) {
-    let sources = p.heard.sources
-    let names: Vec<str> = []
-    if sources.find({ s => s.default }) is .Some(s) { names.push("Default: ${s.description}") } else if sources.len() > 0 { names.push("Default") }
-    for s in sources { names.push(s.description.clone()) }
-    let wanted = p.choices.microphone ?? ""
-    // The chosen one, or the one that it listens to while that is not connected.
-    let at: Option<u64> = if wanted == "" { .Some(0) } else if sources.find_index({ s => s.name == wanted }) is .Some(i) { .Some(i + 1) } else if sources.find_index({ s => s.name == p.heard.from }) is .Some(i) { .Some(i + 1) } else { .None }
-    look.select(mut v, "which", "No microphone", names, at, p.menu == .Microphone, Msg.Open { menu: .Microphone }, { index => Msg.Microphone { index } })
-    look.field(mut v, "Noise removal") { mut v =>
-        let noise = p.choices.noise ?? NOISE
-        look.segments(mut v, "noise", ["Off", "Light", "Good", "Best"], ui.Choice.index(noise), p.inner(), { i => Msg.Noise { to: ui.Choice.from_index<Noise>(i) ?? .Off } }, p.works(false))
-        look.hint(mut v, "hint", match noise {
-            .Off => "Everything around you is heard."
-            .Light => "Takes most of it out, with little work."
-            .Good => "Cleaner, and your voice sounds more natural."
-            .Best => "The cleanest. It needs a fast computer."
-        })
-        draw_missing(p, mut v, model_of(noise))
-    }
-}
-
-/// The virtual camera, when there is none and this program can add it.
-priv fn draw_making(p: Panel, mut v: ui.View<Msg>) {
-    let now = p.errands.camera
-    if !p.report.output.is_none() { return }
-    let busy = now is .Doing { step } && step < STEPS.len()
-    // Without a picture nobody knows whether there is one.
-    if !busy && (!p.fedora || p.report.camera == "") { return }
-    match now {
-        .Idle => look.notice(mut v, "make", .Care, "Your calls need a virtual camera. Fedora asks for your password, and it takes some minutes. It is only done once.", .Some(("Add the virtual camera", Msg.Do { errand: .Camera })))
-        .Failed { why } => look.notice(mut v, "make", .Bad, why, .Some(("Try again", Msg.Do { errand: .Camera })))
-        .Doing { step } => {
-            look.steps(mut v, "making", STEPS, step)
-            if busy { look.hint(mut v, "long", "This can take some minutes. You can go on with other things.") }
-        }
-        .Restart { code } => draw_restart(mut v, code)
-    }
-}
-
-/// What the person has to do when Secure Boot does not let the driver in, with the words of the blue screen.
-priv fn draw_restart(mut v: ui.View<Msg>, code: str) {
-    look.notice(mut v, "restart", .Care, "One more step: restart the computer. It only lets in the drivers that you accept (Secure Boot), and it asks you on a blue screen. Take a photo of these steps, because you will not see this window there.")
-    look.hint(mut v, "1", "1. Restart the computer. The blue screen says “Press any key to perform MOK management”: press one before 10 seconds.", look.INK)
-    look.hint(mut v, "2", "2. With the arrows and Enter, choose “Enroll MOK”, then “Continue”, and then “Yes”.", look.INK)
-    look.hint(mut v, "3", "3. It asks for a password. Write this and press Enter. Nothing is seen while you write.", look.INK)
-    look.heading(mut v, "code", code, 21.0)
-    look.hint(mut v, "4", "4. Choose “Reboot”. The virtual camera will be there when you come back.", look.INK)
-    look.hint(mut v, "missed", "If the blue screen went away before the end, come back here and try again.")
-    look.button(mut v, "again", "Try again", Msg.Do { errand: .Camera })
-}
-
-/// The model `file`, when it is missing: how to have it, or how its download goes.
-priv fn draw_missing(p: Panel, mut v: ui.View<Msg>, file: str) {
-    let .Some(m) = p.missing.find({ m => m.file == file }) else { return }
-    let d = p.errands.download
-    if d.going && d.file != file {
-        look.hint(mut v, "missing", "It can be downloaded when the other download ends.")
-        return
-    }
-    if d.going {
-        look.progress(mut v, "missing", "Downloading: ${d.got / 1_000_000} of ${m.megabytes()} MB", .Some(d.got.to_f32() / m.size.to_f32()))
-        look.button(mut v, "stop", "Cancel", .Stop)
-        return
-    }
-    let failed = d.file == file && d.problem != ""
-    let text = if failed { sentence(d.problem) } else { "It is not in this computer yet. It is downloaded once, from its author." }
-    look.notice(mut v, "missing", if failed { .Bad } else { .Calm }, text, .Some((if failed { "Try again" } else { "Download ${m.megabytes()} MB" }, Msg.Do { errand: Errand.Model { file: file.clone() } })))
-}
-
-/// What something that can be chosen looks like. `id` is its own.
-priv fn choice(p: Panel, chosen: bool, id: ui.Id) -> ui.Style {
-    ui.Style {
-        bg: .Some(look.GROUND)
-        radius: 5.0
-        border_w: if chosen { 2.0 } else { 1.0 }
-        border: .Some(if chosen { look.accent(p.works(true)) } else { look.RIM })
-        hover_border: .Some(if chosen { look.accent(p.works(true)) } else { look.FAINT })
-        focus_for: id
-    }
-}
-
-priv fn draw_colors(p: Panel, mut v: ui.View<Msg>) {
-    let mine = (p.choices.color ?? GREEN).lower()
-    let names: Vec<str> = [x.clone() for x in COLORS_READY]
-    // One that is not here, from the settings.
-    if !names.contains(mine) { names.push(mine.clone()) }
-    v.row("colors", ui.Box { h: .Hug, justify: .SpaceBetween }) { mut v =>
-        for name in names {
-            let rgb: [u8; 3] = read_color(name) catch { Problem { .. } => [0, 0, 0] }
-            let chosen = name == mine
-            let ring = v.style(ui.Style { corners: .Circle, border_w: 2.0, border: .Some(if chosen { look.accent(p.works(true)) } else { ui.Color.clear() }), hover_border: .Some(if chosen { look.accent(p.works(true)) } else { look.RIM }), focus_for: v.scope_id().child(name) })
-            v.col(name, ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center, style: ring }) { mut v =>
-                let side = ui.Sizing.Fixed { pt: if chosen { 26.0 } else { 30.0 } }
-                v.rect("color", ui.Box { w: side, h: side, style: v.style(ui.Style { bg: .Some(ui.Color.srgb(rgb[0], rgb[1], rgb[2], 1.0)), corners: .Circle, border_w: 1.0, border: .Some(look.FAINT.with_alpha(0.6)) }) })
-            }
-            v.on_click(Msg.Color { to: name.clone() })
-            v.describe_radio(chosen)
-        }
-    }
-}
-
-priv fn draw_gallery(p: Panel, mut v: ui.View<Msg>) {
-    let chosen = p.chosen()
-    let columns = std.f32.floor((p.inner() + GAP) / 106.0)
-    let w = (p.inner() - GAP * (columns - 1.0)) / columns
-    let size = ui.Size { w, h: w * 0.5625 }
-    let (wide, high) = (ui.Sizing.Fixed { pt: size.w }, ui.Sizing.Fixed { pt: size.h })
-    // Two rows, and part of the next one to show that there are more: the microphone has to be in sight.
-    let rows = std.f32.ceil((p.gallery.len() + 1).to_f32() / columns)
-    let shown = std.f32.min(rows * (size.h + GAP) - GAP, 2.4 * (size.h + GAP))
-    v.scroll("tiles", ui.Box { h: .Fixed { pt: shown } }) { mut v =>
-        v.grid("grid", ui.Box { gap: GAP }, [ui.GridTrack.fixed(w) for _ in 0..columns.to_u64()]) { mut v =>
-            v.col("add", ui.Box { w: wide, h: high, align: .Center, justify: .Center, style: v.style(choice(p, false, v.scope_id().child("add"))) }) { mut v => v.text("word", if p.choosing { "Choosing…" } else { "+ Add" }, v.style(ui.Style { font: ui.Font.sized(13.0, look.STRONG), color: .Some(look.SOFT) })) }
-            v.on_click(.Choose)
-            for i in 0..p.gallery.len() {
-                let path = p.gallery[i].path
-                v.col(path, ui.Box { w: wide, h: high, align: .Center, justify: .Center, style: v.style(ui.Style { clip_children: true, ..choice(p, chosen == .Some(i), v.scope_id().child(path)) }) }) { mut v =>
-                    if p.thumbnails.get_cloned(path) is .Some(id) {
-                        if id.is_none() { v.text("unread", "Not read", v.style(ui.Style { font: ui.Font.sized(12.0, look.TEXT), color: .Some(look.SOFT) })) } else { v.image("picture", size, id) }
-                    }
+priv fn draw_bar(p: Panel, mut v: ui.View<Msg>, f: Fit, places: [ui.Rect]) {
+    v.stack("bar", ui.Box { h: .Fixed { pt: f.high() } }) { mut v =>
+        if f.mark > 0.0 {
+            v.row("mark", ui.Box { gap: 9.0, align: .Center, pad: ui.Insets.xy(EDGE, 0.0), ..ui.Box.fill() }) { mut v =>
+                if !p.icon.is_none() { v.image("icon", ui.Size { w: DROP, h: DROP }, p.icon) }
+                if f.mark > DROP {
+                    v.text("name", "Bloodcam", v.style(ui.Style { font: ui.Font.sized(21.0, look.NAME), color: .Some(look.RED_INK) }))
+                    v.describe_heading()
                 }
-                v.on_click(Msg.Image { index: i })
-                v.describe_radio(chosen == .Some(i))
             }
         }
-    }
-}
-
-priv fn draw_camera_settings(p: Panel, mut v: ui.View<Msg>) {
-    let c = p.choices
-    if p.device() is .Some(d) && !p.devices[d].is_busy() {
-        look.field(mut v, "Size") { mut v =>
-            let modes = worth(p.devices[d].modes)
-            // While the camera does not work, the one that it is going to have.
-            let next = if (try pick_mode(modes, c.mode)) is .Ok(m) { mode_name(m) } else { "" }
-            let now = if p.report.mode == "" { next } else { p.report.mode }
-            let sizes = ["${mode_name(m).replace("x", " × ").replace("@", ", ")} pictures a second" for m in modes]
-            if modes.len() == 1 { look.hint(mut v, "size", sizes[0]) } else {
-                look.select(mut v, "which", "Size", sizes, modes.find_index({ m => mode_name(m) == now }), p.menu == .Mode, Msg.Open { menu: .Mode }, { index => Msg.Mode { index } })
-            }
+        for i in 0..PARTS.len() - 1 {
+            let (part, on) = (PARTS[i], p.is_on(PARTS[i]))
+            let s = p.state(part)
+            // That it is ready is what "on" means here. The panel has the long words.
+            let word = if s.tone == .Good { "On" } else { s.word }
+            let t = look.Tool { icon: part.icon(), name: part.name(), word, tone: s.tone, on: .Some(on), open: p.open == .Some(part), words: f.words }
+            draw_tool(mut v, part.name(), t, places[i], .Some(Msg.Turn { part, on: !on }), .Some(Msg.Open { part: .Some(part) }))
         }
-    }
-    look.field(mut v, "How much of you is seen") { mut v =>
-        let framing = c.framing ?? .Auto
-        look.segments(mut v, "framing", ["Auto", "Portrait", "Full body"], ui.Choice.index(framing), p.inner(), { i => Msg.Framing { to: ui.Choice.from_index<Framing>(i) ?? .Auto } }, p.works(true))
-        look.hint(mut v, "hint", match framing {
-            .Auto => "Right for almost everybody."
-            .Portrait => "Your head and shoulders, close to the camera."
-            .FullBody => "You are far from the camera, or standing."
-        })
-    }
-    look.field(mut v, "Quality") { mut v =>
-        let model: Option<u64> = .None
-        if (try pick_model(p.models, c.model)) is .Ok(path) { model = p.models.find_index({ m => m == path }) }
-        look.select(mut v, "which", "No model", [match model_name(m) { "mobilenetv3" => "Normal", "resnet50" => "High", other => other.clone() } for m in p.models], model, p.menu == .Model, Msg.Open { menu: .Model }, { index => Msg.Model { index } })
-        if model is .Some(i) {
-            match model_name(p.models[i]) {
-                "mobilenetv3" => look.hint(mut v, "hint", "Right for almost every computer.")
-                "resnet50" => look.hint(mut v, "hint", "A little more exact, with four times the work.")
-                _ => {}
-            }
-        }
-        draw_missing(p, mut v, p.missing_model())
-    }
-    if p.engines.len() > 1 { look.field(mut v, "Runs on") { mut v => draw_engine(p, mut v) } }
-    if p.report.delay > 0.0 && p.works(true) { look.hint(mut v, "now", "Now: ${p.report.engine_name}, ${whole(p.report.delay)} ms for each picture, ${whole(p.report.fps)} pictures a second.") }
-    look.field(mut v, "What is sent") { mut v =>
-        let view = c.view ?? .Composition
-        look.segments(mut v, "view", ["Normal", "Mask", "Foreground"], ui.Choice.index(view), p.inner(), { i => Msg.View { to: ui.Choice.from_index<View>(i) ?? .Composition } }, p.works(true))
-        look.hint(mut v, "hint", match view {
-            .Composition => "You, with the background that you have chosen."
-            .Alpha => "For video editing: white where you are, and black where you are not."
-            .Foreground => "For video editing: your colors, without those of what was behind."
-        })
+        let freeze = look.Tool { icon: .Freeze, name: if p.frozen { "Unfreeze" } else { "Freeze" }, word: if p.frozen { "Frozen" } else { "Key F" }, tone: if p.frozen { .Care } else { .Calm }, words: f.words }
+        draw_tool(mut v, FREEZE_KEY, freeze, places[TOOLS - 2], if p.can_freeze() { .Some(Msg.Freeze { to: !p.frozen }) } else { .None }, .None)
+        // In one row the gear is alone at the other end, and needs no words.
+        let settings = look.Tool { icon: .Settings, name: "Settings", open: p.open == .Some(.Settings), words: f.words && f.columns < TOOLS }
+        draw_tool(mut v, Part.Settings.name(), settings, places[TOOLS - 1], .Some(Msg.Open { part: .Some(.Settings) }), .None)
     }
 }
 
-priv fn draw_engine(p: Panel, mut v: ui.View<Msg>) {
-    let wanted = p.choices.engine ?? SAVE
-    let at = if wanted == FAST { 1 } else if find_engine(p.engines, wanted) is .Some(i) { i + 2 } else { 0 }
-    let ways: Vec<str> = ["Automatic, to save power", "Automatic, the fastest"]
-    for e in p.engines { ways.push(engine_name(e)) }
-    look.select(mut v, "which", "", ways, .Some(at), p.menu == .Engine, Msg.Open { menu: .Engine }, { index => Msg.Engine { index } })
-    if p.report.engine_note != "" { look.hint(mut v, "note", sentence(p.report.engine_note), look.Tone.Care.color()) }
+priv fn draw_tool(mut v: ui.View<Msg>, key: str, t: look.Tool, at: ui.Rect, move press: Option<Msg>, move more: Option<Msg>) {
+    v.row(key, ui.Box { pad: ui.Insets { left: at.x, top: at.y, right: 0.0, bottom: 0.0 }, ..ui.Box.fill() }) { mut v => look.tool(mut v, "tool", t, ui.Size { w: at.w, h: at.h }, move press, move more) }
 }
 
-priv fn draw_microphone_settings(p: Panel, mut v: ui.View<Msg>) {
-    look.field(mut v, "How much the noise goes down") { mut v =>
-        let limit = p.choices.limit ?? LIMIT
-        look.slider(mut v, "limit", "How much the noise goes down", std.f32.min(limit.to_f32(), SILENCE), look.Reach { min: 6.0, max: SILENCE }, p.inner(), { to => Msg.Limit { to: if to >= SILENCE { 100 } else { to.to_u64() } } }, p.works(false))
-        let left = whole(100.0 * std.f64.pow(10.0, limit.to_f64() / -20.0))
-        look.hint(mut v, "hint", if limit >= 100 { "Nothing is left: behind your voice there is silence." } else if left == 0 { "Almost nothing is left." } else { "$left % of it is left. A little sounds more natural than silence." })
-    }
-    if !p.works(false) { return }
-    let name = match p.heard.noise {
-        .Off => return
-        .Light => "DeepFilterNet3"
-        .Good => "DPDFNet2"
-        .Best => "DPDFNet8"
-    }
-    let work = if p.heard.load > 0.0 { "${whole(p.heard.load * 100.0)} % of a core" } else { "no work while nobody is listening" }
-    look.hint(mut v, "now", "Now: $name, $work. Your voice arrives ${whole(p.heard.delay)} ms later.")
-}
+/// Where the button `key` of the bar is, or its arrow.
+fn button_of(key: str, arrow: bool) -> ui.Id { ui.Id.root().child("all").child("base").child("bar").child(key).child("tool").child(if arrow { "more" } else { "main" }).child("action") }
 
-/// The end of the slider of the noise, in decibels. There nothing is left, which is 100 in the choices.
-priv const SILENCE: f32 = 50.0
-
-priv fn whole(x: f64) -> u64 { std.f64.round(x).to_u64() }
-
-/// What a worker says, in one line and as a sentence.
-priv fn sentence(text: str) -> str {
-    let line = std.text.join(text.split("\n"), " ").trim()
-    if line == "" { return line }
-    // A camera can have any name.
-    let first = std.text.decode_char(line, 0).len
-    "${line[0..first].upper()}${line[first..line.len()]}${if line.ends_with(".") { "" } else { "." }}"
-}
+/// What opens the panel of `part`.
+fn opener_of(part: Part) -> ui.Id { button_of(part.name(), part != .Settings) }

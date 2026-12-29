@@ -14,17 +14,6 @@ pub fn empty<Msg>(mut v: ui.View<Msg>, key: str, lit: bool, text: str, move acti
     }
 }
 
-/// What goes over the picture, at its foot: `body` is a row. With `shade` there is a shadow behind, so that words
-/// can be read over any picture. It is for a `View.stack`, after the picture.
-pub fn foot<Msg>(mut v: ui.View<Msg>, key: str, shade: bool, body: |mut ui.View<Msg>| -> ()) {
-    v.col(key, ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
-        let shadow = ui.Gradient { from: GROUND.with_alpha(0.0), to: GROUND.with_alpha(if shade { 0.85 } else { 0.0 }), vertical: true }
-        v.col("shadow", ui.Box { h: .Fixed { pt: 74.0 }, justify: .End, pad: ui.Insets { left: 14.0, top: 0.0, right: 14.0, bottom: 14.0 }, style: v.style(ui.Style { gradient: .Some(shadow) }) }) { mut v =>
-            v.row("row", ui.Box { gap: 12.0, align: .Center }) { mut v => body(mut v) }
-        }
-    }
-}
-
 /// A word over the picture, that says that it is not as always.
 pub fn stamp<Msg>(mut v: ui.View<Msg>, key: str, word: str) {
     // As the headings of the page: a red block with dark letters.

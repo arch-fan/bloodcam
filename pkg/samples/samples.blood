@@ -113,8 +113,6 @@ priv fn draw(p: Page, mut v: ui.View<Msg>) {
         column(mut v, "right") { mut v =>
             card(mut v, "long") { mut v =>
                 look.heading(mut v, "name", "What takes long")
-                look.progress(mut v, "part", "Downloading the model: 34 of 81 MB", .Some(p.slide / 100.0))
-                look.progress(mut v, "unknown", "Looking for it", .None)
                 look.steps(mut v, "steps", ["Ask for the password", "Load the virtual camera", "Keep it when the computer starts"], 1)
                 look.steps(mut v, "broken", ["Ask for the password", "Load the virtual camera", "Keep it when the computer starts"], 1, .Bad)
             }

@@ -1,0 +1,92 @@
+/// How the bar goes in windows of all sizes. Only numbers, for the window to know where a button is before it is drawn.
+namespace bloodcam
+
+const EDGE: f32 = look.EDGE
+/// What is between two buttons, and between the bar and the picture.
+priv const GAP: f32 = 8.0
+const OVER: f32 = 12.0
+
+/// How wide are the drop, and the drop with the name.
+const DROP: f32 = 28.0
+priv const BRAND: f32 = 130.0
+
+/// How many things there are in the bar: those of [[PARTS]], and the button that freezes before the last one.
+const TOOLS: u64 = 6
+
+/// One of the forms of the bar.
+@derive(Copy, Eq, Show)
+struct Fit {
+    /// How many buttons there are in each row.
+    columns: u64 = TOOLS
+    /// Whether the buttons have their words.
+    words: bool = true
+    /// How wide is what goes before the buttons.
+    mark: f32 = 0.0
+}
+
+/// From the best one to the one that is always possible. The name goes away before the words.
+priv const FITS: [Fit; 8] = [
+    Fit { mark: BRAND }
+    Fit { mark: DROP }
+    Fit {}
+    Fit { columns: 3 }
+    Fit { columns: 2 }
+    Fit { words: false, mark: DROP }
+    Fit { words: false }
+    Fit { words: false, columns: 3 }
+]
+
+/// The best form for a window of `w` by `h`. `slope` is how high the picture is when it is one wide: more than one row is
+/// only for where the picture stays as large as it can be, or almost.
+fn fit(w: f32, h: f32, slope: f32) -> Fit {
+    for f in FITS {
+        let picture = if f.columns < TOOLS { (w - EDGE * 2.0) * slope * 0.75 } else { 0.0 }
+        if f.least() <= w && f.high() + picture + EDGE * 2.0 + OVER <= h { return f }
+    }
+    FITS[FITS.len() - 1]
+}
+
+/// How wide are the four that have an arrow, the one that freezes and that of the settings, in a row.
+priv fn Fit.widths(f: Fit) -> (f32, f32, f32) { if f.words { (160.0, 112.0, 48.0) } else { (look.SHORT + look.MORE, look.SHORT, look.SHORT) } }
+
+/// All that is in the middle when there is one row.
+priv fn Fit.group(f: Fit) -> f32 {
+    let (tool, freeze, _) = f.widths()
+    tool * 4.0 + freeze + GAP * 4.0
+}
+
+/// The narrowest window for it.
+fn Fit.least(f: Fit) -> f32 {
+    let (tool, _, gear) = f.widths()
+    if f.columns < TOOLS { return tool * f.columns.to_f32() + GAP * (f.columns - 1).to_f32() + EDGE * 2.0 }
+    // With a mark the buttons are in the middle of the window, so there is the same at both sides.
+    let sides = if f.mark > 0.0 { 2.0 * (std.f32.max(f.mark, gear) + GAP * 2.0) } else { gear + GAP }
+    f.group() + sides + EDGE * 2.0
+}
+
+priv fn Fit.tall(f: Fit) -> f32 { if f.words { look.TALL } else { look.SHORT } }
+
+/// How high is the bar.
+fn Fit.high(f: Fit) -> f32 {
+    let rows = (TOOLS / f.columns).to_f32()
+    rows * f.tall() + (rows - 1.0) * GAP
+}
+
+/// Where each button is in a window of `w`, from the left of the window and from the top of the bar.
+fn Fit.places(f: Fit, w: f32) -> Vec<ui.Rect> {
+    let h = f.tall()
+    if f.columns < TOOLS {
+        let wide = (w - EDGE * 2.0 - GAP * (f.columns - 1).to_f32()) / f.columns.to_f32()
+        return [ui.Rect { x: EDGE + (i % f.columns).to_f32() * (wide + GAP), y: (i / f.columns).to_f32() * (h + GAP), w: wide, h } for i in 0..TOOLS]
+    }
+    let (tool, freeze, gear) = f.widths()
+    // In the middle, or as far as the last one lets them.
+    let x = std.f32.min((w - f.group()) * 0.5, w - EDGE - gear - GAP - f.group())
+    let out: Vec<ui.Rect> = []
+    for i in 0..5 { out.push(ui.Rect { x: x + i.to_f32() * (tool + GAP), y: 0.0, w: if i < 4 { tool } else { freeze }, h }) }
+    out.push(ui.Rect { x: w - EDGE - gear, y: 0.0, w: gear, h })
+    out
+}
+
+/// The room for the picture in a window of `w` by `h`.
+fn Fit.room(f: Fit, w: f32, h: f32) -> ui.Size { ui.Size { w: std.f32.max(w - EDGE * 2.0, 1.0), h: std.f32.max(h - EDGE * 2.0 - OVER - f.high(), 1.0) } }

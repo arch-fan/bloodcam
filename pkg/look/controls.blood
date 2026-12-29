@@ -60,20 +60,6 @@ pub fn switch<Msg>(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg
     }
 }
 
-/// How much of something that takes long is done, from 0 to 1. With `part` as nothing, it goes on and nobody knows how
-/// much is left. `line` says it in words.
-pub fn progress<Msg>(mut v: ui.View<Msg>, key: str, line: str, part: Option<f32>) {
-    v.col(key, ui.Box { gap: 6.0 }) { mut v =>
-        v.row("words", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            if part is .None { mark(mut v, "mark", .Calm, true) }
-            v.text_box("line", line, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(12.0, TEXT), color: .Some(SOFT) }))
-            v.describe_live_polite()
-            if part is .Some(x) { v.text("much", "${std.f32.floor(ui.clamp01(x) * 100.0).to_u64()} %", v.style(ui.Style { font: ui.Font.sized(12.0, STRONG), color: .Some(INK) })) }
-        }
-        if part is .Some(x) { rail(mut v, "rail", x) }
-    }
-}
-
 priv fn rail<Msg>(mut v: ui.View<Msg>, key: str, part: f32) {
     let done = std.f32.max(ui.clamp01(part), 0.001)
     let style = v.style(ui.Style { corners: .Capsule, bg: .Some(LINE), clip_children: true })
@@ -90,7 +76,7 @@ pub fn notice<Msg>(mut v: ui.View<Msg>, key: str, tone: Tone, text: str, move ac
     let style = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(CARD, tone.color(), 0.07)), radius: ROUND, border_w: 1.0, border: .Some(ui.Color.over_srgb(CARD, tone.color(), 0.4)) })
     let (under, beside): (Option<(str, Msg)>, Option<(str, Msg)>) = if wide { (.None, move action) } else { (move action, .None) }
     v.row(key, ui.Box { gap: 10.0, pad: ui.Insets.all(10.0), align: if wide { .Center } else { .Start }, style }) { mut v =>
-        mark(mut v, "mark", tone)
+        mark(mut v, "mark", tone, !part.is_none())
         v.col("words", ui.Box { gap: 10.0 }) { mut v =>
             v.text_box("text", text, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(12.0, TEXT), color: .Some(INK) }))
             v.describe_live_polite()

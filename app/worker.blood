@@ -228,7 +228,7 @@ priv fn Stage.follow(mut s: Stage, c: Choices, ask: std.sync.Sink<Job>) {
     if c.background != .Some(.Image) || (path == s.image && path != "") { return }
     s.image = path
     if s.image == "" {
-        s.trouble = "There is no picture yet: add one with +, or with --image."
+        s.trouble = "There is no picture yet to put behind you."
         return
     }
     s.trouble = ""

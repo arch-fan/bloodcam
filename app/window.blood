@@ -1,20 +1,19 @@
 /// The window: what it knows, and what each choice does. See [[draw]] for how it looks.
 namespace bloodcam
 
-/// Which list of choices is open.
+/// Which list of the settings is open.
 @derive(Copy, Eq)
-enum Menu { None, Camera, Mode, Model, Engine, Microphone }
-
-/// What changes from one day to another, and what is chosen once.
-@derive(Copy, Eq)
-enum Page { Daily, Settings }
+enum Menu { None, Mode, Model, Engine }
 
 @derive(Eq)
 enum Msg {
     /// The worker has something new.
     Ring
     Resized { width: f32, height: f32 }
-    Page { to: Page }
+    /// Opens the panel of `part`, or closes the one that is open.
+    Open { part: Option<Part> }
+    /// Turns `part` on or off, from its button.
+    Turn { part: Part, on: bool }
     Background { to: Background }
     View { to: View }
     Framing { to: Framing }
@@ -26,12 +25,12 @@ enum Msg {
     Answered
     /// Takes the chosen picture out of the gallery. It has to be said twice.
     Remove
-    Open { menu: Menu }
-    /// Turns one of the two on or off.
-    CameraOn { to: bool }
-    MicrophoneOn { to: bool }
+    /// Opens a list of the settings, or closes it.
+    List { menu: Menu }
     /// Leaves the picture that the others see as it is, or lets it go on.
     Freeze { to: bool }
+    /// Only the window, and not the program.
+    Close
     Quit
     Camera { index: u64 }
     Mode { index: u64 }
@@ -52,6 +51,7 @@ struct Panel {
     choices: Choices
     /// Whether the picture has to stay as it is.
     frozen: bool = false
+    last: Last = Last {}
     report: Report = Report {}
     heard: Heard = Heard {}
     devices: Vec<v4l2.Device> = []
@@ -62,10 +62,19 @@ struct Panel {
     /// Whether there is an icon in the tray.
     tray: bool = false
     icon: ui.ImageId = ui.ImageId.none()
-    page: Page = .Daily
+    /// Whether nobody draws a frame around the window, with what closes it.
+    bare: bool = false
+    /// The panel that is open, and the list in it.
+    open: Option<Part> = .None
     menu: Menu = .None
     /// Whether the list has just been opened, and nobody knows whether all of it is in sight.
     reveal: bool = false
+    /// Where what opens the list was before.
+    held: f32 = 0.0
+    /// Where the keyboard has to go, or nothing, and whether the user moves with it: who uses the mouse would only see a
+    /// ring that they did not ask for.
+    focus: ui.Id = ui.NO_KEY
+    keys: bool = false
     width: f32 = WIDTH
     height: f32 = HEIGHT
     picture: ui.ImageId = ui.ImageId.none()
@@ -106,6 +115,7 @@ struct Todo {
     /// The worker has to be told of the choices.
     tell: bool = false
     freeze: Option<bool> = .None
+    close: bool = false
     quit: bool = false
     /// Look again at which cameras there are.
     list: bool = false
@@ -117,12 +127,13 @@ struct Todo {
     starts: Option<bool> = .None
 }
 
-const WIDTH: f32 = 1240.0
-const HEIGHT: f32 = 740.0
+/// With this one a picture of 16:9 takes all the room over the bar.
+const WIDTH: f32 = 1160.0
+const HEIGHT: f32 = 735.0
 
-/// The smallest one where everything can still be used: a card is never narrower than beside the picture, and under
-/// the picture there is room for the longest list.
-priv const SMALLEST: ui.Size = ui.Size { w: SIDE, h: 540.0 }
+/// The smallest one where everything can still be used: a panel is as wide as the window, and over the bar there is room
+/// for most of the longest one. The desktops that put the windows side by side do not ask for it.
+priv const SMALLEST: ui.Size = ui.Size { w: 372.0, h: 540.0 }
 
 /// The camera that is running, or the one that would be.
 fn Panel.device(p: Panel) -> Option<u64> {
@@ -140,6 +151,21 @@ fn Panel.chosen(p: Panel) -> Option<u64> {
 priv fn Panel.put(mut p: Panel, to: Background) {
     p.choices.background = .Some(to)
     if p.choices.view is .Some(_) { p.choices.view = .Some(.Composition) }
+}
+
+/// Takes the noise out as `to` says.
+priv fn Panel.clean(mut p: Panel, to: Noise) {
+    p.choices.noise = .Some(to)
+    // It was about the other one.
+    p.slow = false
+    p.count = .None
+    p.need(model_of(to))
+}
+
+/// Closes the panel, because the button `key` of the bar was used.
+priv fn Panel.leave(mut p: Panel, key: str) {
+    if p.open is .Some(_) { p.focus = button_of(key, false) }
+    p.open = .None
 }
 
 priv fn on(mut p: Panel, move msg: Msg) {
@@ -160,30 +186,50 @@ priv fn on(mut p: Panel, move msg: Msg) {
         }
         _ => {}
     }
-    let before = p.menu
+    let (panel, list) = (p.open, p.menu)
     p.menu = .None
     let sure = p.sure
     p.sure = false
     p.trouble = ""
     match move msg {
         .Ring | .Answered | .Resized { .. } => return
-        .Open { menu } => {
-            if menu != before { p.menu = menu }
-            p.reveal = p.menu != .None
-            p.todo.list = p.menu == .Camera
+        .Open { part } => {
+            p.open = if part == panel { .None } else { part }
+            // From the arrow to what it opens, and back.
+            if p.open is .Some(x) { p.focus = p.first(x) } else if panel is .Some(x) { p.focus = opener_of(x) }
+            p.todo.list = p.open == .Some(.Camera)
             return
         }
-        .Page { to } => {
-            p.page = to
+        .List { menu } => {
+            if menu != list { p.menu = menu }
+            p.reveal = p.menu != .None
+            p.held = 0.0
+            // To what is chosen in it, and back.
+            if open_list_of(menu) is .Some((_, which)) { p.focus = if p.reveal { look.row_of(which, p.chosen_of(menu)) } else { which.child(look.CLOSED).child("action") } }
+            return
+        }
+        .Turn { part, on: to } => {
+            p.leave(part.name())
+            match part {
+                .Camera => p.choices.camera_off = .Some(!to)
+                .Microphone => p.choices.microphone_off = .Some(!to)
+                .Background => p.put(if to { p.last.background } else { .Off })
+                .Noise => p.clean(if to { p.last.noise } else { .Off })
+                .Settings => return
+            }
+        }
+        .Freeze { to } => {
+            p.leave(FREEZE_KEY)
+            p.todo.freeze = .Some(to)
+        }
+        .Close => {
+            p.todo.close = true
             return
         }
         .Background { to } => p.put(to)
         .View { to } => p.choices.view = .Some(to)
         .Framing { to } => p.choices.framing = .Some(to)
         .Blur { to } => p.choices.blur = .Some(to)
-        .CameraOn { to } => p.choices.camera_off = .Some(!to)
-        .MicrophoneOn { to } => p.choices.microphone_off = .Some(!to)
-        .Freeze { to } => p.todo.freeze = .Some(to)
         .Quit => p.todo.quit = true
         // By its id, because two can have the same name.
         .Engine { index } => {
@@ -199,13 +245,7 @@ priv fn on(mut p: Panel, move msg: Msg) {
         // As a name that nobody has, and not as nothing: what is nothing is not saved, and the one that was
         // chosen before would come back.
         .Microphone { index } => p.choices.microphone = if index == 0 { .Some("") } else if index <= p.heard.sources.len() { .Some(p.heard.sources[index - 1].name.clone()) } else { return }
-        .Noise { to } => {
-            p.choices.noise = .Some(to)
-            // It was about the other one.
-            p.slow = false
-            p.count = .None
-            p.need(model_of(to))
-        }
+        .Noise { to } => p.clean(to)
         .Do { errand } => {
             p.todo.errand = .Some(errand)
             return
@@ -267,6 +307,8 @@ priv fn on(mut p: Panel, move msg: Msg) {
             p.choices.mode = .Some(mode_name(modes[index]))
         }
     }
+    // The list where it was chosen is not there any more.
+    if open_list_of(list) is .Some((_, which)) { p.focus = which.child(look.CLOSED).child("action") }
     p.todo.tell = true
 }
 
@@ -293,7 +335,8 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
     // What this window and the others had the last time that they told each other.
     let agreed = choices.clone()
     // Nobody rings for what was already on the boards.
-    let p = Panel { choices, gallery: pictures.clone(), trouble: lost, fedora: std.sys.Fs.exists(ADD_CAMERA) ?? false, starts: starts(autostart_path()), todo: Todo { look: true } }
+    let bare = (std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? "").contains("GNOME")
+    let p = Panel { choices, gallery: pictures.clone(), trouble: lost, bare, fedora: std.sys.Fs.exists(ADD_CAMERA) ?? false, starts: starts(autostart_path()), todo: Todo { look: true } }
     p.find_models(places)
     let came: u64 = 0
     std.sync.Shared.with_mutex(board) { mut b =>
@@ -323,13 +366,18 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
             if chooser is .Some(c) { sh.fd(c.fd(), .Answered) }
         },
         { _, p, mut v => draw(p, mut v) },
-        { mut p, move msg, mut _cmds => on(mut p, move msg) },
+        { mut p, move msg, mut cmds =>
+            on(mut p, move msg)
+            let focus = std.mem.replace(mut p.focus, ui.NO_KEY)
+            if p.keys && focus != ui.NO_KEY { cmds.focus(focus) }
+        },
     ) {
         // It would try for ever, because it has descriptors to look at.
         if r.open_error_count() > 0 { break }
         // The desktop does not draw a window that is minimized or in another workspace, and then the camera does
         // not have to work for it.
         let _ = r.with_window(ui.app.MAIN) { mut w => if w.last_gpu_us > 0 { shown_at = std.sys.Clock.now() } }
+        p.keys = by_keys(mut r)
         let seen = std.sys.Clock.now() - shown_at < HIDDEN
         if seen != watched {
             watched = seen
@@ -350,6 +398,7 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
             let (over, version) = std.sync.Shared.with_mutex(wishes) { mut w =>
                 p.tray = w.icon
                 p.frozen = w.frozen
+                p.last = w.last
                 (w.quit || w.open, w.version)
             }
             if over { r.request_quit() }
@@ -394,6 +443,7 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
             }
             r.invalidate(ui.app.MAIN)
         }
+        if todo.close { r.request_quit() }
         if todo.list {
             p.devices = look_for_cameras(board)
             r.invalidate(ui.app.MAIN)
@@ -408,11 +458,14 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
             if p.thumbnails.remove(gone.path) is .Some(id) { let _ = r.with_window(ui.app.MAIN) { mut w => w.release_image(id) } }
         }
         if p.reveal {
-            p.reveal = !reveal(mut r, p)
+            p.reveal = !reveal(mut r, mut p)
             // Now, and not when something else happens.
             if p.reveal { r.wake_now() }
         }
-        if todo.errand is .Some(errand) { p.send(errand, send, errands) }
+        if todo.errand is .Some(errand) {
+            p.send(errand, send, errands)
+            r.invalidate(ui.app.MAIN)
+        }
         if todo.stop { std.sync.Shared.with_mutex(errands) { mut e => e.download.cancelled = true } }
         if todo.starts is .Some(on) {
             set_starts(autostart_path(), on) catch { Problem { text } => p.trouble = text }
@@ -420,7 +473,7 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
             r.invalidate(ui.app.MAIN)
         }
         // One each time, so that the background does not wait for the whole gallery.
-        if !p.reading && p.page == .Daily && p.choices.background == .Some(.Image) {
+        if !p.reading && p.open == .Some(.Background) && p.choices.background == .Some(.Image) {
             if p.gallery.find({ x => !p.thumbnails.contains(x.path) }) is .Some(next) {
                 p.reading = true
                 let _ = ask.send(Job.Thumbnail { path: next.path })
@@ -432,6 +485,7 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
                 // Only what changed here: the tray can have turned something off in this moment.
                 w.choices = p.choices.merge(agreed, w.choices)
                 p.choices = w.choices.clone()
+                p.last = w.last
                 if todo.freeze is .Some(to) { w.frozen = to }
                 if todo.quit { w.quit = true }
             }
@@ -452,19 +506,34 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
     if r.open_error_count() > 0 { fail problem("The window cannot open: the desktop or the driver of the GPU does not let it.") }
 }
 
-/// Moves the page until the open list is whole in sight. `ui` does not do it by itself. Answers whether the list
-/// has been drawn already, because before that nobody knows where it is.
-priv fn reveal(mut r: ui.app.Runner<ui.app.Main, Msg>, p: Panel) -> bool {
-    let .Some((page, list)) = p.open_list() else { return true }
+/// Whether the user goes from one thing to another with the keyboard.
+priv fn by_keys(mut r: ui.app.Runner<ui.app.Main, Msg>) -> bool {
+    let .Some(slot) = r.find_slot(ui.app.MAIN) else { return false }
+    let taken = r.take_slot(slot)
+    let .Some(w) = move taken else { return false }
+    let keys = w.session.scene.focus_visible()
+    r.restore_slot(slot, move w)
+    keys
+}
+
+/// Moves the panel for what opens the list to stay where it was, under the pointer, and for all the list to be in sight.
+/// `ui` does not do it by itself. Answers whether the list has been drawn already, because before that nobody knows
+/// where it is.
+priv fn reveal(mut r: ui.app.Runner<ui.app.Main, Msg>, mut p: Panel) -> bool {
+    let .Some((panel, which)) = open_list_of(p.menu) else { return true }
     let .Some(slot) = r.find_slot(ui.app.MAIN) else { return true }
     let taken = r.take_slot(slot)
     let .Some(w) = move taken else { return true }
     defer r.restore_slot(slot, move w)
-    let .Some(seen) = w.session.scene.rect_of(page) else { return false }
-    let .Some(at) = w.session.scene.rect_of(list) else { return false }
-    let hidden = at.y + at.h + look.EDGE - (seen.y + seen.h)
-    if hidden > 0.0 {
-        let _ = w.session.scene.eph.scroll_by(page, hidden, 10_000.0, w.session.scene.now_ns)
+    let .Some(seen) = w.session.scene.rect_of(panel) else { return false }
+    let .Some(closed) = w.session.scene.rect_of(which.child(look.CLOSED)) else { return false }
+    let .Some(open) = w.session.scene.rect_of(which.child(look.OPEN)) else {
+        p.held = closed.y
+        return false
+    }
+    let far = std.f32.min(closed.y - p.held, open.y - seen.y - look.EDGE)
+    if far > 0.0 {
+        let _ = w.session.scene.eph.scroll_by(panel, far, 10_000.0, w.session.scene.now_ns)
         w.session.invalidate()
     }
     true

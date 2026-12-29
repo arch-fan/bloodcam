@@ -44,3 +44,183 @@ test "what comes back is the last one that was used, and not that it was off" {
     last.see(Choices { background: .Some(.Off), noise: .Some(.Off) })
     assert last == Last { background: .Image, noise: .Best }
 }
+
+test "a button turns the background and the noise removal off, and on again as they were" {
+    let p = Panel { choices: Choices { background: .Some(.Color), noise: .Some(.Best) }, last: Last { background: .Color, noise: .Best } }
+    for (part, word) in [(Part.Background, "Color"), (Part.Noise, "Best")] {
+        assert p.is_on(part) && p.state(part).word == word
+        on(mut p, .Turn { part, on: false })
+        assert !p.is_on(part) && p.state(part).word == "Off" && p.todo.tell
+        on(mut p, .Turn { part, on: true })
+        assert p.is_on(part) && p.state(part).word == word
+    }
+    on(mut p, .Turn { part: .Camera, on: false })
+    on(mut p, .Turn { part: .Microphone, on: false })
+    assert !p.is_on(.Camera) && !p.is_on(.Microphone) && p.is_on(.Background)
+}
+
+test "one panel is open at a time, and what is outside closes it" {
+    let p = Panel { choices: Choices {} }
+    on(mut p, .Open { part: .Some(.Camera) })
+    assert p.open == .Some(.Camera) && p.todo.list
+    on(mut p, .Open { part: .Some(.Noise) })
+    assert p.open == .Some(.Noise) && p.focus == p.first(.Noise)
+    // What is chosen in it leaves it open.
+    on(mut p, .Noise { to: .Good })
+    assert p.open == .Some(.Noise)
+    // The same arrow, and Escape or a click out of it.
+    for closes in [Option.Some(Part.Noise), .None] {
+        p.open = .Some(.Noise)
+        on(mut p, .Open { part: closes })
+        assert p.open is .None && p.focus == opener_of(.Noise)
+    }
+    // Another button of the bar.
+    for closes in [Msg.Turn { part: .Microphone, on: false }, Msg.Freeze { to: true }] {
+        p.open = .Some(.Settings)
+        on(mut p, closes.clone())
+        assert p.open is .None
+    }
+    assert p.focus == button_of(FREEZE_KEY, false)
+}
+
+test "a list of the settings gives the keyboard back when something is chosen in it" {
+    let p = Panel { choices: Choices {}, open: .Some(.Settings), models: ["rvm_mobilenetv3_fp32.onnx", "rvm_resnet50_fp32.onnx"] }
+    on(mut p, .List { menu: .Model })
+    assert p.menu == .Model && p.reveal && p.focus != ui.NO_KEY
+    on(mut p, .Model { index: 1 })
+    assert p.menu == .None && p.open == .Some(.Settings) && p.choices.model == .Some("resnet50") && p.focus != ui.NO_KEY
+}
+
+priv fn notice_of(p: Panel) -> str { if p.notice() is .Some(s) { s.line } else { "" } }
+
+test "the strip says one thing, the most important one, and nothing when all is well" {
+    let p = Panel { choices: Choices { noise: .Some(.Best) }, report: Report { live: true, camera: "/dev/video0", output: .Some("/dev/video9") }, heard: Heard { from: "mic" } }
+    assert p.notice() is .None
+    // From the last one to the first one: each one goes before those that were there.
+    p.report.warning = "the picture cannot be read"
+    p.slow = true
+    assert notice_of(p) == "The picture cannot be read."
+    p.report.warning = ""
+    assert p.notice() is .Some(s) && s.action is .Some(("Use Good", Msg.Noise { to: .Good }))
+    p.report.output = .None
+    assert notice_of(p).starts_with("Your calls cannot see it yet")
+    p.heard = Heard { problem: "there is no microphone" }
+    assert notice_of(p) == "There is no microphone."
+    p.report.problem = "there is no camera"
+    assert notice_of(p) == "There is no camera."
+    p.trouble = "that picture cannot be added"
+    assert notice_of(p) == "That picture cannot be added."
+    // What the user has chosen is not something to tell them.
+    let off = Panel { choices: Choices { camera_off: .Some(true), microphone_off: .Some(true) }, frozen: true, heard: Heard { from: "mic" } }
+    assert off.notice() is .None
+}
+
+test "the strip has the button that adds the virtual camera, and says how that goes" {
+    let p = Panel { choices: Choices {}, fedora: true, report: Report { live: true, camera: "/dev/video0" }, heard: Heard { from: "mic" } }
+    let add = Msg.Do { errand: .Camera }
+    assert p.notice() is .Some(s) && s.tone == .Care && s.action == .Some(("Add the virtual camera", add.clone()))
+    // What does not work at all is said first, and then nobody knows whether there is a virtual one.
+    p.report = Report { problem: "it is not connected any more" }
+    assert p.adding() is .None && notice_of(p) == "It is not connected any more."
+    p.report = Report { live: true, camera: "/dev/video0" }
+    p.errands.camera = Making.Doing { step: 1 }
+    assert p.notice() is .Some(s) && s.part == .Some(0.25) && s.action == .Some(("See the steps", Msg.Open { part: .Some(.Camera) }))
+    // Something to do goes before something that goes on by itself.
+    p.report.warning = "the picture cannot be read"
+    assert notice_of(p) == "The picture cannot be read."
+    p.report.warning = ""
+    p.errands.camera = Making.Failed { why: "It stopped before the end. Try again." }
+    assert p.notice() is .Some(s) && s.tone == .Bad && s.action == .Some(("Try again", add.clone()))
+    p.errands.camera = Making.Restart { code: "12345678" }
+    assert p.notice() is .Some(s) && s.tone == .Care && s.action is .Some(_)
+    p.report.output = .Some("/dev/video60")
+    assert p.notice() is .None && p.adding() is .None
+    // Where the program cannot add one there is no button that does nothing.
+    let other = Panel { choices: Choices {}, report: Report { live: true, camera: "/dev/video0" }, heard: Heard { from: "mic" } }
+    assert other.adding() is .None && other.notice() is .Some(s) && s.action is .None
+}
+
+test "a model that is missing can be downloaded from the strip and from its panel" {
+    let best = model_of(.Best)
+    let p = Panel { choices: Choices { noise: .Some(.Light) }, report: Report { live: true, camera: "/dev/video0", output: .Some("/dev/video9") }, heard: Heard { from: "mic" } }
+    assert p.lack(.Noise) is .None && p.lack(.Settings) is .None && p.lack(.Camera) is .None
+    p.missing = [m.clone() for m in known_models() if m.file == best || m.file == "rvm_resnet50_fp32.onnx"]
+    p.models = ["/models/rvm_mobilenetv3_fp32.onnx", "rvm_resnet50_fp32.onnx"]
+    assert p.notice() is .None
+    // To choose it is to ask for it.
+    let bring = Errand.Model { file: best.clone() }
+    on(mut p, .Noise { to: .Best })
+    assert p.todo.errand == .Some(bring.clone())
+    assert p.notice() is .Some(s) && s.tone == .Care && s.action == .Some(("Download 15 MB", Msg.Do { errand: bring.clone() }))
+    p.errands.download = Download { file: best.clone(), got: 7_428_553, going: true }
+    assert p.state(.Noise).word == "Downloading"
+    assert p.notice() is .Some(s) && s.line == "Downloading the noise removal “Best”: 7 of 15 MB." && s.action == .Some(("Cancel", Msg.Stop)) && s.part is .Some(x) && x > 0.49 && x < 0.51
+    // Only one comes at a time.
+    p.choices.model = .Some("resnet50")
+    assert p.lack(.Settings) is .Some(s) && s.action is .None && s.line == "The quality “High” can be downloaded when the other download ends."
+    p.errands.download = Download { file: best.clone(), problem: "the connection was cut: try again" }
+    assert p.notice() is .Some(s) && s.tone == .Bad && s.line == "The noise removal “Best” could not be downloaded. The connection was cut: try again." && s.action == .Some(("Try again", Msg.Do { errand: bring.clone() }))
+    // The picture goes on with the other one, so this is only said where it is chosen.
+    p.choices.noise = .Some(.Light)
+    assert p.notice() is .None && p.lack(.Settings) is .Some(s) && s.action is .Some(("Download 107 MB", _))
+    // Without any, there is no picture.
+    p.models = ["rvm_resnet50_fp32.onnx"]
+    assert p.camera_state().word == "Not working" && p.notice() is .Some(s) && s.action is .Some(("Download 107 MB", _))
+}
+
+priv struct Desk { w: ui.Scene<Msg>, sh: ui.Window }
+
+priv fn see(p: Panel, w: f32, h: f32) -> Desk {
+    let d = Desk { w: ui.Scene.open<Msg>(512, w, h), sh: ui.Window.headless(.Dark) }
+    let _ = d.w.step_with(p, mut d.sh, ui.OutlineText {}, draw)
+    d
+}
+
+/// As the loop of the window does it.
+priv fn take(mut p: Panel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    on(mut p, move msg)
+    if p.focus != ui.NO_KEY { cmds.focus(std.mem.replace(mut p.focus, ui.NO_KEY)) }
+    cmds
+}
+
+priv fn press(mut d: Desk, mut p: Panel, key: ui.KeyIn) {
+    d.w.input_with(mut p, .Key { key }, draw, take)
+    let _ = d.w.step_with(p, mut d.sh, ui.OutlineText {}, draw)
+}
+
+test "the keyboard goes into each panel and comes back to what opened it" {
+    let mode = v4l2.Mode { pixels: .Nv12, width: 1280, height: 720, numerator: 1, denominator: 30 }
+    let cameras: Vec<v4l2.Device> = [v4l2.Device { path: "/dev/video0", name: "Webcam", output: false, modes: [mode] }]
+    let p = Panel { choices: Choices {}, devices: cameras, heard: Heard { from: "mic", sources: [pipewire.Source { name: "mic", description: "Desk", default: true }] } }
+    let d = see(p, WIDTH, HEIGHT)
+    for part in PARTS {
+        d.w.input_with(mut p, .Focus { id: opener_of(part) }, draw, take)
+        press(mut d, mut p, .Enter)
+        assert p.open == .Some(part) && d.w.focused() == p.first(part)
+        press(mut d, mut p, .Escape)
+        assert p.open is .None && d.w.focused() == opener_of(part)
+    }
+}
+
+test "Escape closes the list first and then the panel" {
+    let p = Panel { choices: Choices {}, open: .Some(.Settings), models: ["rvm_mobilenetv3_fp32.onnx", "rvm_resnet50_fp32.onnx"], menu: .Model }
+    let d = see(p, WIDTH, HEIGHT)
+    press(mut d, mut p, .Escape)
+    assert p.menu == .None && p.open == .Some(.Settings)
+    press(mut d, mut p, .Escape)
+    assert p.open is .None
+}
+
+test "the key F freezes and unfreezes, when there is something to freeze" {
+    let f = ui.KeyIn.Char { ch: 'f' }
+    let p = Panel { choices: Choices {} }
+    let d = see(p, WIDTH, HEIGHT)
+    press(mut d, mut p, f)
+    assert p.todo.freeze is .None
+    p.report.live = true
+    let _ = d.w.step_with(p, mut d.sh, ui.OutlineText {}, draw)
+    d.w.invalidate()
+    let _ = d.w.step_with(p, mut d.sh, ui.OutlineText {}, draw)
+    press(mut d, mut p, f)
+    assert p.todo.freeze == .Some(true)
+}

@@ -1,0 +1,36 @@
+namespace bloodcam
+
+priv const WIDE: f32 = 0.5625
+
+test "the name goes away before the drop, and the drop before the words" {
+    assert fit(WIDTH, HEIGHT, WIDE) == Fit { mark: BRAND }
+    assert fit(960.0, 700.0, WIDE) == Fit { mark: DROP }
+    assert fit(880.0, 700.0, WIDE) == Fit {}
+    // With more rows, where the picture does not have to be much smaller for them.
+    assert fit(800.0, 700.0, WIDE) == Fit { columns: 3 }
+    assert fit(372.0, 540.0, WIDE) == Fit { columns: 2 }
+    // And there is always one, also in what no desktop does.
+    assert fit(800.0, 300.0, WIDE) == Fit { words: false, mark: DROP }
+    assert fit(372.0, 260.0, WIDE) == Fit { words: false, columns: 3 }
+    assert fit(1.0, 1.0, WIDE) == Fit { words: false, columns: 3 }
+}
+
+test "nothing of the bar is over another thing or out of the window" {
+    for w in [340u64, 372, 440, 500, 600, 700, 800, 838, 920, 1000, 1067, 1080, 1160, 1920, 3440] {
+        for h in [260u64, 400, 540, 735, 1400] {
+            let (wide, high) = (w.to_f32(), h.to_f32())
+            let f = fit(wide, high, WIDE)
+            let places = f.places(wide)
+            assert places.len() == TOOLS
+            for i in 0..places.len() {
+                let a = places[i]
+                assert a.x >= EDGE && a.x + a.w <= wide - EDGE + 0.1 && a.y >= 0.0 && a.y + a.h <= f.high() + 0.1
+                if f.mark > 0.0 { assert a.x >= EDGE + f.mark }
+                for j in 0..i {
+                    let b = places[j]
+                    assert b.x + b.w < a.x || b.y + b.h < a.y
+                }
+            }
+        }
+    }
+}

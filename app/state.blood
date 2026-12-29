@@ -1,0 +1,213 @@
+/// How each thing goes, in words: for the bar, for its panel, and for the strip that says what the user has to know.
+namespace bloodcam
+
+/// What has a panel. All of them but the last one can be turned on and off.
+@derive(Copy, Eq)
+enum Part { Camera, Microphone, Background, Noise, Settings }
+
+const PARTS: [Part; 5] = [.Camera, .Microphone, .Background, .Noise, .Settings]
+
+fn Part.name(part: Part) -> str {
+    match part {
+        .Camera => "Camera"
+        .Microphone => "Microphone"
+        .Background => "Background"
+        .Noise => "Noise"
+        .Settings => "Settings"
+    }
+}
+
+fn Part.icon(part: Part) -> look.Icon {
+    match part {
+        .Camera => .Camera
+        .Microphone => .Microphone
+        .Background => .Background
+        .Noise => .Noise
+        .Settings => .Settings
+    }
+}
+
+/// How one of them is now.
+struct State {
+    /// With [[look.Tone.Bad]] or [[look.Tone.Care]] the user has to know it also with the panels closed.
+    tone: look.Tone
+    word: str
+    /// What it means, or what to do in the other programs.
+    line: str = ""
+    /// What solves it.
+    action: Option<(str, Msg)> = .None
+    /// Whether it is going to change by itself soon.
+    starts: bool = false
+    /// How much is done of what takes long, from 0 to 1.
+    part: Option<f32> = .None
+}
+
+fn Panel.is_off(p: Panel) -> bool { p.choices.camera_off == .Some(true) }
+
+fn Panel.is_mute(p: Panel) -> bool { p.choices.microphone_off == .Some(true) }
+
+fn Panel.is_on(p: Panel, part: Part) -> bool {
+    match part {
+        .Camera => !p.is_off()
+        .Microphone => !p.is_mute()
+        .Background => removes_background(p.choices)
+        .Noise => removes_noise(p.choices)
+        .Settings => true
+    }
+}
+
+/// Whether what is chosen for the camera, or for the microphone, changes what the others get now. A frozen picture
+/// stays as it is.
+fn Panel.works(p: Panel, camera: bool) -> bool { if camera { !p.is_off() && !p.frozen } else { !p.is_mute() } }
+
+/// Whether there is a picture to leave as it is, or one that was left.
+fn Panel.can_freeze(p: Panel) -> bool { p.frozen || (p.report.live && !p.is_off()) }
+
+fn Panel.state(p: Panel, part: Part) -> State {
+    match part {
+        .Camera => p.camera_state()
+        .Microphone => p.microphone_state()
+        .Background => p.background_state()
+        .Noise => p.noise_state()
+        .Settings => match p.lack(.Settings) {
+            // Until it comes the picture goes on with the other one, and who does not want to wait has nothing to do.
+            .Some(s) if s.tone != .Care => s
+            _ => State { tone: .Calm, word: "" }
+        }
+    }
+}
+
+/// Whether others can see the picture, and what to do for it.
+fn Panel.camera_state(p: Panel) -> State {
+    let r = p.report
+    if p.lack(.Camera) is .Some(s) { return s }
+    // Before what the user has chosen: it says why the others get nothing at all.
+    if r.problem != "" {
+        let action: Option<(str, Msg)> = if cameras(p.devices).len() > 1 { .Some(("Choose another", Msg.Open { part: .Some(.Camera) })) } else { .None }
+        return State { tone: .Bad, word: "Not working", line: sentence(r.problem), action }
+    }
+    if p.is_off() { return State { tone: .Calm, word: "Off", line: "The other programs get a dark picture." } }
+    if p.frozen { return State { tone: .Calm, word: "Frozen", line: if p.picture.is_none() { "The other programs get a dark picture." } else { "The other programs go on with this picture." } } }
+    if !r.live { return State { tone: .Calm, word: "Starting", line: "One moment. Some cameras need 20 seconds.", starts: true } }
+    let .Some(path) = r.output else { return State { tone: .Care, word: "Not in calls", line: if p.fedora { "Your calls cannot see it yet." } else { "Your calls cannot see it yet: this computer has no virtual camera." } } }
+    let name = if p.devices.find({ d => d.path == path }) is .Some(d) { d.name } else { path }
+    State { tone: .Good, word: "Ready", line: "In your calls, choose the camera “$name”." }
+}
+
+/// The virtual camera, when there is none and this program can add it.
+fn Panel.adding(p: Panel) -> Option<State> {
+    let now = p.errands.camera
+    if !p.report.output.is_none() { return .None }
+    let busy = now is .Doing { step } && step < STEPS.len()
+    // Without a picture nobody knows whether there is one.
+    if !busy && (!p.fedora || p.report.camera == "") { return .None }
+    let word = "Not in calls"
+    let steps: Option<(str, Msg)> = .Some(("See the steps", Msg.Open { part: .Some(.Camera) }))
+    .Some(match now {
+        .Idle => State { tone: .Care, word, line: "Your calls need a virtual camera. Fedora asks for your password, and it takes some minutes. It is only done once.", action: .Some(("Add the virtual camera", Msg.Do { errand: .Camera })) }
+        .Failed { why } => State { tone: .Bad, word, line: why.clone(), action: .Some(("Try again", Msg.Do { errand: .Camera })) }
+        .Doing { step } if busy => State { tone: .Calm, word, line: "Adding the virtual camera. This can take some minutes, and you can go on with other things.", action: steps, part: .Some(step.to_f32() / STEPS.len().to_f32()) }
+        .Doing { .. } => State { tone: .Care, word, line: "Your calls cannot see it yet." }
+        .Restart { .. } => State { tone: .Care, word, line: "One more step for the virtual camera: restart the computer, and accept it on a blue screen.", action: steps }
+    })
+}
+
+/// The model that `part` needs, when it is missing: how to have it, or how its download goes.
+fn Panel.lack(p: Panel, part: Part) -> Option<State> {
+    let (file, word): (str, str) = match part {
+        // It works with any other one.
+        .Camera => if p.models.all({ x => p.missing.any({ m => m.file == x }) }) { (p.missing_model(), "Not working") } else { return .None }
+        .Noise => (model_of(p.choices.noise ?? NOISE), "Not removed")
+        .Settings => (p.missing_model(), "")
+        _ => return .None
+    }
+    let .Some(m) = p.missing.find({ m => m.file == file }) else { return .None }
+    let d = p.errands.download
+    let name = called(file)
+    let failed = d.file == file && d.problem != ""
+    let bring: Option<(str, Msg)> = .Some((if failed { "Try again" } else { "Download ${m.megabytes()} MB" }, Msg.Do { errand: Errand.Model { file: file.clone() } }))
+    .Some(if d.going && d.file == file {
+        State { tone: .Calm, word: "Downloading", line: "Downloading $name: ${d.got / 1_000_000} of ${m.megabytes()} MB.", action: .Some(("Cancel", Msg.Stop)), part: .Some(d.got.to_f32() / m.size.to_f32()) }
+    } else if d.going {
+        State { tone: .Calm, word, line: sentence("$name can be downloaded when the other download ends") }
+    } else if failed {
+        State { tone: .Bad, word, line: "${sentence("$name could not be downloaded")} ${sentence(d.problem)}", action: bring }
+    } else {
+        State { tone: .Care, word, line: sentence("$name is not in this computer yet. It is downloaded once, from its author"), action: bring }
+    })
+}
+
+/// How the window calls the model `file`.
+priv fn called(file: str) -> str {
+    for noise in [Noise.Light, .Good, .Best] { if model_of(noise) == file { return "the noise removal “${NOISES[ui.Choice.index(noise)]}”" } }
+    "the quality “${quality_of(file)}”"
+}
+
+fn quality_of(path: str) -> str {
+    match model_name(path) {
+        "mobilenetv3" => "Normal"
+        "resnet50" => "High"
+        other => other.clone()
+    }
+}
+
+/// Whether others can hear the microphone, and that there is nothing to do for it.
+fn Panel.microphone_state(p: Panel) -> State {
+    let h = p.heard
+    if h.from == "" && h.problem != "" {
+        let action: Option<(str, Msg)> = if h.sources.len() > 0 { .Some(("Choose one", Msg.Open { part: .Some(.Microphone) })) } else { .None }
+        return State { tone: .Bad, word: "Not working", line: sentence(h.problem), action }
+    }
+    if p.is_mute() { return State { tone: .Calm, word: "Off", line: "Programs that use the default microphone hear silence." } }
+    if h.from == "" { return State { tone: .Calm, word: "Starting", line: "One moment…", starts: true } }
+    let line = if removes_noise(p.choices) && h.problem == "" { "In your calls there is nothing to choose: the default microphone already sounds clean." } else { "In your calls there is nothing to choose: they hear it as it is." }
+    State { tone: .Good, word: if h.load > 0.0 { "In use" } else { "Ready, nobody listening" }, line }
+}
+
+/// The words of [[Background]] and of [[Noise]], in their order.
+const BACKGROUNDS: [str; 4] = ["Off", "Blur", "Color", "Picture"]
+const NOISES: [str; 4] = ["Off", "Light", "Good", "Best"]
+
+priv fn Panel.background_state(p: Panel) -> State {
+    let word = BACKGROUNDS[ui.Choice.index(p.choices.background ?? .Blur)]
+    if p.report.warning == "" { return State { tone: .Calm, word } }
+    State { tone: .Care, word: "No picture", line: sentence(p.report.warning), action: .Some(("Choose a picture", Msg.Open { part: .Some(.Background) })) }
+}
+
+/// Whether the noise is taken out as the user wants.
+priv fn Panel.noise_state(p: Panel) -> State {
+    let wanted = p.choices.noise ?? NOISE
+    let calm = State { tone: .Calm, word: NOISES[ui.Choice.index(wanted)] }
+    if p.lack(.Noise) is .Some(s) { return s }
+    // Nobody hears it.
+    if wanted == .Off || p.is_mute() || p.heard.from == "" { return calm }
+    if p.heard.problem != "" { return State { tone: .Care, word: "Not removed", line: sentence(p.heard.problem) } }
+    if !p.slow { return calm }
+    let line = "This computer cannot keep up, so your voice has gaps."
+    let (more, action): (str, Option<(str, Msg)>) = match wanted {
+        .Best => ("", .Some(("Use Good", Msg.Noise { to: .Good })))
+        .Good => ("", .Some(("Use Light", Msg.Noise { to: .Light })))
+        _ => (" Close some other program.", .None)
+    }
+    State { tone: .Care, word: "Too slow", line: "$line$more", action }
+}
+
+/// What the user has to know without opening anything: the most important thing, or nothing when all is well. First what came
+/// of the last thing that they did, then what does not work, then what does not go as they want, and then what takes long.
+fn Panel.notice(p: Panel) -> Option<State> {
+    if p.trouble != "" { return .Some(State { tone: .Care, word: "", line: sentence(p.trouble) }) }
+    let all = [p.state(part) for part in PARTS]
+    // It says what to do, and it goes on also with a frozen picture.
+    if p.adding() is .Some(s) && all[0].tone != .Bad { all[0] = s }
+    for tone in [look.Tone.Bad, .Care] { if all.find({ s => s.tone == tone }) is .Some(s) { return .Some(s) } }
+    all.find({ s => !s.part.is_none() })
+}
+
+/// What a worker says, in one line and as a sentence.
+fn sentence(text: str) -> str {
+    let line = std.text.join(text.split("\n"), " ").trim()
+    if line == "" { return line }
+    // A camera can have any name.
+    let first = std.text.decode_char(line, 0).len
+    "${line[0..first].upper()}${line[first..line.len()]}${if line.ends_with(".") { "" } else { "." }}"
+}

@@ -1,18 +1,13 @@
-/// What is only read: a card, its name, how it goes, and the words around a control.
+/// What is only read: a name, how something goes, and the words around a control.
 namespace look
 
-/// How far the edge of a card is from what it has, and how far its things are from each other.
+/// How far the edge of a panel is from what it has, and how far its things are from each other.
 pub const EDGE: f32 = 16.0
 pub const GAP: f32 = 12.0
 /// How far are those that go together: the name of a control, the control, and what is said of it.
 pub const NEAR: f32 = 8.0
 
-pub fn card<Msg>(mut v: ui.View<Msg>, key: str, body: |mut ui.View<Msg>| -> ()) {
-    let style = v.style(ui.Style { bg: .Some(CARD), radius: 8.0, border_w: 1.0, border: .Some(LINE) })
-    v.col(key, ui.Box { gap: GAP, pad: ui.Insets.all(EDGE), style }) { mut v => body(mut v) }
-}
-
-/// What a card or a page is called.
+/// What a panel is called.
 pub fn heading<Msg>(mut v: ui.View<Msg>, key: str, text: str, size: f32 = 16.0) {
     v.text(key, text, v.style(ui.Style { font: ui.Font.sized(size, HEAD), color: .Some(INK) }))
     v.describe_heading()
