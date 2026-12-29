@@ -45,11 +45,11 @@ pub fn hint<Msg>(mut v: ui.View<Msg>, key: str, text: str, color: ui.Color = SOF
     v.text_box(key, text, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(12.0, TEXT), color: .Some(color) }))
 }
 
-/// How something goes, in one word and in one sentence.
-pub fn state<Msg>(mut v: ui.View<Msg>, key: str, tone: Tone, word: str, line: str) {
+/// How something goes, in one word and in one sentence. `now` is for what is going to change by itself soon.
+pub fn state<Msg>(mut v: ui.View<Msg>, key: str, tone: Tone, word: str, line: str, now: bool = false) {
     v.col(key, ui.Box { gap: 4.0 }) { mut v =>
         v.row("now", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            mark(mut v, "mark", tone)
+            mark(mut v, "mark", tone, now)
             v.text("word", word, v.style(ui.Style { font: ui.Font.sized(13.0, STRONG), color: .Some(tone.color()) }))
         }
         hint(mut v, "line", line)
