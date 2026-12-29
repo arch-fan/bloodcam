@@ -6,6 +6,8 @@
 %global debug_package %{nil}
 # What has changed is in CHANGELOG.md.
 %undefine source_date_epoch_from_changelog
+# The models are almost all of the size, and no level makes them smaller. The one of Fedora, 19, takes 20 s more for 1 %.
+%global _binary_payload w9.zstdio
 
 Name:           bloodcam
 # `build` takes it from app/main.blood.
