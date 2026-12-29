@@ -171,7 +171,10 @@ priv fn Worker.load(mut w: Worker, camera: v4l2.Camera, eye: Eye, place: Place, 
         if over.is_set() { return .None }
         camera.start()?
         if over.is_set() { return .None }
-        (Scene.open(pick.engine, pick.model, camera.mode, camera.row_bytes, camera.bytes, camera.colors, eye.framing)?, pick.note)
+        let scene = Scene.open(pick.engine, pick.model, camera.mode, camera.row_bytes, camera.bytes, camera.colors, eye.framing)?
+        errdefer scene.close()
+        if !over.is_set() { scene.warm(look_of(std.sync.Shared.with_mutex(w.wishes) { mut x => x.choices.clone() })?)? }
+        (move scene, pick.note)
     }
     let (scene, note) = move loaded
     errdefer scene.close()

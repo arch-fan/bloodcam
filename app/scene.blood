@@ -176,6 +176,14 @@ fn Scene.run(mut s: Scene, preview: bool, times: Option<wgpu.Timer> = .None) nee
     s.gpu.wait()
 }
 
+/// Runs once without a picture, because a driver can leave the longest part of its work for the first time that a kernel
+/// runs: that of the processor takes many seconds.
+fn Scene.warm(mut s: Scene, look: Look) needs { rvm.Native } fails { rvm.Error, wgpu.Error } {
+    s.prepare(look)?
+    s.run(false)?
+    s.runner.forget(mut s.gpu)?
+}
+
 /// Makes the preview of `frame`, which is a result of before.
 fn Scene.look_back(mut s: Scene, frame: [u8]) needs { rvm.Native } fails { wgpu.Error } {
     if s.back is .None {
