@@ -43,11 +43,15 @@ noise = "good"
 | --- | --- | --- |
 | Camera off | A dark picture | Closed, with its light |
 | Picture frozen | The last picture | On for one minute more, and then closed |
-| Microphone off | Silence | Closed |
+| Microphone off | Silence, if they use the default microphone | Closed |
 | Noise removal `off` | The microphone as it is | In use |
 
 What is off stays off the next time that the program starts, so a camera never turns on by surprise. A frozen
 picture is never kept: the program starts without it, and turning the camera off ends it too.
+
+If the program is killed, or your session ends, while the picture is frozen, the camera is off the next time. When
+`state.toml` cannot be read, the camera and the microphone start off, the window says so, and the old file is
+`state.toml.broken`.
 
 When nobody uses the camera, or its window is closed, minimized or in another workspace, it is closed after ten
 seconds. With X11 the program cannot know that its window is minimized, so there you have to close it. Then

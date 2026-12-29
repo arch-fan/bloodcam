@@ -76,8 +76,11 @@ The second one needs WirePlumber 0.5 or later. With an older one, choose **Blood
 You can close the window: Bloodcam goes on in the tray. A click on its icon opens the window again. Its menu
 turns the camera and the microphone on and off, freezes the picture, and turns the background and the noise
 removal on and off. The eye of the icon is closed while the others do not see you live, and an amber point is
-there while they do not hear you. If your desktop has no tray, closing the window ends the program. GNOME needs an
-[extension](https://extensions.gnome.org/extension/615/appindicator-support/) to have one.
+there while they do not hear you. If your desktop has no tray, Bloodcam goes on too: open it again from your
+applications. GNOME needs an [extension](https://extensions.gnome.org/extension/615/appindicator-support/) to have one.
+
+To end it, choose **Quit** in that menu, or at the end of **Settings** in the window. Without Bloodcam your calls hear
+the microphone as it is, also if you had turned it off.
 
 ## Settings
 
