@@ -1,0 +1,479 @@
+/// Compute on the GPU: a [[Gpu]] that owns everything made with it, kernels in WGSL, and frames of
+/// dispatches.
+namespace wgpu
+
+/// What wgpu said, and what was being done.
+@derive(Eq, Show)
+pub struct Error { pub doing: str, pub message: str }
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Discrete, Integrated, Cpu, Unknown }
+
+/// A GPU of this computer, and what it can do.
+@derive(Eq, Show)
+pub struct Info {
+    /// Which one it is, also the next time: its address on the PCI bus, or its name if it has none.
+    pub id: str
+    pub name: str
+    /// Whose driver it is, and its version.
+    pub driver: str
+    pub kind: Kind
+    /// 16-bit floats in shaders and buffers.
+    pub f16: bool
+    pub timestamps: bool
+    /// Whether the CPU can write and read the buffers that the kernels use, without a copy. Only
+    /// asked for where the memory is the same one.
+    pub unified: bool
+}
+
+/// A buffer that kernels can use. It belongs to the [[Gpu]] that made it.
+@derive(Copy, Eq)
+pub struct Buffer { priv raw: u64, pub size: u64 }
+
+@derive(Copy, Eq)
+pub enum Direction { ToGpu, FromGpu }
+
+/// A buffer that the CPU writes or reads on every frame. `buffer` is what kernels are given. When the
+/// memory is not shared, `host` is a second one and the frame copies between them.
+@derive(Copy)
+pub struct HostBuffer { pub buffer: Buffer, priv host: u64, priv direction: Direction }
+
+/// The shape of a group of bindings: how many buffers, and which of them are written.
+@derive(Copy)
+pub struct Layout { priv raw: u64 }
+
+@derive(Copy)
+pub struct Group { priv raw: u64 }
+
+/// A compiled shader.
+@derive(Copy)
+pub struct Kernel { priv pipeline: u64 }
+
+@derive(Copy)
+priv enum Owned {
+    Buffer { raw: u64 }
+    GroupLayout { raw: u64 }
+    Group { raw: u64 }
+    Pipeline { raw: u64 }
+    Queries { raw: u64 }
+}
+
+pub struct Gpu {
+    pub info: Info
+    priv instance: u64
+    priv device: u64
+    priv queue: u64
+    priv errors: u64
+    priv lost: u64
+    priv maps: u64
+    priv scratch: Scratch
+    priv owned: Vec<Owned> = []
+}
+
+/// Dispatches being recorded, that [[Gpu.submit]] sends together.
+pub struct Frame { priv encoder: u64, priv pass: u64, priv times: Option<Timer> = .None, priv next: u32 = 0 }
+
+/// Measures each dispatch of a frame, up to `room`.
+@derive(Copy)
+pub struct Timer { priv queries: u64, priv resolved: Buffer, priv out: HostBuffer, priv room: u32 }
+
+priv fn size(n: u64) -> std.ffi.CSize { std.ffi.CSize.from_u64(n) }
+
+priv const BACKEND_VULKAN: u64 = 1
+priv const USAGE_MAP_READ: u64 = 0x1
+priv const USAGE_MAP_WRITE: u64 = 0x2
+priv const USAGE_COPY_SRC: u64 = 0x4
+priv const USAGE_COPY_DST: u64 = 0x8
+priv const USAGE_STORAGE: u64 = 0x80
+priv const USAGE_RESOLVE: u64 = 0x200
+
+/// The number that the file at `path` has, written as `0x8086`.
+priv fn number_in(path: str) -> u64 needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } | std.Malformed { .. } => return 0 }
+    std.num.parse_u64_radix(text.trim().replace("0x", ""), 16) ?? 0
+}
+
+/// The addresses on the PCI bus of the devices of the model `ids`, in order.
+priv fn addresses(ids: (u32, u32)) -> Vec<str> needs { std.sys.Fs } {
+    let folder = "/sys/bus/pci/devices"
+    let entries = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => return [] }
+    let out = [e.name.clone() for e in entries if number_in("$folder/${e.name}/vendor") == ids.0.to_u64() && number_in("$folder/${e.name}/device") == ids.1.to_u64()]
+    out.sort()
+    out
+}
+
+priv fn raw_info(adapter: u64) -> AdapterInfo needs { Native } {
+    let raw = AdapterInfo {}
+    let _ = Native.adapter_info(adapter, mut raw)
+    raw
+}
+
+/// What each adapter is. Those with the same id are one GPU that has several drivers.
+///
+/// wgpu does not say the address of a GPU. The system says those of each model, and the loader of Vulkan
+/// gives the GPUs of a kind in the order of their addresses (`compare_devices` in `loader_linux.c`).
+priv fn infos(adapters: [u64]) -> Vec<Info> needs { Native, std.sys.Fs } {
+    let raws = [raw_info(a) for a in adapters]
+    let models = [(r.vendor_id, r.device_id) for r in raws]
+    let out: Vec<Info> = []
+    for i in 0..adapters.len() {
+        let info = info_of(adapters[i], raws[i])
+        let same = [j for j in 0..models.len() if models[j] == models[i]]
+        let places = addresses(models[i])
+        if places.len() > 0 { info.id = places[(same.find_index({ j => j == i }) ?? 0) * places.len() / same.len()].clone() }
+        out.push(info)
+    }
+    out
+}
+
+priv fn info_of(adapter: u64, raw: AdapterInfo) -> Info needs { Native } {
+    let kind: Kind = match raw.kind { 1 => .Discrete, 2 => .Integrated, 3 => .Cpu, _ => .Unknown }
+    Info {
+        id: text_at(raw.device)
+        name: text_at(raw.device)
+        driver: "${text_at(raw.vendor)} ${text_at(raw.description)}"
+        kind
+        f16: Native.adapter_has(adapter, FEATURE_F16) != 0
+        timestamps: Native.adapter_has(adapter, FEATURE_TIMESTAMPS) != 0
+        unified: kind is .Integrated | .Cpu && Native.adapter_has(adapter, FEATURE_MAPPABLE) != 0
+    }
+}
+
+priv fn adapters(instance: u64) -> Vec<u64> needs { Native } {
+    let s = Scratch {}
+    let options = scratch_longs(mut s, [0, BACKEND_VULKAN])
+    let n = Native.count_adapters(instance, options, 0).to_u64()
+    let out: Vec<u64> = Vec.filled(n, 0)
+    if n > 0 { let _ = Native.enumerate(instance, options, mut out) }
+    scratch_reset(mut s)
+    out
+}
+
+/// The GPUs with a Vulkan driver, in the order that the driver gives them. Each one is there once.
+pub fn list() -> Vec<Info> needs { Native, std.sys.Fs } {
+    let instance = Native.create_instance(0)
+    let found = adapters(instance)
+    let out: Vec<Info> = []
+    for info in infos(found) { if !out.any({ x => x.id == info.id }) { out.push(info.clone()) } }
+    for a in found { Native.adapter_release(a) }
+    Native.release_instance(instance)
+    out
+}
+
+/// Opens the GPU whose [[Info.id]] is `id`.
+pub fn Gpu.open(id: str) -> Gpu needs { Native, std.sys.Fs } fails { Error } {
+    let instance = Native.create_instance(0)
+    let found = adapters(instance)
+    let all = infos(found)
+    let .Some(which) = all.find_index({ x => x.id == id }) else {
+        for a in found { Native.adapter_release(a) }
+        Native.release_instance(instance)
+        fail Error { doing: "opening the GPU $id", message: "it is not there" }
+    }
+    let adapter = found[which]
+    let info = all[which].clone()
+    let limits = Limits {}
+    let _ = Native.adapter_limits(adapter, mut limits)
+    limits.next = 0
+    let features: Vec<u32> = []
+    if info.f16 { features.push(FEATURE_F16) }
+    if info.timestamps { features.push(FEATURE_TIMESTAMPS) }
+    if info.unified { features.push(FEATURE_MAPPABLE) }
+
+    let s = Scratch {}
+    let errors = cell_new()
+    let lost = cell_new()
+    let answer = cell_new()
+    let limits_at = scratch_take(mut s, std.mem.size_of<Limits>())
+    let _ = Native.put_limits(limits_at, limits, size(std.mem.size_of<Limits>()))
+    let _ = Native.request_device(
+        adapter,
+        DeviceDesc {
+            feature_count: features.len()
+            features: scratch_words(mut s, features)
+            limits: limits_at
+            lost: Callback { call: Native.on_lost_symbol().raw(), a: lost }
+            error: ErrorCallback { call: Native.on_error_symbol().raw(), a: errors }
+        },
+        Callback { call: Native.on_device_symbol().raw(), a: answer },
+    )
+    let got = cell_read(answer)
+    let message = cell_text(answer)
+    Native.free(answer)
+    scratch_reset(mut s)
+    for a in found { Native.adapter_release(a) }
+    if got.value == 0 {
+        Native.free(errors)
+        Native.free(lost)
+        Native.release_instance(instance)
+        fail Error { doing: "opening ${info.name}", message }
+    }
+    Gpu {
+        info
+        instance
+        device: got.value
+        queue: Native.queue(got.value)
+        errors
+        lost
+        maps: cell_new()
+        scratch: s
+    }
+}
+
+/// Leaves the GPU, and frees everything that was made with it.
+pub fn Gpu.close(mut g: Gpu) needs { Native } {
+    g.wait()
+    while (try g.owned.pop()).ok() is .Some(x) {
+        match x {
+            .Buffer(raw) => Native.release_buffer(raw)
+            .GroupLayout(raw) => Native.release_group_layout(raw)
+            .Group(raw) => Native.release_group(raw)
+            .Pipeline(raw) => Native.release_pipeline(raw)
+            .Queries(raw) => Native.release_queries(raw)
+        }
+    }
+    Native.release_queue(g.queue)
+    Native.release_device(g.device)
+    Native.release_instance(g.instance)
+    Native.free(g.errors)
+    Native.free(g.lost)
+    Native.free(g.maps)
+}
+
+/// Fails with the first error that wgpu has reported since the last time, and always once the GPU is lost.
+priv fn Gpu.check(mut g: Gpu, doing: str) needs { Native } fails { Error } {
+    scratch_reset(mut g.scratch)
+    // Then wgpu reports no more errors.
+    if cell_read(g.lost).count > 0 { fail Error { doing: doing.clone(), message: "the GPU was lost" } }
+    if cell_read(g.errors).count == 0 { return }
+    let message = cell_text(g.errors).trim().clone()
+    cell_clear(g.errors)
+    fail Error { doing: doing.clone(), message }
+}
+
+/// Keeps what `doing` has made, to free it with the rest. Also when that failed, because wgpu gives something back
+/// all the same.
+priv fn Gpu.own(mut g: Gpu, made: Owned, doing: str) needs { Native } fails { Error } {
+    g.owned.push(made)
+    g.check(doing)?
+}
+
+priv fn raw_buffer(mut g: Gpu, bytes: u64, usage: u64) -> u64 needs { Native } fails { Error } {
+    let raw = Native.create_buffer(g.device, BufferDesc { usage, size: bytes })
+    g.own(.Buffer(raw), "making a buffer of ${bytes} bytes")?
+    raw
+}
+
+/// A buffer for kernels only.
+pub fn Gpu.buffer(mut g: Gpu, bytes: u64) -> Buffer needs { Native } fails { Error } {
+    let size = (bytes + 3) / 4 * 4
+    Buffer { raw: raw_buffer(mut g, size, USAGE_STORAGE | USAGE_COPY_DST | USAGE_COPY_SRC)?, size }
+}
+
+/// A buffer that the CPU writes or reads on every frame.
+pub fn Gpu.host_buffer(mut g: Gpu, bytes: u64, direction: Direction) -> HostBuffer needs { Native } fails { Error } {
+    let size = (bytes + 3) / 4 * 4
+    let map = if direction is .ToGpu { USAGE_MAP_WRITE } else { USAGE_MAP_READ }
+    if g.info.unified {
+        let raw = raw_buffer(mut g, size, USAGE_STORAGE | map)?
+        return HostBuffer { buffer: Buffer { raw, size }, host: raw, direction }
+    }
+    let copy = if direction is .ToGpu { USAGE_COPY_SRC } else { USAGE_COPY_DST }
+    HostBuffer { buffer: g.buffer(size)?, host: raw_buffer(mut g, size, map | copy)?, direction }
+}
+
+/// Writes `data` into a buffer that is not of the CPU, before the next frame.
+pub fn Gpu.write(mut g: Gpu, to: Buffer, offset: u64, data: [u8]) needs { Native } fails { Error } {
+    if data.len() == 0 { return }
+    Native.write_buffer(g.queue, to.raw, offset, data, size(data.len()))
+    g.check("writing to a buffer")?
+}
+
+/// The address where the CPU can write or read `b`, until [[Gpu.unmap]]. No frame that uses it can
+/// be running, and none can be sent until it is unmapped.
+pub fn Gpu.map(mut g: Gpu, b: HostBuffer) -> u64 needs { Native } fails { Error } {
+    cell_clear(g.maps)
+    let mode: u64 = if b.direction is .ToGpu { 2 } else { 1 }
+    let _ = Native.map(b.host, mode, size(0), size(b.buffer.size), Callback { call: Native.on_map_symbol().raw(), a: g.maps })
+    let _ = Native.poll(g.device, 0, 0)
+    if cell_read(g.maps).count == 0 { let _ = Native.poll(g.device, 1, 0) }
+    g.check("mapping a buffer")?
+    let done = cell_read(g.maps)
+    if done.status != 1 { fail Error { doing: "mapping a buffer", message: cell_text(g.maps) } }
+    if b.direction is .ToGpu { Native.mapped(b.host, size(0), size(b.buffer.size)) } else { Native.mapped_const(b.host, size(0), size(b.buffer.size)) }
+}
+
+pub fn Gpu.unmap(g: Gpu, b: HostBuffer) needs { Native } { Native.unmap(b.host) }
+
+/// Fills `to` with `data`.
+pub fn Gpu.fill(mut g: Gpu, to: HostBuffer, data: [u8]) needs { Native } fails { Error } {
+    let at = g.map(to)?
+    let _ = Native.put_bytes(at, data, size(if data.len() < to.buffer.size { data.len() } else { to.buffer.size }))
+    g.unmap(to)
+}
+
+/// Fills `to` with the `n` bytes of C memory at `from`, such as a frame of the camera.
+pub fn Gpu.fill_from(mut g: Gpu, to: HostBuffer, from: u64, n: u64) needs { Native } fails { Error } {
+    let at = g.map(to)?
+    let _ = Native.copy(at, from, size(if n < to.buffer.size { n } else { to.buffer.size }))
+    g.unmap(to)
+}
+
+/// Reads as much of `from` as fits in `out`.
+pub fn Gpu.read(mut g: Gpu, from: HostBuffer, mut out: [u8]) needs { Native } fails { Error } {
+    let at = g.map(from)?
+    let n = out.len()
+    Native.get_bytes(mut out, at, size(if n < from.buffer.size { n } else { from.buffer.size }))
+    g.unmap(from)
+}
+
+/// Reads as much of `from` as fits in the `n` bytes of C memory at `to`.
+pub fn Gpu.read_to(mut g: Gpu, from: HostBuffer, to: u64, n: u64) needs { Native } fails { Error } {
+    let at = g.map(from)?
+    Native.read_bytes(to, at, size(if n < from.buffer.size { n } else { from.buffer.size }))
+    g.unmap(from)
+}
+
+/// A group of `written.len()` storage buffers, of which those that say `true` can be written.
+pub fn Gpu.layout(mut g: Gpu, written: [bool]) -> Layout needs { Native } fails { Error } {
+    let entries: Vec<LayoutEntry> = []
+    for i in 0..written.len() {
+        entries.push(LayoutEntry { binding: i.to_u32(), buffer: BufferLayout { kind: if written[i] { BINDING_STORAGE } else { BINDING_READ_ONLY } } })
+    }
+    let bytes = entries.len() * std.mem.size_of<LayoutEntry>()
+    let items = scratch_take(mut g.scratch, bytes)
+    let _ = Native.put_layout_entries(items, entries, size(bytes))
+    let raw = Native.create_group_layout(g.device, ListDesc { count: entries.len(), items })
+    g.own(.GroupLayout(raw), "making a layout")?
+    Layout { raw }
+}
+
+/// The buffers of a [[Layout]], in its order.
+pub fn Gpu.group(mut g: Gpu, layout: Layout, buffers: [Buffer]) -> Group needs { Native } fails { Error } {
+    let entries: Vec<GroupEntry> = []
+    for i in 0..buffers.len() { entries.push(GroupEntry { binding: i.to_u32(), buffer: buffers[i].raw, size: buffers[i].size }) }
+    let bytes = entries.len() * std.mem.size_of<GroupEntry>()
+    let items = scratch_take(mut g.scratch, bytes)
+    let _ = Native.put_group_entries(items, entries, size(bytes))
+    let raw = Native.create_group(g.device, GroupDesc { layout: layout.raw, count: entries.len(), entries: items })
+    g.own(.Group(raw), "making a group")?
+    Group { raw }
+}
+
+/// A shader to compile: the function `main` of `wgsl`, that is given the groups `layouts`, in order.
+///
+/// It runs with no check of the bounds of the buffers nor of loops that do not end.
+pub struct Shader {
+    pub name: str
+    pub layouts: Vec<Layout>
+    pub wgsl: str
+}
+
+/// Compiles `s` and answers its pipeline. Several threads can do it at once.
+priv fn compile(device: u64, s: Shader) -> u64 needs { Native } {
+    let memory = Scratch {}
+    let source = ShaderWgsl { chain: Chain { kind: SOURCE_WGSL }, code: scratch_text(mut memory, s.wgsl) }
+    let label = scratch_text(mut memory, s.name)
+    let next = scratch_take(mut memory, std.mem.size_of<ShaderWgsl>())
+    let _ = Native.put_wgsl(next, source, size(std.mem.size_of<ShaderWgsl>()))
+    let shader = Native.create_shader(device, ShaderDesc { next, label }, 0)
+    let raws = [l.raw for l in s.layouts]
+    let layout = Native.create_pipeline_layout(device, PipelineLayoutDesc { count: raws.len(), items: scratch_longs(mut memory, raws) })
+    let stage = Stage { shader, entry: scratch_text(mut memory, "main") }
+    let pipeline = Native.create_pipeline(device, PipelineDesc { label, layout, stage })
+    Native.release_shader(shader)
+    Native.release_pipeline_layout(layout)
+    scratch_reset(mut memory)
+    pipeline
+}
+
+/// Compiles all of `shaders`, with every core of the computer.
+pub fn Gpu.kernels(mut g: Gpu, shaders: [Shader]) -> Vec<Kernel> needs { Native, std.tasks.Tasks } fails { Error } {
+    let device = g.device
+    let out: Vec<Kernel> = []
+    for pipeline in std.tasks.par_map_dynamic(shaders, 1, { s => compile(device, s) }) {
+        g.owned.push(.Pipeline(pipeline))
+        out.push(Kernel { pipeline })
+    }
+    g.check("compiling the kernels")?
+    out
+}
+
+/// Compiles one shader, as [[Gpu.kernels]] does.
+pub fn Gpu.kernel(mut g: Gpu, name: str, layouts: [Layout], wgsl: str) -> Kernel needs { Native } fails { Error } {
+    let pipeline = compile(g.device, Shader { name: name.clone(), layouts: layouts.to_vec(), wgsl: wgsl.clone() })
+    g.own(.Pipeline(pipeline), "compiling $name")?
+    Kernel { pipeline }
+}
+
+/// A timer for frames of up to `room` dispatches.
+pub fn Gpu.timer(mut g: Gpu, room: u32) -> Timer needs { Native } fails { Error } {
+    let queries = Native.create_queries(g.device, QueryDesc { count: room * 2 })
+    g.own(.Queries(queries), "making a timer")?
+    let bytes = room.to_u64() * 16
+    let raw = raw_buffer(mut g, bytes, USAGE_RESOLVE | USAGE_COPY_SRC)?
+    let host = raw_buffer(mut g, bytes, USAGE_MAP_READ | USAGE_COPY_DST)?
+    let resolved = Buffer { raw, size: bytes }
+    Timer { queries, resolved, out: HostBuffer { buffer: resolved, host, direction: .FromGpu }, room }
+}
+
+/// Starts a frame. With a timer, each dispatch goes in a pass of its own, which costs some time.
+pub fn Gpu.begin(g: Gpu, uploads: [HostBuffer] = [], times: Option<Timer> = .None) -> Frame needs { Native } {
+    let encoder = Native.create_encoder(g.device, 0)
+    for u in uploads {
+        if u.host != u.buffer.raw { Native.copy_buffer(encoder, u.host, 0, u.buffer.raw, 0, u.buffer.size) }
+    }
+    let pass = if times is .Some(_) { 0 } else { Native.begin_pass(encoder, PassDesc {}) }
+    Frame { encoder, pass, times }
+}
+
+/// Runs `kernel` in `x * y * z` workgroups, after the dispatches before it.
+pub fn Frame.run(mut f: Frame, kernel: Kernel, groups: [Group], x: u32, y: u32, z: u32) needs { Native } {
+    if f.times is .Some(t) && f.next < t.room {
+        let s = Scratch {}
+        let times = PassTimes { queries: t.queries, first: f.next * 2, last: f.next * 2 + 1 }
+        let at = scratch_take(mut s, std.mem.size_of<PassTimes>())
+        let _ = Native.put_times(at, times, size(std.mem.size_of<PassTimes>()))
+        f.pass = Native.begin_pass(f.encoder, PassDesc { times: at })
+        scratch_reset(mut s)
+    }
+    Native.set_pipeline(f.pass, kernel.pipeline)
+    for i in 0..groups.len() { Native.set_group(f.pass, i.to_u32(), groups[i].raw, size(0), 0) }
+    Native.dispatch(f.pass, x, y, z)
+    if f.times is .Some(_) {
+        Native.end_pass(f.pass)
+        Native.release_pass(f.pass)
+    }
+    f.next += 1
+}
+
+/// Sends the frame to the GPU, without waiting for it. `downloads` are the buffers that the CPU
+/// will read after.
+pub fn Gpu.submit(mut g: Gpu, move f: Frame, downloads: [HostBuffer] = []) needs { Native } fails { Error } {
+    if f.times is .Some(t) {
+        Native.resolve_queries(f.encoder, t.queries, 0, f.next * 2, t.resolved.raw, 0)
+        Native.copy_buffer(f.encoder, t.resolved.raw, 0, t.out.host, 0, f.next.to_u64() * 16)
+    } else {
+        Native.end_pass(f.pass)
+        Native.release_pass(f.pass)
+    }
+    for d in downloads {
+        if d.host != d.buffer.raw { Native.copy_buffer(f.encoder, d.buffer.raw, 0, d.host, 0, d.buffer.size) }
+    }
+    let commands: [u64; 1] = [Native.finish(f.encoder, 0)]
+    Native.submit(g.queue, size(1), commands)
+    Native.release_commands(commands[0])
+    Native.release_encoder(f.encoder)
+    g.check("running a frame")?
+}
+
+/// Waits until the GPU has nothing left to do.
+pub fn Gpu.wait(g: Gpu) needs { Native } { let _ = Native.poll(g.device, 1, 0) }
+
+/// The microseconds that each of the first `n` dispatches of the last frame took.
+pub fn Gpu.times(mut g: Gpu, t: Timer, n: u64) -> Vec<f64> needs { Native } fails { Error } {
+    let ticks: Vec<u8> = Vec.filled(n * 16, 0)
+    g.read(t.out, mut ticks)?
+    let period = Native.timestamp_period(g.queue).to_f64()
+    [(std.bytes.load_u64_le(ticks, i * 16 + 8) - std.bytes.load_u64_le(ticks, i * 16)).to_f64() * period / 1000.0 for i in 0..n]
+}

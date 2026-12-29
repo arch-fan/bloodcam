@@ -1,0 +1,63 @@
+/// The functions that wgpu calls. Each one leaves its answer in the cell of C memory that it is
+/// given, because they run in the middle of a call of ours, where no Blood value can be reached.
+namespace wgpu
+
+/// What a callback leaves behind. `count` says how many times it was called.
+@derive(Copy) @repr(C)
+priv struct Cell { count: u64 = 0, status: u64 = 0, value: u64 = 0, text_len: u64 = 0 }
+
+priv const CELL_TEXT: u64 = 8192
+
+priv fn cell_new() -> u64 needs { Native } {
+    let at = Native.malloc(size(std.mem.size_of<Cell>() + CELL_TEXT))
+    cell_clear(at)
+    at
+}
+
+priv fn cell_clear(at: u64) needs { Native } {
+    let _ = Native.put_cell(at, Cell {}, size(std.mem.size_of<Cell>()))
+}
+
+priv fn cell_read(at: u64) -> Cell needs { Native } {
+    let out = Cell {}
+    let _ = Native.get_cell(mut out, at, size(std.mem.size_of<Cell>()))
+    out
+}
+
+priv fn cell_text(at: u64) -> str needs { Native } {
+    text_at(StringView { data: at + std.mem.size_of<Cell>(), len: cell_read(at).text_len })
+}
+
+/// Only the first message is kept: the ones after it are usually its consequences.
+priv fn cell_write(at: u64, status: u64, value: u64, message: StringView) needs { Native } {
+    if at == 0 { return }
+    let old = cell_read(at)
+    if old.count > 0 {
+        let _ = Native.put_cell(at, Cell { count: old.count + 1, ..old }, size(std.mem.size_of<Cell>()))
+        return
+    }
+    let len = if message.data == 0 || message.len == std.u64.MAX { 0 } else if message.len > CELL_TEXT { CELL_TEXT } else { message.len }
+    if len > 0 { let _ = Native.copy(at + std.mem.size_of<Cell>(), message.data, size(len)) }
+    let _ = Native.put_cell(at, Cell { count: 1, status, value, text_len: len }, size(std.mem.size_of<Cell>()))
+}
+
+@c_fn("bloodcam_wgpu_on_device")
+pub fn on_device(status: u32, device: u64, move message: StringView, cell: u64, _b: u64) needs { Native } {
+    cell_write(cell, status.to_u64(), device, message)
+}
+
+/// The GPU has gone or its driver has failed. Also called when the device is closed.
+@c_fn("bloodcam_wgpu_on_lost")
+pub fn on_lost(_device: u64, reason: u32, move message: StringView, cell: u64, _b: u64) needs { Native } {
+    cell_write(cell, reason.to_u64(), 0, message)
+}
+
+@c_fn("bloodcam_wgpu_on_error")
+pub fn on_error(_device: u64, kind: u32, move message: StringView, cell: u64, _b: u64) needs { Native } {
+    cell_write(cell, kind.to_u64(), 0, message)
+}
+
+@c_fn("bloodcam_wgpu_on_map")
+pub fn on_map(status: u32, move message: StringView, cell: u64, _b: u64) needs { Native } {
+    cell_write(cell, status.to_u64(), 0, message)
+}

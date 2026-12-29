@@ -1,0 +1,57 @@
+/// Structs of numbers that the CPU writes and kernels read, declared once for both.
+namespace wgpu
+
+/// A field as a kernel sees it: its name, its type in WGSL and its bits.
+pub struct Value {
+    pub name: str
+    pub wgsl: str
+    pub bits: u32
+}
+
+/// A type that a field of [[Values]] can have.
+pub trait Number { fn value(v: Self, name: str) -> Value }
+
+impl Number for u32 { fn value(v: Self, name: str) -> Value { Value { name: name.clone(), wgsl: "u32", bits: v } } }
+
+impl Number for f32 { fn value(v: Self, name: str) -> Value { Value { name: name.clone(), wgsl: "f32", bits: v.to_bits() } } }
+
+/// A struct whose fields are all numbers of 32 bits, which have the same layout in WGSL.
+@deriver(wgpu.derive_values, uses: [wgpu.Number])
+pub trait Values {
+    fn values(v: Self) -> Vec<Value>
+}
+
+/// Lists the fields in order.
+@budget(max_steps: 500000)
+pub fn derive_values(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    let std.meta.DefShape.Struct { .. } = info.shape else {
+        fail std.meta.Refused { field: "", reason: "wgpu.Values can only be derived for a struct of numbers" }
+    }
+    let b = std.meta.builder(s)
+    let number = std.meta.declared_use(s, "wgpu.Number")?
+    let of = std.meta.param(mut b, 0)
+    let items: Vec<std.meta.Expr> = []
+    for f in s.fields() {
+        let name = std.meta.str_lit(mut b, f.name)
+        let field = f.name.clone()
+        items.push(quote { $number.value($of.$field, $name) })
+    }
+    let body = quote { [..$items] }
+    std.meta.emit(b, [std.meta.ImplFn { name: "values", overflow: .Default, body }])
+}
+
+/// The struct `name` in WGSL, with the fields of `v`.
+pub fn declare<V: Values>(name: str, v: V) -> str {
+    let out = "struct $name {\n"
+    for f in Values.values(v) { out.push("    ${f.name}: ${f.wgsl},\n") }
+    out.push("}\n")
+    out
+}
+
+/// Writes `v` at the start of `to`, before the next frame.
+pub fn Gpu.set<V: Values>(mut g: Gpu, to: Buffer, v: V) needs { Native } fails { Error } {
+    let out = std.bytes.Bytes.new()
+    for f in Values.values(v) { out.push_u32_le(f.bits) }
+    g.write(to, 0, out)?
+}

@@ -1,0 +1,11 @@
+/// `wgpu`: compute on any GPU with a Vulkan driver, through wgpu-native v29. Only what a program
+/// that dispatches kernels needs: no textures, no render passes, no surfaces.
+Package {
+    name: "wgpu"
+    // To read which GPUs the system has: wgpu does not say their addresses.
+    caps: [.Fs]
+    ffi: Ffi {
+        symbols: ["wgpu*", "bloodcam_wgpu_*", "malloc", "free", "memcpy"]
+        linux: Link { c_sources: ["stream.c"], c_flags: ["-O2"], libs: ["wgpu_native"] }
+    }
+}

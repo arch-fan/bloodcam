@@ -1,0 +1,77 @@
+/// Groups of bindings written as structs, so that a shader and what it is given cannot disagree.
+namespace wgpu
+
+/// One buffer of a group, and how WGSL sees it.
+pub struct Binding {
+    pub name: str
+    pub wgsl: str
+    pub write: bool
+    pub buffer: Buffer
+}
+
+/// What `@wgpu.Bindings(…)` says on each field.
+pub struct BindingAttrs {
+    /// The type of the buffer in WGSL, such as `array<u32>`.
+    pub wgsl: str
+    /// Whether kernels write it.
+    pub write: bool = false
+}
+
+/// The buffers of a group: a struct with a [[Buffer]] for each binding, that kernels see with the name
+/// of its field.
+@deriver(wgpu.derive_bindings, attrs: wgpu.BindingAttrs, uses: [wgpu.Binding])
+pub trait Bindings {
+    fn bindings(v: Self) -> Vec<Binding>
+}
+
+/// Lists the fields with the name, the type and the access of each one.
+@budget(max_steps: 500000)
+pub fn derive_bindings(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    let std.meta.DefShape.Struct { .. } = info.shape else {
+        fail std.meta.Refused { field: "", reason: "wgpu.Bindings can only be derived for a struct of buffers" }
+    }
+    let b = std.meta.builder(s)
+    let binding = std.meta.declared_use(s, "wgpu.Binding")?
+    let of = std.meta.param(mut b, 0)
+    let items: Vec<std.meta.Expr> = []
+    for f in s.fields() {
+        let wgsl = std.meta.attr_str(f.attrs, "wgsl", "")?
+        if wgsl == "" {
+            fail std.meta.Refused { field: f.name.clone(), reason: "a binding needs its type in WGSL: `@wgpu.Bindings(wgsl: \"array<u32>\")`" }
+        }
+        let name = std.meta.str_lit(mut b, f.name)
+        let kind = std.meta.str_lit(mut b, wgsl)
+        let write = std.meta.bool_lit(mut b, std.meta.attr_bool(f.attrs, "write")?)
+        let field = f.name.clone()
+        items.push(std.meta.quote_record(mut b, binding, [
+            std.meta.FieldInit { name: "name", value: name }
+            std.meta.FieldInit { name: "wgsl", value: kind }
+            std.meta.FieldInit { name: "write", value: write }
+            std.meta.FieldInit { name: "buffer", value: quote { $of.$field } }
+        ]))
+    }
+    let body = quote { [..$items] }
+    std.meta.emit(b, [std.meta.ImplFn { name: "bindings", overflow: .Default, body }])
+}
+
+/// A group ready to use: its declarations in WGSL, and what a kernel and a frame need.
+pub struct Bound {
+    pub wgsl: str
+    pub layout: Layout
+    pub group: Group
+}
+
+/// Makes the group number `index` of the kernels that use `buffers`.
+pub fn Gpu.bind<B: Bindings>(mut g: Gpu, index: u32, buffers: B) -> Bound needs { Native } fails { Error } {
+    let wgsl = ""
+    let written: Vec<bool> = []
+    let all: Vec<Buffer> = []
+    for b in Bindings.bindings(buffers) {
+        wgsl.push("@group($index) @binding(${all.len()}) var<storage, ${if b.write { "read_write" } else { "read" }}> ${b.name}: ${b.wgsl};\n")
+        written.push(b.write)
+        all.push(b.buffer)
+    }
+    let layout = g.layout(written)?
+    Bound { wgsl, layout, group: g.group(layout, all)? }
+}

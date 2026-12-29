@@ -1,0 +1,211 @@
+/// The part of `webgpu.h` and `wgpu.h` (v29) that this package calls. Pointers inside of the
+/// structs are plain addresses, always from a [[Scratch]], which outlives the call.
+namespace wgpu
+
+@derive(Copy) @repr(C)
+pub struct StringView { data: u64 = 0, len: u64 = std.u64.MAX }
+
+@derive(Copy) @repr(C)
+priv struct Chain { next: u64 = 0, kind: u32 }
+
+@derive(Copy) @repr(C)
+priv struct ShaderWgsl { chain: Chain, code: StringView }
+
+@derive(Copy) @repr(C)
+priv struct ShaderDesc { next: u64, label: StringView }
+
+@derive(Copy) @repr(C)
+priv struct BufferDesc { next: u64 = 0, label: StringView = StringView {}, usage: u64, size: u64, mapped: u32 = 0 }
+
+@derive(Copy) @repr(C)
+priv struct BufferLayout { next: u64 = 0, kind: u32, dynamic: u32 = 0, min_size: u64 = 0 }
+
+@derive(Copy) @repr(C)
+priv struct SamplerLayout { next: u64 = 0, kind: u32 = 0 }
+
+@derive(Copy) @repr(C)
+priv struct TextureLayout { next: u64 = 0, sample: u32 = 0, dimension: u32 = 0, multisampled: u32 = 0 }
+
+@derive(Copy) @repr(C)
+priv struct StorageLayout { next: u64 = 0, access: u32 = 0, format: u32 = 0, dimension: u32 = 0 }
+
+@repr(C)
+priv struct LayoutEntry {
+    next: u64 = 0
+    binding: u32
+    visibility: u64 = STAGE_COMPUTE
+    array_size: u32 = 0
+    buffer: BufferLayout
+    sampler: SamplerLayout = SamplerLayout {}
+    texture: TextureLayout = TextureLayout {}
+    storage: StorageLayout = StorageLayout {}
+}
+
+@derive(Copy) @repr(C)
+priv struct ListDesc { next: u64 = 0, label: StringView = StringView {}, count: u64, items: u64 }
+
+@derive(Copy) @repr(C)
+priv struct PipelineLayoutDesc { next: u64 = 0, label: StringView = StringView {}, count: u64, items: u64, immediates: u32 = 0 }
+
+@derive(Copy) @repr(C)
+priv struct GroupEntry { next: u64 = 0, binding: u32, buffer: u64, offset: u64 = 0, size: u64, sampler: u64 = 0, view: u64 = 0 }
+
+@derive(Copy) @repr(C)
+priv struct GroupDesc { next: u64 = 0, label: StringView = StringView {}, layout: u64, count: u64, entries: u64 }
+
+@derive(Copy) @repr(C)
+priv struct Stage { next: u64 = 0, shader: u64, entry: StringView, constant_count: u64 = 0, constants: u64 = 0 }
+
+@repr(C)
+priv struct PipelineDesc { next: u64 = 0, label: StringView, layout: u64, stage: Stage }
+
+@derive(Copy) @repr(C)
+priv struct QueueDesc { next: u64 = 0, label: StringView = StringView {} }
+
+@derive(Copy) @repr(C)
+priv struct Callback { next: u64 = 0, mode: u32 = CALLBACK_SPONTANEOUS, call: u64, a: u64 = 0, b: u64 = 0 }
+
+@derive(Copy) @repr(C)
+priv struct ErrorCallback { next: u64 = 0, call: u64, a: u64 = 0, b: u64 = 0 }
+
+@repr(C)
+priv struct DeviceDesc {
+    next: u64 = 0
+    label: StringView = StringView {}
+    feature_count: u64
+    features: u64
+    limits: u64
+    queue: QueueDesc = QueueDesc {}
+    lost: Callback
+    error: ErrorCallback
+}
+
+@derive(Copy) @repr(C)
+priv struct QueryDesc { next: u64 = 0, label: StringView = StringView {}, kind: u32 = QUERY_TIMESTAMP, count: u32 }
+
+@derive(Copy) @repr(C)
+priv struct PassTimes { next: u64 = 0, queries: u64, first: u32, last: u32 }
+
+@derive(Copy) @repr(C)
+priv struct PassDesc { next: u64 = 0, label: StringView = StringView {}, times: u64 = 0 }
+
+@repr(C)
+priv struct AdapterInfo {
+    next: u64 = 0
+    vendor: StringView = StringView {}
+    architecture: StringView = StringView {}
+    device: StringView = StringView {}
+    description: StringView = StringView {}
+    backend: u32 = 0
+    kind: u32 = 0
+    vendor_id: u32 = 0
+    device_id: u32 = 0
+    subgroup_min: u32 = 0
+    subgroup_max: u32 = 0
+}
+
+/// `WGPULimits`. It is read from the adapter and handed back whole to the device, which then has
+/// everything that the GPU can do and not the low defaults of WebGPU.
+@repr(C)
+priv struct Limits {
+    next: u64 = 0
+    small: [u32; 14] = [0; 14]
+    max_uniform_binding: u64 = 0
+    max_storage_binding: u64 = 0
+    uniform_alignment: u32 = 0
+    storage_alignment: u32 = 0
+    max_vertex_buffers: u32 = 0
+    max_buffer: u64 = 0
+    rest: [u32; 12] = [0; 12]
+}
+
+priv const STAGE_COMPUTE: u64 = 4
+priv const CALLBACK_SPONTANEOUS: u32 = 3
+priv const QUERY_TIMESTAMP: u32 = 2
+priv const SOURCE_WGSL: u32 = 2
+priv const BINDING_STORAGE: u32 = 3
+priv const BINDING_READ_ONLY: u32 = 4
+
+priv const FEATURE_TIMESTAMPS: u32 = 0x9
+priv const FEATURE_F16: u32 = 0xB
+priv const FEATURE_MAPPABLE: u32 = 0x3000E
+
+/// wgpu-native and the few functions of libc that move bytes to and from its memory.
+pub shareable extern service Native {
+    priv fn malloc(n: std.ffi.CSize) -> u64 = "malloc"
+    priv fn free(p: u64) = "free"
+    priv fn put_bytes(to: u64, @ptr from: [u8], n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn put_words(to: u64, @ptr from: [u32], n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn put_longs(to: u64, @ptr from: [u64], n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn put_layout_entries(to: u64, @ptr from: [LayoutEntry], n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn put_group_entries(to: u64, @ptr from: [GroupEntry], n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn put_wgsl(to: u64, from: ShaderWgsl, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn put_limits(to: u64, from: Limits, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn put_times(to: u64, from: PassTimes, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn put_cell(to: u64, from: Cell, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn get_cell(mut to: Cell, from: u64, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn get_bytes(@ptr mut to: [u8], from: u64, n: std.ffi.CSize) = "bloodcam_wgpu_read"
+    priv fn read_bytes(to: u64, from: u64, n: std.ffi.CSize) = "bloodcam_wgpu_read"
+    priv fn copy(to: u64, from: u64, n: std.ffi.CSize) -> u64 = "memcpy"
+
+    priv fn create_instance(desc: u64) -> u64 = "wgpuCreateInstance"
+    priv fn count_adapters(instance: u64, options: u64, none: u64) -> std.ffi.CSize = "wgpuInstanceEnumerateAdapters"
+    priv fn enumerate(instance: u64, options: u64, @ptr mut out: [u64]) -> std.ffi.CSize = "wgpuInstanceEnumerateAdapters"
+    priv fn adapter_info(adapter: u64, mut info: AdapterInfo) -> u32 = "wgpuAdapterGetInfo"
+    priv fn adapter_limits(adapter: u64, mut limits: Limits) -> u32 = "wgpuAdapterGetLimits"
+    priv fn adapter_has(adapter: u64, feature: u32) -> u32 = "wgpuAdapterHasFeature"
+    priv fn adapter_release(adapter: u64) = "wgpuAdapterRelease"
+    priv fn request_device(adapter: u64, desc: DeviceDesc, move done: Callback) -> u64 = "wgpuAdapterRequestDevice"
+    priv fn queue(device: u64) -> u64 = "wgpuDeviceGetQueue"
+    priv fn poll(device: u64, wait: u32, submission: u64) -> u32 = "wgpuDevicePoll"
+
+    priv fn create_buffer(device: u64, desc: BufferDesc) -> u64 = "wgpuDeviceCreateBuffer"
+    priv fn create_shader(device: u64, desc: ShaderDesc, checks: u64) -> u64 = "wgpuDeviceCreateShaderModuleTrusted"
+    priv fn create_group_layout(device: u64, desc: ListDesc) -> u64 = "wgpuDeviceCreateBindGroupLayout"
+    priv fn create_pipeline_layout(device: u64, desc: PipelineLayoutDesc) -> u64 = "wgpuDeviceCreatePipelineLayout"
+    priv fn create_group(device: u64, desc: GroupDesc) -> u64 = "wgpuDeviceCreateBindGroup"
+    priv fn create_pipeline(device: u64, desc: PipelineDesc) -> u64 = "wgpuDeviceCreateComputePipeline"
+    priv fn create_queries(device: u64, desc: QueryDesc) -> u64 = "wgpuDeviceCreateQuerySet"
+    priv fn create_encoder(device: u64, desc: u64) -> u64 = "wgpuDeviceCreateCommandEncoder"
+
+    priv fn write_buffer(queue: u64, buffer: u64, offset: u64, @ptr data: [u8], n: std.ffi.CSize) = "wgpuQueueWriteBuffer"
+    priv fn submit(queue: u64, count: std.ffi.CSize, @ptr commands: [u64]) = "wgpuQueueSubmit"
+    priv fn timestamp_period(queue: u64) -> f32 = "wgpuQueueGetTimestampPeriod"
+
+    priv fn begin_pass(encoder: u64, desc: PassDesc) -> u64 = "wgpuCommandEncoderBeginComputePass"
+    priv fn copy_buffer(encoder: u64, from: u64, from_at: u64, to: u64, to_at: u64, n: u64) = "wgpuCommandEncoderCopyBufferToBuffer"
+    priv fn resolve_queries(encoder: u64, queries: u64, first: u32, count: u32, to: u64, at: u64) = "wgpuCommandEncoderResolveQuerySet"
+    priv fn finish(encoder: u64, desc: u64) -> u64 = "wgpuCommandEncoderFinish"
+    priv fn set_pipeline(pass: u64, pipeline: u64) = "wgpuComputePassEncoderSetPipeline"
+    priv fn set_group(pass: u64, index: u32, group: u64, count: std.ffi.CSize, offsets: u64) = "wgpuComputePassEncoderSetBindGroup"
+    priv fn dispatch(pass: u64, x: u32, y: u32, z: u32) = "wgpuComputePassEncoderDispatchWorkgroups"
+    priv fn end_pass(pass: u64) = "wgpuComputePassEncoderEnd"
+
+    priv fn map(buffer: u64, mode: u64, offset: std.ffi.CSize, size: std.ffi.CSize, move done: Callback) -> u64 = "wgpuBufferMapAsync"
+    priv fn mapped(buffer: u64, offset: std.ffi.CSize, size: std.ffi.CSize) -> u64 = "wgpuBufferGetMappedRange"
+    priv fn mapped_const(buffer: u64, offset: std.ffi.CSize, size: std.ffi.CSize) -> u64 = "wgpuBufferGetConstMappedRange"
+    priv fn unmap(buffer: u64) = "wgpuBufferUnmap"
+
+    priv fn release_buffer(x: u64) = "wgpuBufferRelease"
+    priv fn release_shader(x: u64) = "wgpuShaderModuleRelease"
+    priv fn release_group_layout(x: u64) = "wgpuBindGroupLayoutRelease"
+    priv fn release_pipeline_layout(x: u64) = "wgpuPipelineLayoutRelease"
+    priv fn release_group(x: u64) = "wgpuBindGroupRelease"
+    priv fn release_pipeline(x: u64) = "wgpuComputePipelineRelease"
+    priv fn release_queries(x: u64) = "wgpuQuerySetRelease"
+    priv fn release_encoder(x: u64) = "wgpuCommandEncoderRelease"
+    priv fn release_commands(x: u64) = "wgpuCommandBufferRelease"
+    priv fn release_pass(x: u64) = "wgpuComputePassEncoderRelease"
+    priv fn release_queue(x: u64) = "wgpuQueueRelease"
+    priv fn release_device(x: u64) = "wgpuDeviceRelease"
+    priv fn release_instance(x: u64) = "wgpuInstanceRelease"
+
+    @c_symbol("bloodcam_wgpu_on_device")
+    priv fn on_device_symbol() -> std.ffi.CFn<fn(u32, u64, move StringView, u64, u64) -> ()>
+    @c_symbol("bloodcam_wgpu_on_lost")
+    priv fn on_lost_symbol() -> std.ffi.CFn<fn(u64, u32, move StringView, u64, u64) -> ()>
+    @c_symbol("bloodcam_wgpu_on_error")
+    priv fn on_error_symbol() -> std.ffi.CFn<fn(u64, u32, move StringView, u64, u64) -> ()>
+    @c_symbol("bloodcam_wgpu_on_map")
+    priv fn on_map_symbol() -> std.ffi.CFn<fn(u32, move StringView, u64, u64) -> ()>
+}

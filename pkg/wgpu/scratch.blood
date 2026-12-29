@@ -1,0 +1,54 @@
+/// Memory of C for the descriptors of one call: what is put here does not move, so that a struct
+/// can point at another one and both be alive when wgpu reads them.
+namespace wgpu
+
+priv const SCRATCH_BYTES: u64 = 65536
+
+priv struct Scratch { blocks: Vec<u64> = [], used: u64 = 0, room: u64 = 0 }
+
+priv fn scratch_take(mut s: Scratch, n: u64) -> u64 needs { Native } {
+    let aligned = (n + 15) / 16 * 16
+    if aligned > s.room - s.used {
+        s.room = if aligned > SCRATCH_BYTES { aligned } else { SCRATCH_BYTES }
+        s.used = 0
+        s.blocks.push(Native.malloc(size(s.room)))
+    }
+    let at = s.blocks[s.blocks.len() - 1] + s.used
+    s.used += aligned
+    at
+}
+
+priv fn scratch_text(mut s: Scratch, text: str) -> StringView needs { Native } {
+    let bytes = std.bytes.of_str(text)
+    let data = scratch_take(mut s, bytes.len())
+    let _ = Native.put_bytes(data, bytes, size(bytes.len()))
+    StringView { data, len: bytes.len() }
+}
+
+priv fn scratch_words(mut s: Scratch, items: [u32]) -> u64 needs { Native } {
+    let at = scratch_take(mut s, items.len() * 4)
+    let _ = Native.put_words(at, items, size(items.len() * 4))
+    at
+}
+
+priv fn scratch_longs(mut s: Scratch, items: [u64]) -> u64 needs { Native } {
+    let at = scratch_take(mut s, items.len() * 8)
+    let _ = Native.put_longs(at, items, size(items.len() * 8))
+    at
+}
+
+/// Frees everything that was put.
+priv fn scratch_reset(mut s: Scratch) needs { Native } {
+    for b in s.blocks { Native.free(b) }
+    s.blocks.clear()
+    s.used = 0
+    s.room = 0
+}
+
+/// `n` bytes of C at `at`, as text.
+priv fn text_at(v: StringView) -> str needs { Native } {
+    if v.data == 0 || v.len == 0 || v.len == std.u64.MAX { return "" }
+    let bytes: Vec<u8> = Vec.filled(v.len, 0)
+    let _ = Native.get_bytes(mut bytes, v.data, size(v.len))
+    std.text.from_utf8_lossy(bytes)
+}
