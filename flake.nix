@@ -78,6 +78,9 @@
         }
       );
 
+      homeModules.default = import ./nix/home.nix self.packages;
+      nixosModules.default = ./nix/nixos.nix;
+
       devShells = each (
         {
           pkgs,
