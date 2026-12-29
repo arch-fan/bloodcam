@@ -1,10 +1,12 @@
-"""The icon of bloodcam, in 3D: a drop of blood that watches, with the lens of a camera for a pupil.
+"""The icon of Bloodcam, in 3D: a drop of blood that watches, with the lens of a camera for a pupil.
 
     blender --background --python assets/icon.py -- FOLDER [SIZE…]
 
 writes `FOLDER/hicolor/SIZExSIZE/apps/bloodcam.png`, and for the tray `bloodcam-off.png`, with the eye closed.
 Then `oxipng -o max --strip all` on them. A few pixels have no room for the drop of the large sizes, so
 those have shapes of their own: a shorter drop and a larger eye.
+
+The drop and its red are those of blood-lang.org: straight sides, and more light than shine.
 
 The camera looks along +Y, Z goes up, and the belly of the drop is a sphere of radius 1 around the origin.
 """
@@ -22,21 +24,21 @@ from mathutils import Vector
 # What changes from one size to another. `px` is what is rendered, a multiple of every size it is reduced to.
 LARGE = dict(
     px=1024, sizes=(512, 256, 128, 64), closed=False, cell=.012,
-    tip=1.66, tip_radius=.055, neck=.5,  # the drop: height and roundness of its tip, softness of its neck
+    tip=1.74, tip_radius=.11,  # the drop: height and roundness of its tip
     eye=(-.27, .84), width=.75, upper=.33, lower=.40,  # the ball (depth, radius) and the opening of the lids
     iris=.40, pupil=.215, glow=.65, white=.6, through=.9,  # radii, and the light that each part gives by itself
-    exposure=.42,
+    exposure=0,
 )
 SMALL = LARGE | dict(
-    px=384, sizes=(48, 32), cell=.018, tip=1.52, tip_radius=.08, neck=.4,
+    px=384, sizes=(48, 32), cell=.018, tip=1.56, tip_radius=.12,
     eye=(-.18, .95), width=.82, upper=.44, lower=.44, iris=.42, pupil=.26, glow=1.2, white=.8, through=1.2,
-    exposure=.7,
+    exposure=.1,
 )
 TINY = SMALL | dict(px=528, sizes=(24, 22, 16), tip=1.46, upper=.48, lower=.48, iris=.44, pupil=.33, glow=1.6, white=1.6)
 SMALL_OFF = SMALL | dict(closed=True, sizes=(48, 32), width=.72, upper=.30, lower=.30, line=.05, lash=.24, through=.25)
 TINY_OFF = SMALL_OFF | dict(px=528, sizes=(24, 22, 16), tip=1.46, line=.075, lash=.30)
 
-RED, GREY = (.72, 0, .022), (.33, .31, .32)
+RED, GREY = (.86, .012, .045), (.33, .31, .32)
 
 
 # The shape of the drop: a function that is negative inside, made into a mesh.
@@ -80,14 +82,12 @@ def closed_line(s, x, y, z):
 
 def body(s, x, y, z):
     r = length(x, y)
-    # The tip: a cone with round ends.
-    r1, r2, z0 = .56, s.tip_radius, .5
-    h = s.tip - z0 - r2
-    b = (r1 - r2) / h
+    # The belly and the tip are balls, and the sides go straight from one to the other.
+    h = s.tip - s.tip_radius
+    b = (1 - s.tip_radius) / h
     a = math.sqrt(1 - b * b)
-    k = (z - z0) * a - r * b
-    cone = np.where(k < 0, length(r, z - z0) - r1, np.where(k > a * h, length(r, z - z0 - h) - r2, r * a + (z - z0) * b - r1))
-    d = smooth_min(length(r, z) - 1, cone, s.neck)
+    k = z * a - r * b
+    d = np.where(k < 0, length(r, z) - 1, np.where(k > a * h, length(r, z - h) - s.tip_radius, r * a + z * b - 1))
     # The lids go over the ball of the eye.
     depth, radius = s.eye
     d = smooth_min(d, length(x, y - depth, z) - radius - .06, .12)
@@ -249,11 +249,11 @@ def blood(s):
         line = m.attribute("line")
         color = m.blend(line, color, (.004, .003, .004))
         through = m.math("MULTIPLY", through, m.math("SUBTRACT", 1, line))
-    thick = m.node("BsdfPrincipled", Base_Color=color, Roughness=.09, Coat_Weight=1, Coat_Roughness=.02,
-                   Emission_Color=(.5, .48, .5) if s.closed else (1, 0, .02), Emission_Strength=through)
+    thick = m.node("BsdfPrincipled", Base_Color=color, Roughness=.26, Coat_Weight=.6, Coat_Roughness=.1,
+                   Emission_Color=(.5, .48, .5) if s.closed else (1, .005, .05), Emission_Strength=through)
     if s.closed:
         return m.done(thick)
-    glass = m.node("BsdfPrincipled", Base_Color=(1, 1, 1), Roughness=.03, IOR=1.36, Transmission_Weight=1, Coat_Weight=.6, Coat_Roughness=.02)
+    glass = m.node("BsdfPrincipled", Base_Color=(1, 1, 1), Roughness=.2, IOR=1.36, Transmission_Weight=1, Coat_Weight=.4, Coat_Roughness=.16)
     return m.done(m.node("MixShader", .3, thick, glass), m.node("VolumeAbsorption", Color=(1, 0, .015), Density=6))
 
 
@@ -278,7 +278,7 @@ def eye(s):
     r = m.math("SQRT", m.math("ADD", m.math("MULTIPLY", x, x), m.math("MULTIPLY", z, z)))
     # The fibres: noise that changes around the pupil and hardly along the radius.
     fibres = m.node("TexNoise", m.node("CombineXYZ", m.math("DIVIDE", x, r), m.math("DIVIDE", z, r), r), Scale=9, Detail=5, Roughness=.6)
-    color = m.blend(.8, m.ramp(m.node("MapRange", r, s.pupil, s.iris), (0, (.05, 0, .002)), (.12, (1, .10, .02)), (.45, (.75, .012, .01)), (.8, (.26, .004, .003)), (1, (.05, 0, .002))),
+    color = m.blend(.8, m.ramp(m.node("MapRange", r, s.pupil, s.iris), (0, (.05, 0, .004)), (.12, (1, .06, .09)), (.45, (.8, .008, .03)), (.8, (.25, .002, .01)), (1, (.04, 0, .003))),
                     m.ramp(fibres, (.32, (.12, .12, .12)), (.52, (.8, .8, .8)), (.7, (1.9, 1.9, 1.9))), "MULTIPLY")
     t = np.linspace(0, 1, 13)
     parts.append(add("iris", *turned([(s.iris + (s.pupil - s.iris) * k, flat - .02 - .05 * math.sin(k * math.pi / 2)) for k in t]), m.done(
@@ -326,10 +326,10 @@ def scene(s):
         eye(s)
     tint = (lambda *c: (1, 1, 1)) if s.closed else (lambda *c: c)
     lamp((-2.6, -5.2, 3.6), (2.0, 2.6), 20)
-    lamp((-4.2, 1.5, 3.6), (1.7, 4.6), 60, tint(1, .93, .9), (.5, .9))
+    lamp((-4.2, 1.5, 3.6), (1.7, 4.6), 55, tint(1, .5, .56), (.5, .9))
     lamp((4.5, -4, .5), (1.5, 4), 1.5, tint(1, .75, .75))
     lamp((-1, -4.5, -4.5), (5, 3), 3, tint(1, .8, .8), (1, 1), glossy=False)
-    lamp((3.4, 2.6, 1.6), (1.2, 5.5), 20, tint(1, .55, .5), (.5, 1))
+    lamp((3.4, 2.6, 1.6), (1.2, 5.5), 10, tint(1, .3, .36), (.5, 1))
     lamp((-3.6, 2.8, -.6), (.9, 4.5), 8, tint(1, .4, .4), (.5, 1))
     lamp((1.0, 3.6, -2.6), (3.6, 2.6), 7, tint(1, .2, .17), (1, 1))
 
@@ -344,14 +344,13 @@ def scene(s):
     c.camera.rotation_euler = (math.pi / 2, 0, 0)
 
     c.render.engine = "CYCLES"
-    c.cycles.samples = 128
+    c.cycles.samples = 64
     c.cycles.use_denoising = True
     c.cycles.sample_clamp_indirect = 8
     c.render.film_transparent = True
     c.render.resolution_x = c.render.resolution_y = s.px
     c.render.image_settings.color_mode = "RGBA"
-    c.view_settings.view_transform = "AgX"
-    c.view_settings.look = "AgX - Punchy"
+    c.view_settings.view_transform = "Standard"
     c.view_settings.exposure = s.exposure
 
 
