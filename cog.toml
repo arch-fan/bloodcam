@@ -1,0 +1,38 @@
+# Conventional Commits, and the versions that come from them.
+tag_prefix = "v"
+branch_whitelist = ["main"]
+ignore_merge_commits = true
+ignore_fixup_commits = true
+# The version is written only there, and the package of Nix reads it. The second one fails if it was not.
+pre_bump_hooks = [
+  "sed -i 's/^const VERSION: str = .*/const VERSION: str = \"{{version}}\"/' app/main.blood",
+  "grep -q '^const VERSION: str = \"{{version}}\"$' app/main.blood",
+]
+
+[changelog]
+template = "remote"
+remote = "github.com"
+owner = "arch-fan"
+repository = "bloodcam"
+
+# What does not change the program for who uses it.
+[commit_types]
+build = { omit_from_changelog = true }
+chore = { omit_from_changelog = true }
+ci = { omit_from_changelog = true }
+refactor = { omit_from_changelog = true }
+style = { omit_from_changelog = true }
+test = { omit_from_changelog = true }
+
+# `nix develop` installs these. Outside of it, they run in it.
+[git_hooks.pre-commit]
+script = """#!/bin/sh
+command -v bloodcam-lint >/dev/null && run="" || run="nix develop --command"
+exec $run bloodcam-lint
+"""
+
+[git_hooks.commit-msg]
+script = """#!/bin/sh
+command -v bloodcam-lint >/dev/null && run="" || run="nix develop --command"
+exec $run cog verify --file "$1"
+"""

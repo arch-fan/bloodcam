@@ -1,0 +1,11 @@
+# As the C here was already written. No limit of columns: a line is broken where it reads well.
+BasedOnStyle: LLVM
+IndentWidth: 4
+ColumnLimit: 0
+Cpp11BracedListStyle: false
+AlignAfterOpenBracket: DontAlign
+AllowShortBlocksOnASingleLine: Always
+AllowShortIfStatementsOnASingleLine: AllIfsAndElse
+AllowShortLoopsOnASingleLine: true
+AllowShortRecordOnASingleLine: Always
+SkipMacroDefinitionBody: true

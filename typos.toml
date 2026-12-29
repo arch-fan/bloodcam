@@ -1,0 +1,5 @@
+[files]
+extend-exclude = ["CHANGELOG.md"]
+
+[default.extend-words]
+datas = "datas" # A name of PipeWire.
