@@ -55,3 +55,7 @@ test "a camera that lets no more programs in stays as it was" {
     let odd = Device { path: "/dev/video5", name: "Loopback", output: false, problem: "odd" }
     assert unopened("/dev/video5", "Loopback", "another program is using it", [odd]).is_busy()
 }
+
+test "a camera that was unplugged says so" {
+    for code in [2i32, 19] { assert failed("/dev/video5", "opening", std.os.Errno { code }).message == "it is not connected any more" }
+}

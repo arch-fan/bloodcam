@@ -102,7 +102,7 @@ pub fn Device.is_busy(d: Device) -> bool { d.problem == BUSY }
 
 priv fn failed(path: str, doing: str, e: std.os.Errno) -> Error {
     let kind = std.sys.io_of(e.code, path).kind
-    Error { doing: "$doing $path", message: match kind { .Other { code: 16 } => BUSY, .Other { code: 19 } => "it is not connected any more", _ => kind.message() } }
+    Error { doing: "$doing $path", message: match kind { .Other { code: 16 } => BUSY, .NotFound | .Other { code: 19 } => "it is not connected any more", _ => kind.message() } }
 }
 
 priv fn open_device(path: str) -> i32 needs { Native } fails { Error } {

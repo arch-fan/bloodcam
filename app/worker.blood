@@ -541,7 +541,8 @@ priv fn Worker.attend(mut w: Worker, place: Place) -> End needs { Machine } fail
             continue
         } catch {
             Problem { text } => text
-            v4l2.Error { doing, message } => "$doing: $message"
+            // The user knows the camera by its name.
+            v4l2.Error { doing, message } => if doing.ends_with(path) { "${devices[device].name}: $message" } else { "$doing: $message" }
             rvm.Error { doing, message } | wgpu.Error { doing, message } => {
                 // The next try is with another engine, if there is one.
                 let why = "$doing: $message"
