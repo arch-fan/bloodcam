@@ -5,16 +5,17 @@ What comes chosen is right for most people. This page is for those who want to k
 ## The microphone
 
 Each level of **Noise removal** is a network. They work at 48 kHz, on one core of the processor, with code
-of this project that uses AVX2 or NEON. With AVX-VNNI, or VNNI of AVX-512, they take a quarter less.
+of this project that uses AVX2 or NEON. Good and Best take less where the processor has AVX-VNNI, or the VNNI
+of AVX-512.
 
 | Level | Network | Delay | 10 ms of sound take | With ONNX Runtime |
 | --- | --- | --- | --- | --- |
-| Light | DeepFilterNet3 | 30 ms | 0.30 / 0.58 ms | 0.68 / 1.34 ms |
-| Good | DPDFNet2 | 50 ms | 0.80 / 1.65 ms | 1.74 / 3.83 ms |
-| Best | DPDFNet8 | 50 ms | 1.88 / 4.34 ms | 4.39 / 9.58 ms |
+| Light | DeepFilterNet3 | 30 ms | 0.30 / 0.54 ms | 0.68 / 1.34 ms |
+| Good | DPDFNet2 | 50 ms | 0.70 / 1.29 ms | 1.74 / 3.83 ms |
+| Best | DPDFNet8 | 50 ms | 1.52 / 3.09 ms | 4.39 / 9.58 ms |
 
-The two times are those of a performance core and of an efficiency core of a Core Ultra 5 125U, with one hop
-each 10 ms as in a call. PipeWire adds some delay of its own: **Settings** in the window says how much it is in all.
+The two times are those of a performance core and of an efficiency core of a Core Ultra 5 125U, which has
+AVX-VNNI, with one hop each 10 ms as in a call. PipeWire adds some delay of its own: **Settings** in the window says how much it is in all.
 
 The noise goes down 24 decibels and not to nothing, because a little of it sounds more natural than
 silence. That is `limit`.
