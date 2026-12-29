@@ -1,0 +1,68 @@
+# The package of Fedora, which also checks itself.
+name: Rpm
+
+on:
+  push:
+    branches: [main]
+    # What is not in the package.
+    paths-ignore: ["**.md", "docs/**", "nix/**", "flake.*"]
+  pull_request:
+    paths-ignore: ["**.md", "docs/**", "nix/**", "flake.*"]
+  # The same as in check.yml. Here it also gives the package, as the artifact `rpm`.
+  workflow_call:
+    inputs:
+      bundle:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+# A new push to a pull request makes the run of the one before useless.
+concurrency:
+  group: rpm-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  rpm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Take the commit of the new version
+        if: inputs.bundle
+        env:
+          BUNDLE: ${{ inputs.bundle }}
+        run: |
+          base64 --decode <<<"$BUNDLE" >"$RUNNER_TEMP/bundle"
+          git fetch "$RUNNER_TEMP/bundle"
+          git checkout FETCH_HEAD
+
+      # The image with the tools and wgpu-native, which takes most of the time and only changes with these files.
+      # Without it, or if it does not load, the next step makes it.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache
+        with:
+          path: ${{ runner.temp }}/image.tar
+          key: rpm-${{ hashFiles('packaging/fedora/Containerfile', 'packaging/fedora/sources', 'packaging/fedora/*.spec', 'packaging/wgpu-native.patch', 'app/models.blood', 'package.lock', 'workspace.blood') }}
+      - if: steps.cache.outputs.cache-hit == 'true'
+        run: docker load --input "$RUNNER_TEMP/image.tar" || true
+
+      - run: packaging/fedora/build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.bundle
+        with:
+          name: rpm
+          path: dist/*.rpm
+          if-no-files-found: error
+
+      # Also when the rpm fails, so that the next try does not make it again.
+      - if: ${{ !cancelled() && steps.cache.outputs.cache-hit != 'true' }}
+        run: docker save --output "$RUNNER_TEMP/image.tar" bloodcam-rpm
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !cancelled() && steps.cache.outputs.cache-hit != 'true' }}
+        with:
+          path: ${{ runner.temp }}/image.tar
+          key: ${{ steps.cache.outputs.cache-primary-key }}

@@ -4,26 +4,39 @@ on:
   push:
     branches: [main]
   pull_request:
-  # release.yml runs it before a release.
+  # release.yml runs it on the commit of the new version, which is not on GitHub yet: `bundle` is that commit as Git
+  # packs it, in base64.
   workflow_call:
+    inputs:
+      bundle:
+        type: string
+        required: true
 
 permissions:
   contents: read
 
-# A new push to a pull request makes the checks of the one before useless. On main all of them end.
+# A new push to a pull request makes the run of the one before useless.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: check-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0 # For the messages of the commits.
+      - name: Take the commit of the new version
+        if: inputs.bundle
+        env:
+          BUNDLE: ${{ inputs.bundle }}
+        run: |
+          base64 --decode <<<"$BUNDLE" >"$RUNNER_TEMP/bundle"
+          git fetch "$RUNNER_TEMP/bundle"
+          git checkout FETCH_HEAD
 
       # What is in no public cache of Nix: above all Blood and wgpu-native, which take minutes to build. They only
       # change with these files. Without this cache, or if something of it is wrong, Nix builds what is missing.
@@ -62,13 +75,3 @@ jobs:
         run: nix shell --inputs-from . nixpkgs#cocogitto --command cog check "$BASE..HEAD"
 
       - run: nix flake check --print-build-logs
-
-  # The package of Fedora, which also checks itself.
-  rpm:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: packaging/fedora/build

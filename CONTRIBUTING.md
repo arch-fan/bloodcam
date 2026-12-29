@@ -5,11 +5,12 @@ If something does not work, open an issue with what `bloodcam bench` prints.
 To change the program, you need Nix:
 
 ```sh
-nix develop           # The compiler, the libraries, the models and the linters. It installs the hooks of Git
+nix develop              # The compiler, the libraries, the models and the linters. It installs the hooks of Git
 blood run bloodcam.main -- --background blur
-nix fmt               # Formats everything
-bloodcam-lint         # What the hook runs before each commit
-nix flake check       # All that GitHub runs: the linters, the tests and the package
+nix fmt                  # Formats everything
+bloodcam-lint            # What the hook runs before each commit
+nix flake check          # The linters, the tests and the package, as in GitHub
+packaging/fedora/build   # The rpm, in dist/. It only needs docker or podman
 ```
 
 `blood run` builds and runs it at once. `blood build bloodcam.main -o bloodcam` takes longer and gives the
@@ -54,5 +55,13 @@ C is only where Blood cannot do it or would do it worse, and each file says why 
 
 ## Release
 
-In GitHub, **Actions → Release → Run workflow**. It runs all the checks, and then [cocogitto](https://docs.cocogitto.io)
-chooses the version, writes it in `app/main.blood` and in the changelog, and the release is published.
+In GitHub, **Actions → Release → Run workflow**, on `main`:
+
+1. [cocogitto](https://docs.cocogitto.io) chooses the version, and makes a commit that writes it in `app/main.blood` and in
+   the changelog.
+2. The rpm is built from that commit. At the same time it is checked, if the last commit of `main` has not passed the
+   checks yet.
+3. `main`, `stable` and the tag go to that commit in one push, and the release is published with that rpm. If `main` has
+   moved meanwhile, nothing is pushed or published: run it again.
+
+`stable` is the branch that people have in their flakes. Only the release moves it.
