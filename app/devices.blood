@@ -1,4 +1,4 @@
-/// What there is to choose from: cameras, their modes, virtual cameras, microphones and models.
+/// What there is to choose from: cameras, their modes, virtual cameras and microphones.
 namespace bloodcam
 
 /// Why something that was asked for cannot be done.
@@ -52,47 +52,6 @@ fn pick_microphone(all: [pipewire.Source], wanted: Option<str>) -> Option<str> {
     if i is .None && name != "" { i = all.find_index({ s => s.name.lower().contains(name) || s.description.lower().contains(name) }) }
     if i is .None { i = all.find_index({ s => s.default }) }
     if i is .Some(k) { .Some(all[k].name.clone()) } else { .None }
-}
-
-/// The folders with models: the one that comes with the program, that of the user, and that of a package.
-fn find_places() -> Vec<str> needs { std.sys.Env } { [std.sys.Env.var("BLOODCAM_MODELS") ?? "", data_folder(), "/usr/share/bloodcam"] }
-
-/// The files of the network that takes out `noise`, in the first of `places` that has them all. The camera
-/// does not see them, because it does not look in the folders of `places`.
-fn find_voice(places: [str], noise: Noise) -> Vec<str> needs { std.sys.Fs } fails { Problem } {
-    let (folder, files): (str, Vec<str>) = match noise {
-        .Off => ("voice", [])
-        .Light => ("voice/deepfilternet3", ["enc.onnx", "erb_dec.onnx", "df_dec.onnx"])
-        .Good => ("voice", ["dpdfnet2_48khz_hr.onnx"])
-        .Best => ("voice", ["dpdfnet8_48khz_hr.onnx"])
-    }
-    for place in places {
-        let paths = [std.path.join(place, "$folder/$f") for f in files]
-        if paths.all({ p => std.sys.Fs.exists(p) ?? false }) { return paths }
-    }
-    // That of the user is always the second one.
-    fail problem("the noise cannot be taken out: put ${std.text.join(files, ", ")} in ${std.path.join(places[1], folder)}")
-}
-
-/// The models of the camera that there are.
-fn find_models() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
-    let out: Vec<str> = []
-    for place in find_places() {
-        if std.sys.Fs.exists(place) ?? false { out.append_move(look_in(place, ["onnx"])) }
-    }
-    out
-}
-
-/// How a model is called: `mobilenetv3`, for the file `rvm_mobilenetv3_fp32.onnx` of RVM.
-fn model_name(path: str) -> str { name_of(path).replace(".onnx", "").replace("rvm_", "").replace("_fp32", "") }
-
-/// The model whose name contains `wanted`, or the file that it is. RVM recommends MobileNetV3.
-fn pick_model(found: [str], wanted: Option<str>) -> str fails { Problem } {
-    let name = wanted ?? "mobilenetv3"
-    for path in found { if name_of(path).contains(name) { return path.clone() } }
-    if wanted is .Some(path) { return path.clone() }
-    if found.len() == 0 { fail problem("there is no model: the README says where to put one") }
-    found[0].clone()
 }
 
 /// How a mode is written: `1280x720@30`.

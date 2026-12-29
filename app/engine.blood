@@ -24,7 +24,8 @@ struct Engines {
     trouble: Trouble = Trouble {}
     /// The file with the times.
     speeds: str
-    models: Vec<str>
+    /// The folders with models.
+    places: Vec<str>
 }
 
 /// The engine that has to run a model, and what the user has to know of that choice.
@@ -85,7 +86,7 @@ fn read_model(path: str) -> onnx.Model needs { std.sys.Fs } fails { Problem } {
 /// The engine for `eye` and a camera, which does not have to be on. The first time each one is measured, and that takes
 /// seconds: it is nothing if `stop` says so meanwhile.
 fn Engines.choose(mut e: Engines, camera: v4l2.Camera, eye: Eye, stop: || -> bool) -> Option<Pick> needs { rvm.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Problem } {
-    let path = pick_model(e.models, eye.model)?
+    let path = pick_model(find_models(e.places), eye.model)?
     let model = read_model(path)?
     let left = [x.clone() for x in e.all if !e.trouble.failed.contains(x.id)]
     if left.len() == 0 {

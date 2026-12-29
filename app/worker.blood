@@ -59,6 +59,8 @@ struct Eye {
     framing: Framing
     model: Option<str>
     engine: Option<str>
+    /// How many models have come.
+    came: u64
 }
 
 /// All that the thread of the camera does needs these.
@@ -101,9 +103,9 @@ struct Stage {
     priv trouble: str = ""
 }
 
-fn place_of(c: Choices) -> Place { Place { camera: c.camera.clone(), mode: c.mode.clone(), output: c.output.clone() } }
+fn place_of(w: Wishes) -> Place { Place { camera: w.choices.camera.clone(), mode: w.choices.mode.clone(), output: w.choices.output.clone() } }
 
-fn eye_of(c: Choices) -> Eye { Eye { framing: c.framing ?? .Auto, model: c.model.clone(), engine: c.engine.clone() } }
+fn eye_of(w: Wishes) -> Eye { Eye { framing: w.choices.framing ?? .Auto, model: w.choices.model.clone(), engine: w.choices.engine.clone(), came: w.models } }
 
 /// What goes on while an engine loads.
 priv struct Meanwhile {
@@ -127,7 +129,7 @@ priv const GLANCE: u64 = 30_000_000
 priv fn go_on(m: Meanwhile, camera: v4l2.Camera, done: std.sync.WaitFlag, over: std.sync.WaitFlag) needs { v4l2.Native } {
     let (output, frame, black, age): (Option<v4l2.Output>, Vec<u8>, bool, u64) = (m.output.clone(), m.frame.clone(), false, 0)
     while !done.wait_timeout(GLANCE) {
-        let (flow, moved) = std.sync.Shared.with_mutex(m.wishes) { mut x => (x.flow(), x.quit || place_of(x.choices) != m.place) }
+        let (flow, moved) = std.sync.Shared.with_mutex(m.wishes) { mut x => (x.flow(), x.quit || place_of(x) != m.place) }
         let seen = m.others || std.sync.Shared.with_mutex(m.board) { mut b => b.watched }
         if !over.is_set() && (moved || !seen || flow == .Off || (flow == .Frozen && !m.on)) {
             // In this order, for who turns it on to see one of the two.
@@ -396,13 +398,14 @@ priv fn Worker.work(mut w: Worker, mut s: Stage, place: Place, opened: Eye) -> E
         let (preview, backdrop) = std.sync.Shared.with_mutex(w.board) { mut b => (b.watched && !b.fresh, std.mem.replace(mut b.backdrop, .None)) }
         if backdrop is .Some(b) { s.take(b)? }
         if version != seen {
-            let c = std.sync.Shared.with_mutex(w.wishes) { mut x => x.choices.clone() }
-            if place_of(c) != place { return .Moved }
-            if eye_of(c) != eye {
+            let now = std.sync.Shared.with_mutex(w.wishes) { mut x => x.clone() }
+            let c = now.choices
+            if place_of(now) != place { return .Moved }
+            if eye_of(now) != eye {
                 // Whoever chooses an engine that failed wants to try it again.
                 w.engines.trouble = Trouble {}
-                let .Some((scene, note)) = w.load(s.camera, eye_of(c), place, true)? else { return .Alone }
-                eye = eye_of(c)
+                let .Some((scene, note)) = w.load(s.camera, eye_of(now), place, true)? else { return .Alone }
+                eye = eye_of(now)
                 s.scene.close()
                 s.scene = move scene
                 s.note = note
@@ -490,7 +493,7 @@ priv fn Worker.rest(mut w: Worker, place: Place, millis: i32) needs { v4l2.Nativ
 
 /// Whether the user has quit, and whether the camera has to be another one than that of `place`.
 priv fn Worker.is_over(w: Worker, place: Place) -> Option<End> {
-    let (quit, now) = std.sync.Shared.with_mutex(w.wishes) { mut x => (x.quit, place_of(x.choices)) }
+    let (quit, now) = std.sync.Shared.with_mutex(w.wishes) { mut x => (x.quit, place_of(x)) }
     if quit { .Some(.Quit) } else if now != place { .Some(.Moved) } else { .None }
 }
 
@@ -537,7 +540,7 @@ priv fn Worker.attend(mut w: Worker, place: Place) -> End needs { Machine } fail
             std.sync.Shared.with_mutex(w.board) { mut b => b.engines = w.engines.all.clone() }
         }
         let text = try {
-            let eye = std.sync.Shared.with_mutex(w.wishes) { mut x => eye_of(x.choices) }
+            let eye = std.sync.Shared.with_mutex(w.wishes) { mut x => eye_of(x) }
             let .Some(stage) = w.open(path, mode, eye, place)? else { continue }
             defer stage.close()
             let end = w.work(mut stage, place, eye)?
@@ -572,10 +575,10 @@ priv fn Worker.attend(mut w: Worker, place: Place) -> End needs { Machine } fail
 
 /// Runs the camera until the user quits. What fails is said on the board, and it tries again when the choices
 /// change or after some time: a camera can be plugged in, or another program can leave it.
-fn serve(models: [str], speeds: str, wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sync.Shared<std.sync.Mutex<Board>>, ask: std.sync.Sink<Job>, bells: Bells) needs { Machine } {
-    let w = Worker { engines: Engines { speeds: speeds.clone(), models: models.to_vec() }, wishes, board, ask, bells }
+fn serve(places: [str], speeds: str, wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sync.Shared<std.sync.Mutex<Board>>, ask: std.sync.Sink<Job>, bells: Bells) needs { Machine } {
+    let w = Worker { engines: Engines { speeds: speeds.clone(), places: places.to_vec() }, wishes, board, ask, bells }
     loop {
-        let place = std.sync.Shared.with_mutex(wishes) { mut x => place_of(x.choices) }
+        let place = std.sync.Shared.with_mutex(wishes) { mut x => place_of(x) }
         let text = try {
             if w.attend(place)? == .Quit { return }
             continue

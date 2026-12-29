@@ -1,0 +1,113 @@
+/// Brings a model that is missing, from its author.
+///
+/// `curl` does it, because nobody has audited the TLS of Blood. The model stays in memory until its checksum
+/// is right, so there is never a part of one on the disk.
+namespace bloodcam
+
+/// How it goes with the model that was asked for the last time.
+@derive(Eq)
+struct Download {
+    /// Its name in [[MODELS]], or nothing when none was asked for.
+    file: str = ""
+    /// The bytes that have come.
+    got: u64 = 0
+    going: bool = false
+    /// Whether the user does not want it any more.
+    cancelled: bool = false
+    problem: str = ""
+}
+
+/// How long each look at what `curl` gives can take, in nanoseconds: it is how long it can take to cancel.
+priv const LOOK: u64 = 200_000_000
+
+/// What the way that `curl` ended means, for a person.
+priv fn explain_curl(code: u8) -> str {
+    match code {
+        22 | 63 | 78 => "the server of its author does not have it now: try again later"
+        5 | 6 | 7 => "there is no connection to the server of its author: look at your network"
+        _ => "the connection was cut: try again"
+    }
+}
+
+/// The bytes of `m`, once they are the right ones. `tell` hears how many have come, and answers whether to go
+/// on. Without an answer it was cancelled.
+priv fn fetch(m: Model, tell: |u64| -> bool) -> Option<std.bytes.Bytes> needs { std.sys.Process } fails { Problem } {
+    let c = std.sys.command("curl")
+    // Without the settings that the user can have for it, and never without TLS. It gives up after 30 s with less than 1 kB each second.
+    c.args = ["--disable", "--fail", "--silent", "--location", "--proto", "=https", "--connect-timeout", "20", "--speed-time", "30", "--speed-limit", "1000", m.url.clone()]
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }) catch { std.sys.IoError { .. } => fail problem("the program curl is missing, which downloads it") }
+    let bytes = std.bytes.Bytes.with_capacity(m.size)
+    loop {
+        let some = child.read_stdout_within(mut bytes, LOOK) catch { e => if e.kind == .TimedOut { 1 } else { 0 } }
+        if some == 0 { break }
+        if !tell(bytes.len()) {
+            child.abort()
+            return .None
+        }
+        if bytes.len() > m.size { break }
+    }
+    if bytes.len() > m.size { child.abort() } else {
+        let end = child.wait() catch { std.sys.IoError { .. } => .Unknown }
+        if end is .Code { code } && code != 0 { fail problem(explain_curl(code)) }
+        if std.enc.hex_str(std.crypto.sha256(bytes.view_of())) == m.sum { return .Some(bytes) }
+    }
+    fail problem("what came is not what its author published, so it was thrown away: try again")
+}
+
+/// The files with the end `kind` in a `.tar`, by their names without folders.
+fn unpack(tar: [u8], kind: str) -> Vec<(str, Vec<u8>)> {
+    let out: Vec<(str, Vec<u8>)> = []
+    let at: u64 = 0
+    // Each file has a block of 512 bytes with its name and its size in octal, and then its bytes, up to a whole block.
+    while at + 512 <= tar.len() && tar[at] != 0 {
+        let name = std.text.from_utf8_lossy(tar[at..at + 100]).split("\0")[0]
+        let size = std.num.parse_u64_radix(std.text.from_utf8_lossy(tar[at + 124..at + 135]), 8) ?? std.u64.MAX
+        at += 512
+        if size > tar.len() - at { break }
+        if name.ends_with(kind) { out.push((name_of(name), tar[at..at + size].to_vec())) }
+        at += (size + 511) / 512 * 512
+    }
+    out
+}
+
+/// Puts `bytes`, which are those of `m`, in `folder`.
+priv fn put(m: Model, bytes: [u8], folder: str) needs { std.sys.Fs } fails { Problem } {
+    let last = m.files()
+    if last[0] == m.file { return write_model(std.path.join(folder, m.file), bytes)? }
+    let tar = std.compress.gzip.decompress(bytes, 1 << 28) catch { _ => fail problem("it cannot be unpacked") }
+    let inside = std.path.join(folder, std.path.parent(last[0]) ?? "")
+    for (name, part) in unpack(tar, ".onnx") { write_model(std.path.join(inside, name), part)? }
+}
+
+priv fn write_model(path: str, bytes: [u8]) needs { std.sys.Fs } fails { Problem } {
+    let folder = std.path.parent(path) ?? "/"
+    std.sys.Fs.make_dir_all(folder) catch { e => fail problem("it cannot be saved in $folder: ${e.kind.message()}") }
+    // Whole or not at all, also if the computer turns off: a part of a model would be an error for ever.
+    std.sys.Fs.write_durable(path, bytes, .Stable) catch { e => fail problem("it cannot be saved in $folder: ${e.kind.message()}") }
+}
+
+/// Brings the model `file` to `folder`. It is said in `errands` how it goes, and who needs a model looks for
+/// it again once it is there.
+fn bring_model(file: str, folder: str, errands: view std.sync.Shared<std.sync.Mutex<Errands>>, wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, bells: Bells) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.os.EpollSys } {
+    let .Some(m) = known_models().find({ m => m.file == file }) else { return }
+    let problem = try {
+        let bytes = fetch(m) { got =>
+            let (rings, goes) = std.sync.Shared.with_mutex(errands) { mut e =>
+                // The window hears of each part in a hundred.
+                let rings = got * 100 / m.size != e.download.got * 100 / m.size
+                e.download.got = got
+                (rings, !e.download.cancelled && !e.quit)
+            }
+            if rings { ring(bells.window) }
+            goes
+        }?
+        if bytes is .Some(b) {
+            put(m, b.view_of(), folder)?
+            let _ = change(wishes, bells) { mut w => w.models += 1 }
+        }
+        ""
+    } catch { Problem { text } => text }
+    if problem != "" { std.sys.Stdio.eprintln("${m.url}: $problem") }
+    std.sync.Shared.with_mutex(errands) { mut e => e.download = Download { file: file.clone(), problem: problem.clone() } }
+    ring(bells.window)
+}

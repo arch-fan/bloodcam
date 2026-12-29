@@ -17,7 +17,8 @@ const CLEAN: [(Noise, [f32; 12]); 3] = [
 ]
 
 fn bench(c: Choices, steps: bool) needs { rvm.Native, pipewire.Native, voice.Native, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Problem } {
-    let found = find_models()
+    let places = find_places()
+    let found = find_models(places)
     let paths: Vec<str> = if c.model is .Some(_) || found.len() == 0 { [pick_model(found, c.model)?] } else { found }
     let models: Vec<onnx.Model> = []
     for path in paths { models.push(read_model(path)?) }
@@ -51,7 +52,6 @@ fn bench(c: Choices, steps: bool) needs { rvm.Native, pipewire.Native, voice.Nat
         }
     }
     // The last one, because of the priority.
-    let places = find_places()
     for (noise, right) in CLEAN {
         if (try find_voice(places, noise)).is_err() { continue }
         say("\nThe noise of the microphone, ${word(noise)}")

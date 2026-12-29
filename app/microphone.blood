@@ -104,10 +104,11 @@ priv fn read_filters(places: [str], asked: std.sync.Channel<Noise>, ready: std.s
 /// What the thread of the microphone keeps while PipeWire comes and goes.
 struct Ear {
     path: Path = Path {}
-    /// The last thing that was asked of [[read_filters]].
+    /// The last thing that was asked of [[read_filters]], and how many models had come then.
     noise: Noise = .Off
     /// How many of those have not been taken yet.
     waiting: u64 = 0
+    came: u64 = 0
     now: Heard = Heard {}
 }
 
@@ -186,13 +187,18 @@ priv fn Ear.work(mut e: Ear, asked: std.sync.Channel<Noise>, ready: std.sync.Cha
         let now = std.sync.Shared.try_with_mutex(wishes) { mut w => (w.quit, w.version) }
         if now is .Some((quit, version)) {
             if quit { return }
-            if version != seen && std.sync.Shared.try_with_mutex(wishes, { mut w => w.choices.clone() }) is .Some(c) {
+            if version != seen && std.sync.Shared.try_with_mutex(wishes, { mut w => w.clone() }) is .Some(now) {
+                let c = now.choices
                 seen = version
                 left = left_of(c.limit ?? LIMIT)
                 wanted = c.microphone.clone()
                 off = c.microphone_off == .Some(true)
                 stale = true
-                if (c.noise ?? NOISE) != e.noise {
+                // The one that was missing can be here now, even before it is known here that it was missing.
+                let last = e.path.filters[e.path.filters.len() - 1]
+                let again = now.models != e.came && (last.noise != e.noise || last.problem != "")
+                e.came = now.models
+                if (c.noise ?? NOISE) != e.noise || again {
                     e.noise = c.noise ?? NOISE
                     e.waiting += 1
                     let _ = asked.send(e.noise)

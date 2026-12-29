@@ -1,0 +1,58 @@
+/// What the window asks for that takes minutes: a model that is missing. It goes on by itself, also when the window is
+/// closed, and says here how it goes.
+namespace bloodcam
+
+@derive(Eq)
+enum Errand {
+    Model { file: str }
+}
+
+@derive(Eq)
+struct Errands {
+    download: Download = Download {}
+    /// The program ends.
+    quit: bool = false
+}
+
+/// Does what it is asked for until nobody can ask. The models go to `folder`.
+fn run_errands(asked: std.sync.Channel<Errand>, folder: str, errands: view std.sync.Shared<std.sync.Mutex<Errands>>, wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, bells: Bells) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.os.EpollSys } {
+    loop {
+        match asked.recv() catch { std.sync.ChannelClosed { .. } => return } {
+            .Model { file } => bring_model(file, folder, errands, wishes, bells)
+        }
+    }
+}
+
+/// Asks for the model `file` if it is missing.
+fn Panel.need(mut p: Panel, file: str) { if p.missing.any({ m => m.file == file }) { p.todo.errand = .Some(Errand.Model { file: file.clone() }) } }
+
+/// Looks at which models there are in `places`. Those that are missing can be chosen too, and then they are
+/// downloaded.
+fn Panel.find_models(mut p: Panel, places: [str]) needs { std.sys.Fs } {
+    p.missing = missing_models(places)
+    p.models = find_models(places)
+    for m in p.missing { if !m.file.contains("/") { p.models.push(m.file.clone()) } }
+}
+
+/// The model of the camera that was chosen, if it is missing.
+fn Panel.missing_model(p: Panel) -> str {
+    let name = p.choices.model ?? "mobilenetv3"
+    if p.missing.find({ m => model_name(m.file) == name }) is .Some(m) { m.file } else { "" }
+}
+
+/// Asks for `errand`, unless it is already going on.
+fn Panel.send(mut p: Panel, errand: Errand, ask: std.sync.Sink<Errand>, errands: view std.sync.Shared<std.sync.Mutex<Errands>>) {
+    let free = std.sync.Shared.with_mutex(errands) { mut e =>
+        let free = match errand {
+            .Model { .. } => !e.download.going
+        }
+        if free {
+            match errand {
+                .Model { file } => e.download = Download { file: file.clone(), going: true }
+            }
+        }
+        p.errands = e.clone()
+        free
+    }
+    if free { let _ = ask.send(errand.clone()) }
+}

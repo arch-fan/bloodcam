@@ -1,0 +1,102 @@
+/// The models: from where each one comes, which ones are missing, and where they go.
+namespace bloodcam
+
+/// What the authors of the models publish. Each line has where it goes in the folder of the models, its size
+/// in bytes, its SHA-256 and its address. A `.tar.gz` goes there as a folder with its name.
+///
+/// This is the only table: `nix/native.nix` and `packaging/fedora/sources` read the lines of this file too.
+///
+/// - Robust Video Matting, which takes out the background: GPL 3.0.
+/// - DeepFilterNet3, which takes out the noise: MIT or Apache 2.0.
+/// - DPDFNet, which takes out the noise: Apache 2.0.
+const MODELS: str = """
+rvm_mobilenetv3_fp32.onnx 14975696 88d4531297118f595bf2fd60f6f566aec2e559393802d1f436c380f0cbbd2828 https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp32.onnx
+rvm_resnet50_fp32.onnx 107479165 25db300fcb6ee27f941a1b52c97856e8d1f13c7f35817f81a612f89af0e8a85c https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_resnet50_fp32.onnx
+voice/deepfilternet3.tar.gz 7983136 c94d91f70911001c946e0fabb4aa9adc37045f45a03b56008cb0c8244cb63616 https://github.com/Rikorose/DeepFilterNet/raw/7b14b895fe7fc42cab72b4a4c1e49c982bd6404b/models/DeepFilterNet3_onnx.tar.gz
+voice/dpdfnet2_48khz_hr.onnx 10493337 7f0575a5cec0ba4ffd8f8bd657e06d007e4ccdd955d76faab922b9d3291dc14b https://huggingface.co/Ceva-IP/DPDFNet/resolve/dd6818d00f50c836fed43a6243ebe49116de5964/onnx/dpdfnet2_48khz_hr.onnx
+voice/dpdfnet8_48khz_hr.onnx 14857107 7b3afbb260a08fe9af3d16e3bda992971be1e7e951d1dee7c2d235f5c43f5631 https://huggingface.co/Ceva-IP/DPDFNet/resolve/dd6818d00f50c836fed43a6243ebe49116de5964/onnx/dpdfnet8_48khz_hr.onnx
+"""
+
+/// A line of [[MODELS]].
+@derive(Eq)
+struct Model { file: str, size: u64, sum: str, url: str }
+
+fn known_models() -> Vec<Model> {
+    let out: Vec<Model> = []
+    for line in MODELS.trim().lines() {
+        let words = line.split(" ")
+        out.push(Model { file: words[0].clone(), size: std.num.parse_u64(words[1]) ?? 0, sum: words[2].clone(), url: words[3].clone() })
+    }
+    out
+}
+
+/// The files that `m` has once it is in its place.
+fn Model.files(m: Model) -> Vec<str> {
+    let folder = m.file.strip_suffix(".tar.gz") catch { std.NotFound { .. } => return [m.file.clone()] }
+    ["$folder/$f" for f in ["enc.onnx", "erb_dec.onnx", "df_dec.onnx"]]
+}
+
+/// How many MB it has, for a person.
+fn Model.megabytes(m: Model) -> u64 { (m.size + 500_000) / 1_000_000 }
+
+/// The model that takes out `noise`, which is one of [[known_models]].
+fn model_of(noise: Noise) -> str {
+    match noise {
+        .Off => ""
+        .Light => "voice/deepfilternet3.tar.gz"
+        .Good => "voice/dpdfnet2_48khz_hr.onnx"
+        .Best => "voice/dpdfnet8_48khz_hr.onnx"
+    }
+}
+
+/// The folders with models: the one that comes with the program, that of the user, and those of the system.
+fn find_places() -> Vec<str> needs { std.sys.Env } {
+    let out = [std.sys.Env.var("BLOODCAM_MODELS") ?? "", data_folder()]
+    out.append_move(system_folders())
+    out
+}
+
+/// The paths of the files of `m`, in the first of `places` that has them all.
+priv fn Model.look(m: Model, places: [str]) -> Option<Vec<str>> needs { std.sys.Fs } {
+    for place in places {
+        let paths = [std.path.join(place, f) for f in m.files()]
+        if place != "" && paths.all({ p => std.sys.Fs.exists(p) ?? false }) { return .Some(paths) }
+    }
+    .None
+}
+
+/// Those that are in none of `places`.
+fn missing_models(places: [str]) -> Vec<Model> needs { std.sys.Fs } { [m.clone() for m in known_models() if m.look(places) is .None] }
+
+/// The files of the network that takes out `noise`. The camera does not see them, because it does not look in
+/// the folders of `places`.
+fn find_voice(places: [str], noise: Noise) -> Vec<str> needs { std.sys.Fs } fails { Problem } {
+    let file = model_of(noise)
+    if known_models().find({ m => m.file == file }) is .Some(m) && m.look(places) is .Some(paths) { return paths }
+    fail problem("the model for this noise removal is missing")
+}
+
+/// The models of the camera that there are in `places`.
+fn find_models(places: [str]) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for place in places {
+        if place == "" || !(std.sys.Fs.exists(place) ?? false) { continue }
+        // The same one can be in two places: that of the first one is used.
+        for path in look_in(place, ["onnx"]) { if !out.any({ x => name_of(x) == name_of(path) }) { out.push(path.clone()) } }
+    }
+    out
+}
+
+/// How a model is called: `mobilenetv3`, for the file `rvm_mobilenetv3_fp32.onnx` of RVM.
+fn model_name(path: str) -> str { name_of(path).replace(".onnx", "").replace("rvm_", "").replace("_fp32", "") }
+
+/// The model whose name contains `wanted`, or the file that it is. RVM recommends MobileNetV3.
+fn pick_model(found: [str], wanted: Option<str>) -> str fails { Problem } {
+    let name = wanted ?? "mobilenetv3"
+    for path in found { if name_of(path).contains(name) { return path.clone() } }
+    // While one that can be downloaded is not here, the picture goes on with another one.
+    let comes = known_models().any { m => model_name(m.file) == name }
+    if wanted is .Some(path) && !comes { return path.clone() }
+    if found.len() == 0 { fail problem("the model of the camera is missing") }
+    if name == "mobilenetv3" { found[0].clone() } else { pick_model(found, .None)? }
+}

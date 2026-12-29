@@ -113,7 +113,7 @@ fn start(options: Choices, no_window: bool) needs { rvm.Native, v4l2.Native, pip
     bus.close()
     let folder = gallery_folder()
     let (choices, named, lost) = gather(options, folder)?
-    let (places, models, speeds) = (find_places(), find_models(), speeds_path())
+    let (places, speeds, home) = (find_places(), speeds_path(), data_folder())
 
     let bells = make_bells()?
     let bell = watch([bells.microphone])?
@@ -127,6 +127,12 @@ fn start(options: Choices, no_window: bool) needs { rvm.Native, v4l2.Native, pip
     defer jobs.release()
     let ask = jobs.sink()
     defer ask.release()
+    let errands = std.sync.Shared.new_mutex(Errands {})
+    defer std.sync.Shared.release_mutex(move errands)
+    let asked = std.sync.Channel.unbounded<Errand>()
+    defer asked.release()
+    let send = asked.sink()
+    defer send.release()
     let trouble: Option<Problem> = .None
     let ended = std.sync.WaitFlag.new()
     defer std.sync.WaitFlag.close(move ended)
@@ -139,7 +145,7 @@ fn start(options: Choices, no_window: bool) needs { rvm.Native, v4l2.Native, pip
         let camera = fork {
             let (all, mine) = (wishes.share(), board.share())
             let asks = ask.share()
-            serve(models, speeds, all, mine, asks, bells)
+            serve(places, speeds, all, mine, asks, bells)
             ended.notify_all()
             asks.release()
             std.sync.Shared.release_mutex(move mine)
@@ -156,8 +162,16 @@ fn start(options: Choices, no_window: bool) needs { rvm.Native, v4l2.Native, pip
             show_icon(bus, all, bells)
             std.sync.Shared.release_mutex(move all)
         }
-        live(!no_window, named, folder, models, wishes, board, heard, ask, bells) catch { p => trouble = .Some(p) }
+        let errand = fork {
+            let (all, mine) = (wishes.share(), errands.share())
+            run_errands(asked, home, mine, all, bells)
+            std.sync.Shared.release_mutex(move mine)
+            std.sync.Shared.release_mutex(move all)
+        }
+        live(!no_window, named, folder, places, wishes, board, heard, ask, errands, send, bells) catch { p => trouble = .Some(p) }
         let _ = change(wishes, bells) { mut w => w.quit = true }
+        std.sync.Shared.with_mutex(errands) { mut e => e.quit = true }
+        send.close()
         microphone.join_ok()
         icon.join_ok()
         // An engine that is loading cannot be stopped, and nobody has to wait for it: the camera is off, and what the user
@@ -169,6 +183,7 @@ fn start(options: Choices, no_window: bool) needs { rvm.Native, v4l2.Native, pip
         camera.join_ok()
         ask.close()
         librarian.join_ok()
+        errand.join_ok()
     }
     if trouble is .Some(p) { fail p }
 }
@@ -180,7 +195,7 @@ fn show_devices() needs { rvm.Native, v4l2.Native, pipewire.Native, std.sys.Env,
     }
     show_microphones()
     for e in rvm.engines() { say("${e.id}  ${engine_name(e)}  (engine, ${e.driver})") }
-    for path in find_models() { say("$path  (model)") }
+    for path in find_models(find_places()) { say("$path  (model)") }
 }
 
 /// Writes a line. Nobody is left to tell when it cannot be written.

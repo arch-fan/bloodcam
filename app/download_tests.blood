@@ -1,0 +1,42 @@
+namespace bloodcam
+
+/// A file as `tar` writes it: only what [[unpack]] reads of its first block, and then its bytes.
+priv fn add_file(mut tar: Vec<u8>, name: str, size: str, bytes: [u8]) {
+    let block: Vec<u8> = Vec.filled(512, 0)
+    for i in 0..name.len() { block[i] = name.byte(i) }
+    for i in 0..size.len() { block[124 + i] = size.byte(i) }
+    tar.append_move(block)
+    for b in bytes { tar.push(b) }
+    while tar.len() % 512 != 0 { tar.push(0) }
+}
+
+test "the models come out of their tar by their names, and nothing else does" {
+    let tar: Vec<u8> = []
+    add_file(mut tar, "tmp/export/config.ini", "00000000003", b"x=1")
+    add_file(mut tar, "tmp/export/enc.onnx", "00000001001", Vec.filled(513, 7u8).view_of())
+    // It cannot go out of the folder where it is put.
+    add_file(mut tar, "../../df_dec.onnx", "00000000002", b"ab")
+    let end = tar.len()
+    tar.append_move(Vec.filled(1024, 0))
+    let all = unpack(tar, ".onnx")
+    assert [f.0.clone() for f in all] == ["enc.onnx", "df_dec.onnx"]
+    assert all[0].1.len() == 513 && all[1].1 == b"ab".to_vec()
+    // One that is cut, or whose size is no number, ends there.
+    assert unpack(tar[0..end - 513], ".onnx").len() == 1
+    add_file(mut tar, "x.onnx", "zzz", b"")
+    assert unpack(tar[end + 1024..], ".onnx").len() == 0
+}
+
+test "a model goes to the folder of the user, whole and with nothing beside it" {
+    let known = known_models()
+    provide { std.sys.MemFs } {
+        put(known[1], b"high", "/data/bloodcam")?
+        assert std.sys.Fs.read("/data/bloodcam/rvm_resnet50_fp32.onnx")? == b"high".to_vec()
+        let tar: Vec<u8> = []
+        for name in ["enc.onnx", "erb_dec.onnx", "df_dec.onnx"] { add_file(mut tar, "tmp/export/$name", "00000000002", b"ab") }
+        put(known[2], std.compress.gzip.compress(tar), "/data/bloodcam")?
+        assert find_voice(["/data/bloodcam"], .Light)?.len() == 3
+        assert std.sys.Fs.list("/data/bloodcam")?.len() == 2
+        assert std.sys.Fs.list("/data/bloodcam/voice/deepfilternet3")?.len() == 3
+    }
+}

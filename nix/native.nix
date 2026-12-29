@@ -19,18 +19,31 @@ let
     level-zero
     pipewire
   ];
-  video =
-    name: hash:
-    pkgs.fetchurl {
-      url = "https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_${name}_fp32.onnx";
-      inherit hash;
-    };
-  voice =
-    name: hash:
-    pkgs.fetchurl {
-      url = "https://huggingface.co/Ceva-IP/DPDFNet/resolve/dd6818d00f50c836fed43a6243ebe49116de5964/onnx/${name}.onnx";
-      inherit hash;
-    };
+  # The models, from the table of the program: for each file, its checksum and its address.
+  table = lib.pipe ../app/models.blood [
+    builtins.readFile
+    (lib.splitString "\n")
+    (map (builtins.match "([^ ]+) [0-9]+ ([0-9a-f]{64}) (https://[^ ]+)"))
+    (lib.filter (line: line != null))
+  ];
+  model =
+    line:
+    let
+      file = lib.elemAt line 0;
+      source = pkgs.fetchurl {
+        sha256 = lib.elemAt line 1;
+        url = lib.elemAt line 2;
+      };
+    in
+    if lib.hasSuffix ".tar.gz" file then
+      lib.nameValuePair (lib.removeSuffix ".tar.gz" file) (
+        pkgs.runCommand (baseNameOf file) { } ''
+          mkdir $out
+          tar -xzf ${source} -C $out --strip-components=2 --wildcards '*.onnx'
+        ''
+      )
+    else
+      lib.nameValuePair file source;
   headers = map lib.getDev (libs ++ [ pkgs.stdenv.cc.libc ]);
   links = lib.concatMapStringsSep " " (p: "-L${lib.getLib p}/lib") libs;
 in
@@ -72,21 +85,5 @@ rec {
   '';
 
   # The models, as their authors publish them, in the places where the program looks for them.
-  models = pkgs.linkFarm "bloodcam-models" {
-    # Robust Video Matting, which takes out the background. GPL 3.0.
-    "rvm_mobilenetv3_fp32.onnx" =
-      video "mobilenetv3" "sha256-iNRTEpcRj1lb8v1g9vVmrsLlWTk4AtH0NsOA8Mu9KCg=";
-    "rvm_resnet50_fp32.onnx" = video "resnet50" "sha256-JdswD8tu4n+UGhtSyXhW6NHxPH81gX+BphL4mvDoqFw=";
-    # DeepFilterNet3 and DPDFNet, which take out the noise. MIT or Apache 2.0, and Apache 2.0.
-    "voice/deepfilternet3" = pkgs.fetchzip {
-      url = "https://github.com/Rikorose/DeepFilterNet/raw/7b14b895fe7fc42cab72b4a4c1e49c982bd6404b/models/DeepFilterNet3_onnx.tar.gz";
-      stripRoot = false;
-      postFetch = "mv $out/tmp/export/*.onnx $out; rm -r $out/tmp";
-      hash = "sha256-zoE7ywMNhbWcNi1ejoPBlHN+NepL0h5pKmfK0zyFAuU=";
-    };
-    "voice/dpdfnet2_48khz_hr.onnx" =
-      voice "dpdfnet2_48khz_hr" "sha256-fwV1pc7Auk/9j4vWV+BtAH5MzdlV12+quSK50ykdwUs=";
-    "voice/dpdfnet8_48khz_hr.onnx" =
-      voice "dpdfnet8_48khz_hr" "sha256-ezr7smCgj+mvPRbjvamSlxvh5+lR0d7nwtI19cQ/VjE=";
-  };
+  models = pkgs.linkFarm "bloodcam-models" (lib.listToAttrs (map model table));
 }

@@ -206,6 +206,7 @@ fn Panel.microphone_state(p: Panel) -> State {
 }
 
 priv fn draw_camera(p: Panel, mut v: ui.View<Msg>) {
+    if p.report.problem != "" { draw_missing(p, mut v, p.missing_model()) }
     let found = cameras(p.devices)
     let here = p.device()
     look.select(mut v, "which", "No camera", ["${p.devices[i].name}${if p.devices[i].is_busy() { " (in use)" } else { "" }}" for i in found], found.find_index({ i => here == .Some(i) }), p.menu == .Camera, Msg.Open { menu: .Camera }, { index => Msg.Camera { index } })
@@ -251,7 +252,26 @@ priv fn draw_microphone(p: Panel, mut v: ui.View<Msg>) {
             .Good => "Cleaner, and your voice sounds more natural."
             .Best => "The cleanest. It needs a fast computer."
         })
+        draw_missing(p, mut v, model_of(noise))
     }
+}
+
+/// The model `file`, when it is missing: how to have it, or how its download goes.
+priv fn draw_missing(p: Panel, mut v: ui.View<Msg>, file: str) {
+    let .Some(m) = p.missing.find({ m => m.file == file }) else { return }
+    let d = p.errands.download
+    if d.going && d.file != file {
+        look.hint(mut v, "missing", "It can be downloaded when the other download ends.")
+        return
+    }
+    if d.going {
+        look.progress(mut v, "missing", "Downloading: ${d.got / 1_000_000} of ${m.megabytes()} MB", .Some(d.got.to_f32() / m.size.to_f32()))
+        look.button(mut v, "stop", "Cancel", .Stop)
+        return
+    }
+    let failed = d.file == file && d.problem != ""
+    let text = if failed { sentence(d.problem) } else { "It is not in this computer yet. It is downloaded once, from its author." }
+    look.notice(mut v, "missing", if failed { .Bad } else { .Calm }, text, .Some((if failed { "Try again" } else { "Download ${m.megabytes()} MB" }, Msg.Do { errand: Errand.Model { file: file.clone() } })))
 }
 
 /// What something that can be chosen looks like. `id` is its own.
@@ -347,6 +367,7 @@ priv fn draw_camera_settings(p: Panel, mut v: ui.View<Msg>) {
                 _ => {}
             }
         }
+        draw_missing(p, mut v, p.missing_model())
     }
     if p.engines.len() > 1 { look.field(mut v, "Runs on") { mut v => draw_engine(p, mut v) } }
     if p.report.delay > 0.0 && p.works(true) { look.hint(mut v, "now", "Now: ${p.report.engine_name}, ${whole(p.report.delay)} ms for each picture, ${whole(p.report.fps)} pictures a second.") }

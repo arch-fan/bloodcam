@@ -1,11 +1,27 @@
 /// The files of the user: the settings, which are only read, and what the window was left with.
 namespace bloodcam
 
-/// The folder that `name` says, or the usual one in the home of the user.
-fn folder_of(name: str, usual: str) -> str needs { std.sys.Env } {
+/// The folder of the user for `name`, a variable of the XDG Base Directory standard, or the `usual` one in their
+/// home. The standard says to do as if a path that is not absolute was not there.
+fn base_of(name: str, usual: str) -> str needs { std.sys.Env } {
     let base = std.sys.Env.var(name) ?? ""
-    if base == "" { base = std.path.join(std.sys.Env.var("HOME") ?? "", usual) }
-    std.path.join(base, "bloodcam")
+    if base.starts_with("/") { base } else { std.path.join(std.sys.Env.var("HOME") ?? "", usual) }
+}
+
+/// That of this program in [[base_of]].
+fn folder_of(name: str, usual: str) -> str needs { std.sys.Env } { std.path.join(base_of(name, usual), "bloodcam") }
+
+/// Those of this program in the folders with the data of the system, in their order.
+fn system_folders() -> Vec<str> needs { std.sys.Env } {
+    let list = std.sys.Env.var("XDG_DATA_DIRS") ?? ""
+    if list == "" { list = "/usr/local/share:/usr/share" }
+    let out: Vec<str> = []
+    for base in list.split(":") {
+        let folder = std.path.normalize(std.path.join(base, "bloodcam"))
+        // Some desktops say the same one twice, with and without a last `/`.
+        if base.starts_with("/") && !out.contains(folder) { out.push(folder) }
+    }
+    out
 }
 
 /// The settings, which can come from Nix. This program never writes them.

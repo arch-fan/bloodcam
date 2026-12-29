@@ -1,0 +1,61 @@
+namespace bloodcam
+
+test "each line of the table is a model, and each choice of the window is one of them" {
+    let all = known_models()
+    assert all.len() == 5
+    for m in all { assert m.size > 1_000_000 && m.sum.len() == 64 && std.enc.is_lower_hex(m.sum) && m.url.starts_with("https://") }
+    for noise in [Noise.Light, .Good, .Best] { assert all.any { m => m.file == model_of(noise) } }
+    assert [model_name(m.file) for m in all if !m.file.contains("/")] == ["mobilenetv3", "resnet50"]
+}
+
+test "the models are looked for in the folders of the XDG standard, and in that of Nix before" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/ana")
+        assert find_places() == ["", "/home/ana/.local/share/bloodcam", "/usr/local/share/bloodcam", "/usr/share/bloodcam"]
+        std.sys.Env.Test.set("BLOODCAM_MODELS", "/nix/models")
+        std.sys.Env.Test.set("XDG_DATA_HOME", "/data")
+        // What is not absolute is as if it was not there.
+        std.sys.Env.Test.set("XDG_DATA_DIRS", "/one:here:/two/::/one/")
+        assert find_places() == ["/nix/models", "/data/bloodcam", "/one/bloodcam", "/two/bloodcam"]
+        std.sys.Env.Test.set("XDG_DATA_HOME", "data")
+        assert data_folder() == "/home/ana/.local/share/bloodcam"
+    }
+}
+
+test "the model is one of those found, by a part of its name, or the file that is said" {
+    let found = ["/a/rvm_resnet50_fp32.onnx", "/a/rvm_mobilenetv3_fp32.onnx"]
+    assert pick_model(found, .None)? == found[1]
+    assert pick_model(found, .Some("resnet50"))? == found[0]
+    assert pick_model(found, .Some("/b/mine.onnx"))? == "/b/mine.onnx"
+    assert (try pick_model([], .None)) is .Err(_)
+    assert model_name(found[1]) == "mobilenetv3"
+}
+
+test "while the model that was chosen is not here, the picture goes on with another one" {
+    assert pick_model(["/a/other.onnx", "/a/rvm_mobilenetv3_fp32.onnx"], .Some("resnet50"))? == "/a/rvm_mobilenetv3_fp32.onnx"
+    assert pick_model(["/a/other.onnx"], .Some("resnet50"))? == "/a/other.onnx"
+    assert (try pick_model([], .Some("resnet50"))) is .Err(_)
+}
+
+test "a model that is in two places is told once" {
+    provide { std.sys.MemFs } {
+        for path in ["/a/x.onnx", "/b/x.onnx", "/b/y.onnx"] {
+            std.sys.Fs.make_dir_all(std.path.parent(path)?)?
+            std.sys.Fs.write(path, b"x")?
+        }
+        assert find_models(["", "/a", "/none", "/b"]) == ["/a/x.onnx", "/b/y.onnx"]
+    }
+}
+
+test "a network of the voice is one folder with all of its files, and without one of them it is missing" {
+    provide { std.sys.MemFs } {
+        for place in ["/a/voice/deepfilternet3", "/b/voice/deepfilternet3"] { std.sys.Fs.make_dir_all(place)? }
+        // In the first place one file is missing.
+        for file in ["/a/voice/deepfilternet3/enc.onnx", "/b/voice/deepfilternet3/enc.onnx", "/b/voice/deepfilternet3/erb_dec.onnx", "/b/voice/deepfilternet3/df_dec.onnx"] { std.sys.Fs.write(file, b"x")? }
+        let paths = find_voice(["", "/a", "/b"], .Light)?
+        assert paths.len() == 3 && paths.all({ p => p.starts_with("/b/") })
+        assert (try find_voice(["/a", "/b"], .Best)) is .Err(_)
+        assert missing_models(["/a"]).len() == 5
+        assert [m.file.clone() for m in missing_models(["/a", "/b"])] == ["rvm_mobilenetv3_fp32.onnx", "rvm_resnet50_fp32.onnx", "voice/dpdfnet2_48khz_hr.onnx", "voice/dpdfnet8_48khz_hr.onnx"]
+    }
+}
