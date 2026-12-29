@@ -100,7 +100,7 @@ priv fn bytes(x: [f32; 64]) -> Part {
 }
 
 /// All the rows of a batch are made whole first, and then go through the weights of a tile, so that those stay near.
-pub fn Products.run(l: Products, x: [f32], mut whole: Whole, mut y: [f32]) needs { Native } { l.run_on(Native.level() > 0, x, mut whole, mut y) }
+pub fn Products.run(l: Products, x: [f32], mut whole: Whole, mut y: [f32]) needs { Native } { l.run_on(Native.has_dot(), x, mut whole, mut y) }
 
 /// `native` is whether the products are made in [[Native]] or here. The same bits come out.
 fn Products.run_on(l: Products, native: bool, x: [f32], mut whole: Whole, mut y: [f32]) needs { Native } {

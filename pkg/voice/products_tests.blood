@@ -1,7 +1,7 @@
 namespace voice
 
 /// The ways to make a product that this processor has: whether it is in [[Native]], and whether in 8 bits.
-priv fn ways() -> Vec<(bool, bool)> needs { Native } { [(false, false), (true, false), (true, true)][0..(Native.level() + 1).to_u64()].to_vec() }
+priv fn ways() -> Vec<(bool, bool)> needs { Native } { if Native.has_dot() { [(false, false), (true, false), (true, true)] } else { [(false, false)] } }
 
 /// The largest difference between the rows that `l` gives and plain products, against the most that each product could be:
 /// the length of its weights by that of its numbers.
@@ -61,7 +61,7 @@ test "the same bits come out in C and in Blood, and for a row alone and beside o
             let x = Vec.from_fn(rows * n) { i => if i / n % 3 != 0 { r.normal_f32() } else if i % ins == 1 { -1.0 } else { 0.0 } }
             let (whole, plain, made, alone): (Whole, Vec<f32>, Vec<f32>, Vec<f32>) = (Whole.new(), Vec.filled(rows * m, 0.0), Vec.filled(rows * m, 1.0), Vec.filled(m, 0.0))
             l.run_on(false, x, mut whole, mut plain)
-            l.run_on(Native.level() > 0, x, mut whole, mut made)
+            l.run_on(Native.has_dot(), x, mut whole, mut made)
             for i in 0..rows * m { assert plain[i].to_bits() == made[i].to_bits() }
             for (native, small) in ways() {
                 if small { l.shrink() }

@@ -4,8 +4,8 @@ namespace voice
 pub shareable extern service Native {
     priv fn get(mut to: Floats) -> i32 = "fegetenv"
     priv fn set(from: Floats) -> i32 = "fesetenv"
-    /// Whether `product` is for this processor: 0 is not at all, 1 is in 16 bits, and 2 also in 8.
-    priv fn level() -> i32 = "bloodcam_voice_level"
+    /// Whether this processor has the instructions that `product` is made with.
+    priv fn has_dot() -> bool = "bloodcam_voice_has_dot"
     /// Rows of `x` as whole numbers of 8 bits.
     priv fn round(@ptr x: [f32], rows: u64, words: u64, @ptr mut pairs: [u32], @ptr mut scales: [f32], @ptr mut lowest: [f32]) = "bloodcam_voice_round"
     /// The rows of `x` through the weights of some tiles.
