@@ -10,6 +10,9 @@ test "starting with the session is one file, which goes away again" {
         assert starts(path)
         let text = std.sys.Fs.read_text(path)?
         assert text.starts_with("[Desktop Entry]\n") && text.ends_with("=bloodcam\n")
+        // As the settings of a desktop turn it off.
+        std.sys.Fs.write(path, std.bytes.of_str("${text}Hidden=true\n"))?
+        assert !starts(path)
         set_starts(path, false)?
         assert !starts(path)
         assert std.sys.Fs.list("/home/ana/.config/autostart")?.len() == 0

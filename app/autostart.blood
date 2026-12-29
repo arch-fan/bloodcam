@@ -14,8 +14,11 @@ Icon=bloodcam
 
 fn autostart_path() -> str needs { std.sys.Env } { std.path.join(base_of("XDG_CONFIG_HOME", ".config"), "autostart/bloodcam.desktop") }
 
-/// Whether it starts with the session, by the file at `path`.
-fn starts(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+/// Whether it starts with the session, by the file at `path`. Some desktops turn it off with a line, and leave the file.
+fn starts(path: str) -> bool needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) ?? ""
+    text != "" && !text.lines().contains("Hidden=true")
+}
 
 /// Makes it start with the session, or not any more.
 fn set_starts(path: str, on: bool) needs { std.sys.Fs } fails { Problem } {
