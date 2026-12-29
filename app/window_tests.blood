@@ -143,6 +143,14 @@ test "the strip has the button that adds the virtual camera, and says how that g
     assert p.notice() is .Some(s) && s.tone == .Bad && s.action == .Some(("Try again", add.clone()))
     p.errands.camera = Making.Restart { code: "12345678" }
     assert p.notice() is .Some(s) && s.tone == .Care && s.action is .Some(_)
+    // Also with the camera off, because the code is not said again.
+    let away = Panel { choices: Choices { camera_off: .Some(true) }, fedora: true, heard: Heard { from: "mic" }, errands: p.errands.clone() }
+    assert away.adding() is .Some(s) && s.action is .Some(_)
+    // It was made, and nobody can see it.
+    away.errands.camera = Making.Doing { step: STEPS.len() }
+    assert away.adding() is .None
+    p.errands.camera = Making.Doing { step: STEPS.len() }
+    assert p.adding() is .Some(s) && s.action == .Some(("Try again", add.clone()))
     p.report.output = .Some("/dev/video60")
     assert p.notice() is .None && p.adding() is .None
     // Where the program cannot add one there is no button that does nothing.

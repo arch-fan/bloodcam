@@ -100,15 +100,16 @@ fn Panel.adding(p: Panel) -> Option<State> {
     let now = p.errands.camera
     if !p.report.output.is_none() { return .None }
     let busy = now is .Doing { step } && step < STEPS.len()
-    // Without a picture nobody knows whether there is one.
-    if !busy && (!p.fedora || p.report.camera == "") { return .None }
+    // Without a picture nobody knows whether there is one, but how it went is said also with the camera off.
+    if now == .Idle && (!p.fedora || p.report.camera == "") { return .None }
     let word = "Not in calls"
     let steps: Option<(str, Msg)> = .Some(("See the steps", Msg.Open { part: .Some(.Camera) }))
     .Some(match now {
         .Idle => State { tone: .Care, word, line: "Your calls need a virtual camera. Fedora asks for your password, and it takes some minutes. It is only done once.", action: .Some(("Add the virtual camera", Msg.Do { errand: .Camera })) }
         .Failed { why } => State { tone: .Bad, word, line: why.clone(), action: .Some(("Try again", Msg.Do { errand: .Camera })) }
         .Doing { step } if busy => State { tone: .Calm, word, line: "Adding the virtual camera. This can take some minutes, and you can go on with other things.", action: steps, part: .Some(step.to_f32() / STEPS.len().to_f32()) }
-        .Doing { .. } => State { tone: .Care, word, line: "Your calls cannot see it yet." }
+        .Doing { .. } if p.report.camera == "" => return .None
+        .Doing { .. } => State { tone: .Care, word, line: "Your calls cannot see it yet.", action: .Some(("Try again", Msg.Do { errand: .Camera })) }
         .Restart { .. } => State { tone: .Care, word, line: "One more step for the virtual camera: restart the computer, and accept it on a blue screen.", action: steps }
     })
 }
