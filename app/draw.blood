@@ -114,8 +114,22 @@ priv fn draw_side(p: Panel, mut v: ui.View<Msg>) {
         .Settings => v.scroll("settings", page) { mut v =>
             draw_card(p, mut v, true) { mut v => draw_camera_settings(p, mut v) }
             draw_card(p, mut v, false) { mut v => draw_microphone_settings(p, mut v) }
+            if p.fedora { draw_session(p, mut v) }
             look.button(mut v, "quit", quit_words(p.choices, "Quit Bloodcam"), .Quit, look.Button { call: .Quiet })
         }
+    }
+}
+
+/// Whether the program starts by itself, for the package of Fedora.
+priv fn draw_session(p: Panel, mut v: ui.View<Msg>) {
+    look.card(mut v, "session") { mut v =>
+        v.row("title", ui.Box { h: .Fixed { pt: 22.0 }, align: .Center }) { mut v =>
+            look.heading(mut v, "text", "Start with your session")
+            v.spacer("rest", .Fill, .Fill)
+            look.switch(mut v, "starts", "Start with your session", p.starts, Msg.Starts { on: !p.starts })
+        }
+        look.hint(mut v, "hint", "Without its window, so that your calls always find the camera.")
+        if p.trouble != "" { look.notice(mut v, "trouble", .Bad, sentence(p.trouble)) }
     }
 }
 

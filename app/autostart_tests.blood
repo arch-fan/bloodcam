@@ -1,0 +1,17 @@
+namespace bloodcam
+
+test "starting with the session is one file, which goes away again" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/ana")
+        let path = autostart_path()
+        assert path == "/home/ana/.config/autostart/bloodcam.desktop"
+        assert !starts(path)
+        set_starts(path, true)?
+        assert starts(path)
+        let text = std.sys.Fs.read_text(path)?
+        assert text.starts_with("[Desktop Entry]\n") && text.ends_with("=bloodcam\n")
+        set_starts(path, false)?
+        assert !starts(path)
+        assert std.sys.Fs.list("/home/ana/.config/autostart")?.len() == 0
+    }
+}

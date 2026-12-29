@@ -1,0 +1,28 @@
+/// Whether the program starts with the session, as the user chooses in the window of the package of Fedora. It is
+/// a file where the desktops look, by the Desktop Application Autostart standard. With Nix, Home Manager does it.
+namespace bloodcam
+
+const AUTOSTART: str = """
+[Desktop Entry]
+Type=Application
+Name=Bloodcam
+Comment=Clean camera and microphone for your calls
+TryExec=bloodcam
+Exec=bloodcam --no-window
+Icon=bloodcam
+"""
+
+fn autostart_path() -> str needs { std.sys.Env } { std.path.join(base_of("XDG_CONFIG_HOME", ".config"), "autostart/bloodcam.desktop") }
+
+/// Whether it starts with the session, by the file at `path`.
+fn starts(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+/// Makes it start with the session, or not any more.
+fn set_starts(path: str, on: bool) needs { std.sys.Fs } fails { Problem } {
+    try {
+        if on {
+            std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+            std.sys.Fs.write_atomic(path, std.bytes.of_str("${AUTOSTART.trim()}\n"))?
+        } else { std.sys.Fs.remove(path)? }
+    } catch { std.sys.IoError { kind, .. } => fail problem("$path: ${kind.message()}") }
+}

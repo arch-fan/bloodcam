@@ -44,6 +44,8 @@ enum Msg {
     /// Asks for something that takes minutes, and stops the download that goes on.
     Do { errand: Errand }
     Stop
+    /// Whether the program starts with the session.
+    Starts { on: bool }
 }
 
 struct Panel {
@@ -76,8 +78,10 @@ struct Panel {
     models: Vec<str> = []
     missing: Vec<Model> = []
     errands: Errands = Errands {}
-    /// Whether it is the package of Fedora, which can add a virtual camera.
+    /// Whether it is the package of Fedora, which can add a virtual camera, and whether that one starts with
+    /// the session.
     fedora: bool = false
+    starts: bool = false
     /// How the gallery shows each picture. There is no image for those that cannot be read.
     thumbnails: Map<str, ui.ImageId> = Map.new()
     /// Whether one more is being read.
@@ -110,6 +114,7 @@ struct Todo {
     remove: Option<Picture> = .None
     errand: Option<Errand> = .None
     stop: bool = false
+    starts: Option<bool> = .None
 }
 
 const WIDTH: f32 = 1240.0
@@ -209,6 +214,10 @@ priv fn on(mut p: Panel, move msg: Msg) {
             p.todo.stop = true
             return
         }
+        .Starts { on } => {
+            p.todo.starts = .Some(on)
+            return
+        }
         .Limit { to } => p.choices.limit = .Some(to)
         .Color { to } => {
             p.choices.color = .Some(to)
@@ -283,7 +292,7 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
     // What this window and the others had the last time that they told each other.
     let agreed = choices.clone()
     // Nobody rings for what was already on the boards.
-    let p = Panel { choices, gallery: pictures.clone(), trouble: lost, fedora: std.sys.Fs.exists(ADD_CAMERA) ?? false, todo: Todo { look: true } }
+    let p = Panel { choices, gallery: pictures.clone(), trouble: lost, fedora: std.sys.Fs.exists(ADD_CAMERA) ?? false, starts: starts(autostart_path()), todo: Todo { look: true } }
     p.find_models(places)
     let came: u64 = 0
     std.sync.Shared.with_mutex(board) { mut b =>
@@ -404,6 +413,11 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
         }
         if todo.errand is .Some(errand) { p.send(errand, send, errands) }
         if todo.stop { std.sync.Shared.with_mutex(errands) { mut e => e.download.cancelled = true } }
+        if todo.starts is .Some(on) {
+            set_starts(autostart_path(), on) catch { Problem { text } => p.trouble = text }
+            p.starts = starts(autostart_path())
+            r.invalidate(ui.app.MAIN)
+        }
         // One each time, so that the background does not wait for the whole gallery.
         if !p.reading && p.page == .Daily && p.choices.background == .Some(.Image) {
             if p.gallery.find({ x => !p.thumbnails.contains(x.path) }) is .Some(next) {
