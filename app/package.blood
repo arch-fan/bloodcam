@@ -1,0 +1,25 @@
+/// `bloodcam`: takes the background out of the webcam, on the GPU, and puts the result in a virtual camera.
+Package {
+    name: "bloodcam"
+    entry: "bloodcam.main"
+    // For std.os.EpollSys, with which the threads wake each other.
+    ffi: Ffi { symbols: [] }
+    deps: [
+        Dep { name: "dbus", caps: [.Env, .Net] }
+        // Only `rvm` uses it, but Blood does not link the C of a package that is not here.
+        Dep { name: "npu", allow_ffi: true }
+        Dep { name: "onnx" }
+        Dep { name: "pipewire", allow_ffi: true }
+        Dep { name: "portal", caps: [.Env, .Net] }
+        Dep { name: "rvm", caps: [.Fs] }
+        Dep { name: "tray", caps: [.Env, .Net] }
+        Dep { name: "v4l2", allow_ffi: true }
+        Dep { name: "voice", allow_ffi: true }
+        Dep { name: "wgpu", allow_ffi: true, caps: [.Fs] }
+        Dep { name: "config", source: .Blood, caps: [.Env, .Fs] }
+        Dep { name: "toml", source: .Blood }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+}

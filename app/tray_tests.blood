@@ -1,0 +1,79 @@
+namespace bloodcam
+
+/// What is wanted once the user has clicked on `places` of the menu, one after another, and then on the last
+/// one, which ends the program. This is the desktop: all that it says is in the socket before the icon starts.
+priv fn wishes_after(choices: Choices, places: [u64]) -> Wishes needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Stdio, std.os.EpollSys } fails { std.sys.IoError, dbus.Error, Problem } {
+    let folder = std.r#test.TempDir.with_prefix("tray")?
+    defer std.r#test.TempDir.close_quiet(move folder)
+    let path = folder.join("socket")?
+    let listener = std.sys.Unix.listen(path, 1)?
+    defer std.sys.Net.close_quiet(move listener)
+    let bus = provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("DBUS_SESSION_BUS_ADDRESS", "unix:path=$path")
+        dbus.Bus.open()?
+    }
+    let ready = std.sync.Channel.new<dbus.Bus>(1)
+    defer std.sync.Channel.close_drain(move ready) { move b => b.close() }
+    match move ready.send(move bus) {
+        .Ok(_) => {}
+        .Err(.Closed(back) | .Full(back)) => back.close()
+    }
+    let desktop = std.sys.Unix.accept(listener)?
+    defer std.sys.Net.close_quiet(move desktop)
+    std.sys.Net.send(desktop, std.bytes.of_str("OK 0\r\n"))?
+    for place in places { send_click(desktop, place)? }
+    send_click(desktop, entries(choices).len() - 1)?
+
+    let wishes = std.sync.Shared.new_mutex(Wishes { choices: choices.clone() })
+    defer std.sync.Shared.release_mutex(move wishes)
+    show_icon(ready, wishes, make_bells()?)
+    std.sync.Shared.with_mutex(wishes) { mut w => w.clone() }
+}
+
+/// The desktop numbers the entries from 1.
+priv fn send_click(desktop: std.os.Fd, place: u64) needs { std.sys.Net } fails { std.sys.IoError } {
+    let m = dbus.Message.call(dbus.Target { name: "", path: "/StatusNotifierItem", interface: "com.canonical.dbusmenu" }, "Event")
+    let (id, when): (i32, u32) = (place.to_i32() + 1, 0)
+    m.add(id)
+    m.add("clicked")
+    m.add(dbus.Any<str> { value: "" })
+    m.add(when)
+    std.sys.Net.send(desktop, m.write(9))?
+}
+
+test "each entry of the menu does what it says, and again undoes it" {
+    provide { std.sys.Host, std.os.EpollSys } {
+        let none = Choices {}
+        assert [wishes_after(none, [])?.quit, wishes_after(none, [])?.open] == [true, false]
+        assert wishes_after(none, [OPEN])?.open
+        // Nothing chosen is to blur, and to take the noise out.
+        assert wishes_after(none, [BACKGROUND])?.choices.background == .Some(.Off)
+        assert wishes_after(none, [BACKGROUND, BACKGROUND])?.choices.background == .Some(.Blur)
+        assert wishes_after(none, [VOICE])?.choices.noise == .Some(.Off)
+        assert wishes_after(none, [VOICE, VOICE])?.choices.noise == .Some(NOISE)
+    }
+}
+
+test "the menu puts back what the user had chosen, and leaves the rest" {
+    provide { std.sys.Host, std.os.EpollSys } {
+        let mine = Choices { background: .Some(.Image), noise: .Some(.Best), blur: .Some(12), camera: .Some("usb") }
+        let off = wishes_after(mine, [BACKGROUND, VOICE])?.choices
+        assert off.background == .Some(.Off) && off.noise == .Some(.Off)
+        assert off.blur == mine.blur && off.camera == mine.camera
+        let back = wishes_after(mine, [BACKGROUND, VOICE, BACKGROUND, VOICE])?.choices
+        assert back.background == mine.background && back.noise == mine.noise
+    }
+}
+
+priv fn marks_of(c: Choices) -> Vec<bool> { [e is .Check { on: true, .. } for e in entries(c) if e is .Check { .. }] }
+
+test "the marks of the menu and the icon say what is on" {
+    assert marks_of(Choices {}) == [true, true]
+    assert marks_of(Choices { background: .Some(.Off) }) == [false, true]
+    assert marks_of(Choices { noise: .Some(.Off) }) == [true, false]
+    assert !idle(Choices { noise: .Some(.Off) }) && idle(Choices { noise: .Some(.Off), background: .Some(.Off) })
+}
+
+test "the pictures of the icon can be read" {
+    for png in [AWAKE, ASLEEP] { assert icon("x", png)?.pixels.len() == 32 * 32 * 4 }
+}

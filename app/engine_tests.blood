@@ -1,0 +1,69 @@
+namespace bloodcam
+
+priv fn an_engine(kind: rvm.Kind, id: str, name: str) -> rvm.Engine { rvm.Engine { kind, id: id.clone(), name: name.clone(), driver: "1.0", gpu: id.clone() } }
+
+/// The id of the best one of `all` when each picture takes `ms`.
+priv fn best_id(all: [rvm.Engine], ms: [f64], fps: f64, fast: bool) -> str { all[best(all, ms, fps, fast)].id.clone() }
+
+priv fn laptop() -> Vec<rvm.Engine> { [an_engine(.Discrete, "big", "GeForce RTX 3060"), an_engine(.Integrated, "small", "Intel(R) Graphics (MTL)"), an_engine(.Npu, "npu", "Intel(R) AI Boost")] }
+
+test "to save is the engine that spends the least of those that are fast enough" {
+    let all = laptop()
+    // At 30 pictures each second, one has 26 ms.
+    assert best_id(all, [3.0, 12.0, 14.0], 30.0, false) == "npu"
+    assert best_id(all, [3.0, 12.0, 27.0], 30.0, false) == "small"
+    assert best_id(all, [3.0, 40.0, 41.0], 30.0, false) == "big"
+    // The same times are too long at 60.
+    assert best_id(all, [3.0, 14.0, 15.0], 60.0, false) == "big"
+    // When none is fast enough, a little slower than the fastest is.
+    assert best_id(all, [90.0, 50.0, 60.0], 30.0, false) == "npu"
+    assert best_id(all, [50.0, 90.0, 95.0], 30.0, false) == "big"
+}
+
+test "to be fast is the fastest, whatever it spends" {
+    let all = laptop()
+    assert best_id(all, [3.0, 12.0, 14.0], 30.0, true) == "big"
+    assert best_id(all, [13.0, 12.0, 14.0], 30.0, true) == "small"
+}
+
+test "an engine that failed is never the best one while another one works" {
+    let all = laptop()
+    let failed = std.f64.INFINITY
+    for fast in [true, false] {
+        assert best_id(all, [failed, 500.0, failed], 30.0, fast) == "small"
+        assert best_id(all, [failed, failed, 500.0], 30.0, fast) == "npu"
+        assert best_id(all, [500.0, failed, failed], 30.0, fast) == "big"
+        // With all of them it is any, and opening it says why it fails.
+        assert best(all, [failed, failed, failed], 30.0, fast) < 3
+    }
+}
+
+test "the processor is only used when nothing else is fast enough" {
+    let all = [an_engine(.Software, "cpu", "llvmpipe"), an_engine(.Discrete, "big", "GeForce RTX 3060")]
+    assert best_id(all, [2.0, 20.0], 30.0, false) == "big"
+    assert best_id(all[0..1], [900.0], 30.0, false) == "cpu"
+}
+
+test "an engine is found by its id, or by its name as it is shown" {
+    let all = laptop()
+    assert find_engine(all, "small") == .Some(1)
+    assert find_engine(all, "rtx 3060") == .Some(0)
+    assert find_engine(all, "intel graphics") == .Some(1)
+    assert find_engine(all, "ai boost") == .Some(2)
+    for name in [SAVE, FAST, "radeon"] { assert find_engine(all, name) is .None }
+}
+
+/// The table of `documentation/inference.md` of RVM.
+test "the framings are those of the table of RVM" {
+    for (width, height, portrait, full) in [(1280u32, 720u32, 0.375f64, 0.6f64), (1920, 1080, 0.25, 0.4), (3840, 2160, 0.125, 0.2)] {
+        assert std.f64.abs(ratio(.Portrait, width, height) - portrait) < 1.0e-9
+        assert std.f64.abs(ratio(.FullBody, width, height) - full) < 1.0e-9
+        // A camera that is turned looks at as much.
+        assert ratio(.Portrait, height, width) == ratio(.Portrait, width, height)
+        assert std.f64.abs(ratio(.Auto, width, height) * width.to_f64() - 512.0) < 1.0e-9
+    }
+    for f in [Framing.Auto, .Portrait, .FullBody] {
+        assert ratio(f, 512, 512) == 1.0
+        assert ratio(f, 640, 480) <= 1.0
+    }
+}

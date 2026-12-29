@@ -1,0 +1,77 @@
+/// The thread that reads pictures, for neither the camera nor the window to wait for them.
+namespace bloodcam
+
+/// What it is asked for. The answers are left on the board.
+enum Job {
+    /// The picture as the gallery shows it.
+    Thumbnail { path: str }
+    /// A copy of the picture in our folder, and how the gallery shows it.
+    Keep { path: str }
+    /// The picture as the background of a camera of this size.
+    Backdrop { path: str, width: u32, height: u32 }
+}
+
+struct Thumbnail {
+    path: str
+    /// RGBA, or nothing when it cannot be read.
+    pixels: Vec<u8> = []
+    problem: str = ""
+    /// Whether it is an answer to [[Job.Keep]].
+    kept: bool = false
+}
+
+struct Backdrop {
+    path: str
+    width: u32
+    height: u32
+    pixels: Vec<u8> = []
+    problem: str = ""
+}
+
+/// The size of a picture in the gallery: twice what it takes in the window, for dense screens.
+const THUMBNAIL_WIDTH: u32 = 176
+const THUMBNAIL_HEIGHT: u32 = 100
+
+priv fn read_picture(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Problem } {
+    std.sys.Fs.read(path) catch { e => fail problem("${name_of(path)}: ${e.kind.message()}") }
+}
+
+/// The picture at `path`, to cover `width` by `height`.
+fn read_backdrop(path: str, width: u32, height: u32) -> Vec<u8> needs { std.sys.Fs } fails { Problem } {
+    let bytes = read_picture(path)?
+    cover(bytes, width, height) catch { e => fail explain_image(path, e) }
+}
+
+/// Copies the picture at `path` to `folder`, once it is known that it can be read.
+priv fn take_in(path: str, folder: str) -> Thumbnail needs { std.sys.Fs } fails { Problem } {
+    // The copy is of the file, and not of a link to it.
+    let from = std.sys.Fs.resolve(path) catch { e => fail problem("${name_of(path)}: ${e.kind.message()}") }
+    let bytes = read_picture(from)?
+    let pixels = cover(bytes, THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT) catch { e => fail explain_image(path, e) }
+    let to = keep(from, bytes, folder) catch { e => fail problem("${name_of(path)} cannot be copied to $folder: ${e.kind.message()}") }
+    Thumbnail { path: to, pixels, kept: true }
+}
+
+/// Does what it is asked for until nobody can ask.
+fn read_pictures(jobs: std.sync.Channel<Job>, folder: str, board: view std.sync.Shared<std.sync.Mutex<Board>>, bells: Bells) needs { std.sys.Fs, std.os.EpollSys } {
+    loop {
+        let job = jobs.recv() catch { std.sync.ChannelClosed { .. } => return }
+        match move job {
+            .Backdrop { path, width, height } => {
+                let b = Backdrop { path: path.clone(), width, height }
+                try { b.pixels = read_backdrop(path, width, height)? } catch { Problem { text } => b.problem = text }
+                std.sync.Shared.with_mutex(board) { mut on => on.backdrop = .Some(b) }
+            }
+            .Thumbnail { path } => {
+                let t = Thumbnail { path: path.clone() }
+                try { t.pixels = read_backdrop(path, THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT)? } catch { Problem { text } => t.problem = text }
+                std.sync.Shared.with_mutex(board) { mut on => on.thumbnails.push(t) }
+            }
+            .Keep { path } => {
+                let t = try { take_in(path, folder)? } catch { Problem { text } => Thumbnail { path: path.clone(), problem: text, kept: true } }
+                std.sync.Shared.with_mutex(board) { mut on => on.thumbnails.push(t) }
+            }
+        }
+        ring(bells.window)
+    }
+}

@@ -1,0 +1,194 @@
+/// The picture of the camera through the model and into the result, on the GPU.
+namespace bloodcam
+
+/// What the kernels need to know of the choices.
+@derive(Copy, Eq)
+struct Look {
+    background: Background
+    view: View
+    blur: u64
+    color: [u8; 3]
+}
+
+/// The green of `inference.py` of RVM.
+const GREEN: str = "#78ff9b"
+
+fn look_of(c: Choices) -> Look fails { Problem } {
+    Look {
+        background: c.background ?? .Blur
+        view: c.view ?? .Composition
+        blur: std.num.clamp(c.blur ?? 50, 1, 100)
+        color: read_color(c.color ?? GREEN)?
+    }
+}
+
+/// How much of the picture the model looks at.
+///
+/// `Portrait` and `FullBody` are the table of `documentation/inference.md` of RVM, whose ratios leave
+/// the long side at 480 and at 768 pixels, and at its own size up to 512. `Auto` is
+/// `auto_downsample_ratio` of its `inference.py`.
+fn ratio(f: Framing, width: u32, height: u32) -> f64 {
+    let side = std.num.max(width, height).to_f64()
+    let wanted = match f { .Auto => 512.0, .Portrait => 480.0, .FullBody => 768.0 }
+    if side <= 512.0 { 1.0 } else { std.f64.min(wanted / side, 1.0) }
+}
+
+/// Everything on an engine for pictures of one size.
+struct Scene {
+    engine: rvm.Engine
+    gpu: wgpu.Gpu
+    mode: v4l2.Mode
+    /// Where the CPU puts the picture of the camera.
+    input: wgpu.HostBuffer
+    /// NV12, with the colours written as in the camera.
+    output: wgpu.HostBuffer
+    preview: wgpu.HostBuffer
+    preview_width: u32
+    preview_height: u32
+    runner: rvm.Runner
+    priv knobs: wgpu.Buffer
+    priv image: wgpu.Buffer
+    priv across: wgpu.Kernel
+    priv across_group: wgpu.Group
+    priv down: wgpu.Kernel
+    priv down_group: wgpu.Group
+    priv gather: wgpu.Kernel
+    priv gather_group: wgpu.Group
+    priv sink: wgpu.Bound
+    priv small: wgpu.Kernel
+    priv small_group: wgpu.Group
+    /// The kernels that write each kind of result, as they are asked for.
+    priv sinks: Map<u64, wgpu.Kernel> = Map.new()
+    priv shown: Option<Look> = .None
+}
+
+/// The largest side of the preview.
+const PREVIEW_SIDE: u32 = 960
+
+/// Prepares `engine` for the pictures of `mode`, whose rows are of `row_bytes`.
+fn Scene.open(engine: rvm.Engine, model: onnx.Model, mode: v4l2.Mode, row_bytes: u32, bytes: u32, colors: v4l2.Colors, framing: Framing) -> Scene needs { rvm.Native, std.tasks.Tasks, std.sys.Fs } fails { rvm.Error, wgpu.Error } {
+    let gpu = wgpu.Gpu.open(engine.gpu)?
+    errdefer gpu.close()
+    let (w, h) = (mode.width, mode.height)
+    let pixels = w.to_u64() * h.to_u64()
+    let facts = describe(mode, row_bytes, colors).concat(COLORS)
+    let input = gpu.host_buffer(if mode.pixels == .Mjpeg { pixels * 4 } else { (bytes.to_u64() + 3) / 4 * 4 }, .ToGpu)?
+    let source = gpu.bind(1, Source { camera: input.buffer })?
+    let runner = rvm.Runner.open(mut gpu, model, rvm.Picture {
+        width: w
+        height: h
+        wgsl: facts.concat(source.wgsl).concat(reader(mode.pixels))
+        layout: source.layout
+        group: source.group
+    }, ratio(framing, w, h), engine.kind)?
+    errdefer runner.close()
+
+    let values = Knobs { red: 0.0, green: 0.0, blue: 0.0, falloff: 0.0, reach: 0 }
+    let numbers = wgpu.declare("Knobs", values)
+    let knobs = gpu.buffer(32)?
+    let soft_bytes = soft_side(w).to_u64() * soft_side(h).to_u64() * 16
+    let (soft, other) = (gpu.buffer(soft_bytes)?, gpu.buffer(soft_bytes)?)
+    let gather = gpu.bind(2, Gather { to_soft: soft })?
+    let across = gpu.bind(0, Smooth { knobs, from_soft: soft, to_soft: other })?
+    let down = gpu.bind(0, Smooth { knobs, from_soft: other, to_soft: soft })?
+    let smooth = facts.concat(numbers).concat(across.wgsl).concat(SMOOTH)
+
+    let image = gpu.buffer(pixels * 4)?
+    let output = gpu.host_buffer(pixels * 3 / 2, .FromGpu)?
+    let sink = gpu.bind(2, Sink { knobs, soft, image, result: output.buffer })?
+    sink.wgsl = numbers.concat(sink.wgsl)
+
+    let step = (std.num.max(w, h) + PREVIEW_SIDE - 1) / PREVIEW_SIDE
+    let preview = gpu.host_buffer((w / step).to_u64() * (h / step).to_u64() * 4, .FromGpu)?
+    let small = gpu.bind(0, Preview { result: output.buffer, small: preview.buffer })?
+    Scene {
+        engine: engine.clone()
+        mode
+        input
+        output
+        preview
+        preview_width: w / step
+        preview_height: h / step
+        knobs
+        image
+        across: gpu.kernel("the blur across", [across.layout], smooth.concat("const AXIS = vec2<i32>(1, 0);\n"))?
+        across_group: across.group
+        down: gpu.kernel("the blur down", [down.layout], smooth.concat("const AXIS = vec2<i32>(0, 1);\n"))?
+        down_group: down.group
+        gather: runner.kernel(mut gpu, "the background", gather.wgsl.concat(GATHER), [gather.layout])?
+        gather_group: gather.group
+        small: gpu.kernel("the preview", [small.layout], facts.concat("const STEP = ${step}u;\n").concat(small.wgsl).concat(PREVIEW))?
+        small_group: small.group
+        sink
+        runner
+        gpu: move gpu
+    }
+}
+
+/// The background, as RGBA with the size of the picture.
+fn Scene.set_image(mut s: Scene, rgba: [u8]) needs { wgpu.Native } fails { wgpu.Error } { s.gpu.write(s.image, 0, rgba)? }
+
+/// Gets ready to show `look`.
+fn Scene.prepare(mut s: Scene, look: Look) needs { rvm.Native } fails { wgpu.Error } {
+    if s.shown == .Some(look) { return }
+    // Without the model, what it remembers gets old.
+    if s.shown is .Some(old) && old.background == .Off { s.runner.forget(mut s.gpu)? }
+    let spread = 1.0 + look.blur.to_f32() / 100.0 * soft_side(s.mode.width).to_f32() / 24.0
+    s.gpu.set(s.knobs, Knobs {
+        red: look.color[0].to_f32() / 255.0
+        green: look.color[1].to_f32() / 255.0
+        blue: look.color[2].to_f32() / 255.0
+        falloff: std.f32.exp(-0.5 / (spread * spread))
+        reach: std.f32.ceil(spread * 3.0).to_u32()
+    })?
+    let key = s.key(look)
+    if !s.sinks.contains(key) {
+        let wgsl = s.sink.wgsl.concat(backdrop(look.background)).concat(result_of(look.background, look.view)).concat(SINK)
+        s.sinks.insert(key, s.runner.kernel(mut s.gpu, "the result", wgsl, [s.sink.layout])?)
+    }
+    s.shown = .Some(look)
+}
+
+priv fn Scene.key(s: Scene, look: Look) -> u64 { ui.Choice.index(look.background) * 8 + ui.Choice.index(look.view) }
+
+/// Runs a frame, from the input to the output, as the last [[Scene.prepare]] said, and waits for it.
+fn Scene.run(mut s: Scene, preview: bool, times: Option<wgpu.Timer> = .None) needs { rvm.Native } fails { rvm.Error, wgpu.Error } {
+    let .Some(look) = s.shown else { return }
+    let .Some(sink) = s.sinks.lookup(s.key(look)) else { return }
+    let f = s.gpu.begin([s.input], times)
+    if look.background != .Off { f = s.runner.record(mut s.gpu, move f)? }
+    let (wide, high) = (soft_side(s.mode.width), soft_side(s.mode.height))
+    let soft = rvm.Groups { x: (wide + 7) / 8, y: (high + 7) / 8, z: 1 }
+    if look.background == .Blur && look.view == .Composition {
+        s.runner.run(mut f, s.gather, [s.gather_group], soft)
+        f.run(s.across, [s.across_group], soft.x, soft.y, 1)
+        f.run(s.down, [s.down_group], soft.x, soft.y, 1)
+    }
+    s.runner.run(mut f, sink, [s.sink.group], rvm.Groups { x: (s.mode.width / 4 + 7) / 8, y: (s.mode.height / 2 + 7) / 8, z: 1 })
+    let results: Vec<wgpu.HostBuffer> = [s.output]
+    if preview {
+        f.run(s.small, [s.small_group], (s.preview_width + 7) / 8, (s.preview_height + 7) / 8, 1)
+        results.push(s.preview)
+    }
+    s.gpu.submit(move f, results)?
+    s.gpu.wait()
+}
+
+/// The milliseconds that a frame takes. Of `n` it is the slowest of the fastest quarter, because other
+/// programs can only make them slower. Some come before, because a device that was idle starts slow.
+fn Scene.time(mut s: Scene, n: u64) -> f64 needs { rvm.Native, std.sys.Clock } fails { rvm.Error, wgpu.Error } {
+    let each: Vec<u64> = []
+    for i in 0..n + n / 4 {
+        let start = std.sys.Clock.now()
+        s.run(false)?
+        if i >= n / 4 { each.push(std.sys.Clock.now() - start) }
+    }
+    each.sort()
+    each[n / 4].to_f64() / 1.0e6
+}
+
+/// Leaves the devices.
+fn Scene.close(mut s: Scene) needs { rvm.Native } {
+    s.runner.close()
+    s.gpu.close()
+}

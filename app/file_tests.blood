@@ -1,0 +1,120 @@
+namespace bloodcam
+
+/// Settings that say something of everything, with texts that TOML has to write with care.
+priv fn all_choices(text: str) -> Choices {
+    Choices {
+        camera: .Some(text.clone())
+        mode: .Some("1280x720@30")
+        background: .Some(.Image)
+        blur: .Some(73)
+        color: .Some("#78ff9b")
+        image: .Some("/pictures/$text")
+        framing: .Some(.FullBody)
+        view: .Some(.Foreground)
+        output: .Some("/dev/video60")
+        model: .Some(text.clone())
+        engine: .Some("fast")
+        microphone: .Some(text.clone())
+        noise: .Some(.Best)
+        limit: .Some(100)
+    }
+}
+
+/// The lines of `c`, to compare it with another one.
+priv fn written(c: Choices) -> str {
+    let out: Vec<Line> = []
+    c.write_lines(mut out)
+    std.text.join(["${l.key} = ${l.value}" for l in out], "\n")
+}
+
+priv fn write_file(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+}
+
+test "every choice is there the next time, whatever its text has" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        for text in ["Integrated Camera", "a \"b\" 'c' \\ # = [x]", "ñandú 👻", "two\nlines\tand a tab", "", " "] {
+            let path = "/state/bloodcam/state.toml"
+            write_file(path, "")?
+            save(path, Choices {}, all_choices(text))?
+            assert written(load(path)?.choices) == written(all_choices(text))
+        }
+    }
+}
+
+test "every word that the command line takes is one that the file takes" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        for (key, words) in [("background", cli.Value.choices<Background>()), ("view", cli.Value.choices<View>()), ("framing", cli.Value.choices<Framing>()), ("noise", cli.Value.choices<Noise>())] {
+            assert words.len() > 1
+            for w in words {
+                write_file("/c.toml", "$key = \"$w\"\n")?
+                assert written(load("/c.toml")?.choices) == "$key = \"$w\""
+            }
+        }
+    }
+}
+
+test "saving changes what was chosen and leaves the rest of the file" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let old = Choices { blur: .Some(20), noise: .Some(.Light) }
+        write_file("/s.toml", "# mine\nblur = 20 # a little\nother = [1, 2]\ncamera = \"left by hand\"\n")?
+        save("/s.toml", old, Choices { noise: .Some(.Off), ..old.clone() })?
+        assert std.sys.Fs.read_text("/s.toml")? == "# mine\nblur = 20 # a little\nother = [1, 2]\ncamera = \"left by hand\"\nnoise = \"off\"\n"
+        // Without a change there is nothing to write, not even an empty file.
+        save("/none.toml", old, old)?
+        assert !std.sys.Fs.exists("/none.toml")?
+    }
+}
+
+test "a file that is broken is said, and never written over" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let text = "blur = 20\ncamera = \"never closed\n"
+        write_file("/s.toml", text)?
+        assert (try load("/s.toml")) is .Err(p) && p.text.starts_with("/s.toml: ")
+        assert (try save("/s.toml", Choices {}, Choices { blur: .Some(30) })) is .Err(_)
+        assert std.sys.Fs.read_text("/s.toml")? == text
+        std.sys.Fs.write("/s.toml", b"blur = \xff\xfe")?
+        assert (try load("/s.toml")) is .Err(_)
+        assert (try save("/s.toml", Choices {}, Choices { blur: .Some(30) })) is .Err(_)
+        assert std.sys.Fs.read("/s.toml")? == b"blur = \xff\xfe".to_vec()
+    }
+}
+
+test "a value that cannot be is said with its key and with what can be" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        for (text, key) in [("noise = \"loud\"", "noise"), ("background = 3", "background"), ("blur = -1", "blur"), ("limit = \"much\"", "limit"), ("framing = \"Full-Body\"", "framing")] {
+            write_file("/c.toml", text)?
+            assert (try load("/c.toml")) is .Err(p) && p.text.contains("$key: ")
+        }
+        write_file("/c.toml", "noise = \"loud\"")?
+        assert (try load("/c.toml")) is .Err(p) && p.text.contains("one of off, light, good, best")
+    }
+}
+
+test "an option goes before what was left, and that before the settings" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/a")
+        std.sys.Env.Test.set("XDG_STATE_HOME", "/var/a")
+        write_file("/home/a/.config/bloodcam/config.toml", "blur = 1\nnoise = \"good\"\ncamera = \"settings\"\n")?
+        write_file("/var/a/bloodcam/state.toml", "blur = 2\nnoise = \"best\"\n")?
+        let options = Choices { blur: .Some(3) }
+        let all = options.over(load(state_path())?.choices.over(load(settings_path())?.choices))
+        assert written(all) == "camera = \"settings\"\nblur = 3\nnoise = \"best\""
+        // Without files nothing is chosen.
+        std.sys.Env.Test.set("HOME", "/home/b")
+        assert written(load(settings_path())?.choices) == ""
+    }
+}
+
+test "a picture of the settings is looked for from their file, or from the home of the user" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/a")
+        write_file("/etc/c/config.toml", "images = \"~/Pictures\"\n")?
+        assert load("/etc/c/config.toml")?.images.len() == 1
+        write_file("/etc/b/config.toml", "image = \"beach.png\"\nimages = [\"~/Pictures\", \"/nix/store/x\", \"more\"]\n")?
+        let s = load("/etc/b/config.toml")?
+        assert s.choices.image == .Some("/etc/b/beach.png")
+        assert s.images == ["/home/a/Pictures", "/nix/store/x", "/etc/b/more"]
+    }
+}

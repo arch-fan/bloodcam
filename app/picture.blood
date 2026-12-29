@@ -1,0 +1,87 @@
+/// Reads pictures, at the size that they are needed.
+namespace bloodcam
+
+/// Pictures up to what the decoder can hold: some phones take them of 50 megapixels.
+const CAPS: image.Caps = image.Caps { max_pixels: image.MAX_RASTER_PIXELS }
+
+/// The picture in `bytes`, turned as it was taken, and cut and resized to cover `w` by `h`. RGBA.
+fn cover(bytes: [u8], w: u32, h: u32) -> Vec<u8> fails { image.Error } {
+    let head = image.inspect(bytes, CAPS)?
+    let turn = if head.format == .Jpeg { orientation(bytes) } else { 1 }
+    // What the picture has to cover before it is turned.
+    let (across, down) = if turn >= 5 { (h, w) } else { (w, h) }
+    let picture = if head.format == .Jpeg {
+        // A JPEG can be decoded smaller, which takes a part of the time.
+        let scale: u32 = 8
+        while scale > 1 && head.w * (scale / 2) / 8 >= across && head.h * (scale / 2) / 8 >= down { scale /= 2 }
+        image.jpeg_decode_with(bytes, CAPS, image.JpegOptions { scale })?
+    } else {
+        image.decode(bytes, CAPS)?
+    }
+    if head.has_alpha { picture = image.flatten_rgba(picture, 0)? }
+    let scale = std.f64.max(across.to_f64() / picture.w.to_f64(), down.to_f64() / picture.h.to_f64())
+    let wide = std.num.max(std.f64.round(picture.w.to_f64() * scale).to_u32(), across)
+    let high = std.num.max(std.f64.round(picture.h.to_f64() * scale).to_u32(), down)
+    let large = image.resize_with_cap(picture, wide, high, image.MAX_RASTER_PIXELS)?
+    let (left, top) = ((wide - across) / 2, (high - down) / 2)
+    let (flip_x, flip_y) = (turn == 2 || turn == 3 || turn >= 7, turn == 3 || turn == 4 || turn == 6 || turn == 7)
+    let out: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4)
+    for y in 0..h {
+        if turn == 1 {
+            let start = ((top + y).to_u64() * wide.to_u64() + left.to_u64()) * 4
+            out.push_bytes(large.pixels[start..start + w.to_u64() * 4])
+            continue
+        }
+        for x in 0..w {
+            let (a, b) = if turn >= 5 { (y, x) } else { (x, y) }
+            if flip_x { a = across - 1 - a }
+            if flip_y { b = down - 1 - b }
+            let start = ((top + b).to_u64() * wide.to_u64() + (left + a).to_u64()) * 4
+            out.push_bytes(large.pixels[start..start + 4])
+        }
+    }
+    out
+}
+
+/// How a JPEG says that the camera was held, from 1 to 8 as EXIF has it. 1 is straight.
+fn orientation(jpeg: [u8]) -> u32 { find_orientation(jpeg) ?? 1 }
+
+/// The segments of a JPEG are a mark of two bytes and a size. EXIF is a TIFF inside of the one `FFE1`.
+priv fn find_orientation(jpeg: [u8]) -> Option<u32> {
+    let r = std.bytes.Reader.new(jpeg)
+    r.skip(2) ?? return .None
+    loop {
+        let mark = r.u16_be() ?? return .None
+        let size = (r.u16_be() ?? return .None).to_u64()
+        // After the start of the scan there are only pixels.
+        if mark < 0xff00 || mark == 0xffda || size < 2 { return .None }
+        let body = r.take(size - 2) ?? return .None
+        if mark == 0xffe1 && body.len() > 14 && body[0] == 'E' && body[1] == 'x' && body[2] == 'i' && body[3] == 'f' { return read_tiff(body[6..body.len()]) }
+    }
+}
+
+priv fn read_tiff(tiff: [u8]) -> Option<u32> {
+    let little = tiff[0] == 'I'
+    let r = std.bytes.Reader.new(tiff)
+    r.skip(4) ?? return .None
+    let first = (if little { r.u32_le() } else { r.u32_be() }) ?? return .None
+    r.seek(first.to_u64()) ?? return .None
+    let count = (if little { r.u16_le() } else { r.u16_be() }) ?? return .None
+    for _ in 0..count {
+        let entry = std.bytes.Reader.new(r.take(12) ?? return .None)
+        let tag = (if little { entry.u16_le() } else { entry.u16_be() }) ?? return .None
+        if tag != 0x0112 { continue }
+        entry.skip(6) ?? return .None
+        let turn = (if little { entry.u16_le() } else { entry.u16_be() }) ?? return .None
+        return if turn >= 1 && turn <= 8 { .Some(turn.to_u32()) } else { .None }
+    }
+    .None
+}
+
+fn explain_image(path: str, e: image.Error) -> Problem {
+    problem(match e {
+        .Malformed => "${name_of(path)} is broken, or is not a picture"
+        .Unsupported => "${name_of(path)} is of a kind that cannot be read: use PNG, JPEG, WebP, GIF or BMP"
+        .PixelLimit { w, h } => "${name_of(path)} is too large: ${w}x$h"
+    })
+}

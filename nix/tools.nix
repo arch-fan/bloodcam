@@ -59,6 +59,7 @@ rec {
       # What `blood lint` says of code that is right as it is. Blood has nothing to write that in the
       # code, and to turn off a rule would also hide what is new.
       known = pkgs.writeText "known" ''
+        empty_catch_swallow bloodcam.say
         silent_try_discard portal.Chooser.close
       '';
     in

@@ -1,0 +1,101 @@
+namespace bloodcam
+
+priv fn a_mode(pixels: v4l2.Pixels, width: u32, height: u32, fps: u32) -> v4l2.Mode { v4l2.Mode { pixels, width, height, numerator: 1, denominator: fps } }
+
+priv fn a_device(path: str, name: str, output: bool, modes: Vec<v4l2.Mode>) -> v4l2.Device { v4l2.Device { path: path.clone(), name: name.clone(), output, modes: modes.clone() } }
+
+/// An infrared camera whose size the kernels cannot write, two virtual cameras and two real ones.
+priv fn some_devices() -> Vec<v4l2.Device> {
+    [
+        a_device("/dev/video0", "Infrared Camera", false, [a_mode(.Yuyv, 341, 340, 30)])
+        a_device("/dev/video1", "Dummy", true, [])
+        a_device("/dev/video2", "Integrated Camera", false, [a_mode(.Yuyv, 640, 480, 30)])
+        a_device("/dev/video3", "bloodcam", true, [])
+        a_device("/dev/video4", "USB Webcam", false, [a_mode(.Mjpeg, 1920, 1080, 30)])
+    ]
+}
+
+test "the camera is the one that is asked for, or the first that can be used" {
+    let all = some_devices()
+    assert pick_camera(all, .None)? == 2
+    assert pick_camera(all, .Some("/dev/video4"))? == 4
+    assert pick_camera(all, .Some("webcam"))? == 4
+    assert pick_camera(all, .Some("INTEGRATED"))? == 2
+    // While it is unplugged, the first one, and never one that cannot be used nor a virtual one.
+    for name in ["/dev/video9", "Infrared", "bloodcam", "/dev/video1"] { assert pick_camera(all, .Some(name.clone()))? == 2 }
+    // Ours, while it is open.
+    assert (try pick_camera([a_device("/dev/video3", "bloodcam", false, [a_mode(.Nv12, 1280, 720, 30)])], .None)) is .Err(_)
+    assert (try pick_camera([], .None)) is .Err(_)
+}
+
+test "the virtual camera is the one with our name before any other" {
+    let all = some_devices()
+    assert pick_output(all, .None) == .Some("/dev/video3")
+    assert pick_output(all.view_of()[0..3], .None) == .Some("/dev/video1")
+    assert pick_output(all.view_of()[2..3], .None) == .None
+    assert pick_output(all, .Some("/dev/video60")) == .Some("/dev/video60")
+}
+
+test "the microphone is the one that is asked for, or that of the desktop" {
+    let all: Vec<pipewire.Source> = [
+        pipewire.Source { name: "usb.mic-2", description: "Desk Microphone", default: false }
+        pipewire.Source { name: "usb.mic", description: "Headset", default: false }
+        pipewire.Source { name: "pci.analog", description: "Built-in", default: true }
+    ]
+    assert pick_microphone(all, .None) == .Some("pci.analog")
+    // The whole name goes before one that contains it.
+    assert pick_microphone(all, .Some("usb.mic")) == .Some("usb.mic")
+    assert pick_microphone(all, .Some("desk")) == .Some("usb.mic-2")
+    // While it is unplugged, that of the desktop.
+    assert pick_microphone(all, .Some("gone")) == .Some("pci.analog")
+    assert pick_microphone([], .Some("gone")) == .None
+}
+
+/// 29.97 is told as 30, as everybody calls it.
+test "the modes are told once each, from the largest, in the format with the least work" {
+    let ntsc = v4l2.Mode { pixels: .Yuyv, width: 640, height: 480, numerator: 1001, denominator: 30000 }
+    let slow = v4l2.Mode { pixels: .Yuyv, width: 640, height: 480, numerator: 2, denominator: 15 }
+    let endless = v4l2.Mode { pixels: .Yuyv, width: 640, height: 480, numerator: 0, denominator: 1 }
+    let modes: Vec<v4l2.Mode> = [a_mode(.Yuyv, 640, 480, 30), ntsc, slow, endless, a_mode(.Mjpeg, 1280, 720, 30), a_mode(.Yuyv, 1280, 720, 30), a_mode(.Mjpeg, 1920, 1080, 60), a_mode(.Yuyv, 1282, 721, 30)]
+    let all = worth(modes)
+    assert [mode_name(m) for m in all] == ["1920x1080@60", "1280x720@30", "640x480@30", "640x480@7.5"]
+    assert all[1].pixels == .Yuyv
+}
+
+test "the mode is the one that is asked for, or the largest that is fluid up to 1080p" {
+    let modes: Vec<v4l2.Mode> = [a_mode(.Mjpeg, 3840, 2160, 30), a_mode(.Yuyv, 1920, 1080, 5), a_mode(.Mjpeg, 1280, 720, 60), a_mode(.Yuyv, 1280, 720, 30), a_mode(.Yuyv, 640, 480, 30)]
+    assert mode_name(pick_mode(modes, .None)?) == "1280x720@60"
+    assert mode_name(pick_mode(modes, .Some("1920x1080"))?) == "1920x1080@5"
+    assert mode_name(pick_mode(modes, .Some("1280x720@30"))?) == "1280x720@30"
+    // One of another camera is as none.
+    for name in ["1280x720@15", "1280", ""] { assert mode_name(pick_mode(modes, .Some(name.clone()))?) == "1280x720@60" }
+    assert (try pick_mode([], .None)) is .Err(_)
+    // A camera that is never fluid is used as it goes best.
+    assert mode_name(pick_mode([a_mode(.Yuyv, 1920, 1080, 5), a_mode(.Yuyv, 640, 480, 15)], .None)?) == "640x480@15"
+}
+
+test "the model is one of those found, by a part of its name, or the file that is said" {
+    let found = ["/a/rvm_resnet50_fp32.onnx", "/a/rvm_mobilenetv3_fp32.onnx"]
+    assert pick_model(found, .None)? == found[1]
+    assert pick_model(found, .Some("resnet50"))? == found[0]
+    assert pick_model(found, .Some("/b/mine.onnx"))? == "/b/mine.onnx"
+    assert (try pick_model([], .None)) is .Err(_)
+    assert model_name(found[1]) == "mobilenetv3"
+}
+
+test "a network of the voice is one folder with all of its files" {
+    provide { std.sys.MemFs } {
+        for place in ["/a/voice/deepfilternet3", "/b/voice/deepfilternet3"] { std.sys.Fs.make_dir_all(place)? }
+        // In the first place one file is missing.
+        for file in ["/a/voice/deepfilternet3/enc.onnx", "/b/voice/deepfilternet3/enc.onnx", "/b/voice/deepfilternet3/erb_dec.onnx", "/b/voice/deepfilternet3/df_dec.onnx"] { std.sys.Fs.write(file, b"x")? }
+        let paths = find_voice(["/a", "/b"], .Light)?
+        assert paths.len() == 3 && paths.all({ p => p.starts_with("/b/") })
+        assert (try find_voice(["/a", "/b"], .Best)) is .Err(_)
+    }
+}
+
+test "a color is six digits, with or without its mark" {
+    assert read_color("#78ff9B")? == [0x78, 0xff, 0x9b]
+    assert read_color("000001")? == [0, 0, 1]
+    for text in ["", "#", "#fff", "#78ff9", "#78ff9bb", "#ggffff", "#0x1234", "#12 456", "#ñññ", "#+12345", "red"] { assert (try read_color(text)) is .Err(_) }
+}

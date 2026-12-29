@@ -1,0 +1,169 @@
+/// Takes the background out of the webcam, on the GPU, and puts the result in a virtual camera.
+namespace bloodcam
+
+const VERSION: str = "0.1.0"
+
+/// Removes the background of the webcam, on the GPU, for a virtual camera
+@derive(cli.Command)
+@cli.Command(name: "bloodcam")
+pub enum Command {
+    @cli.Command(root: true, help: "Opens the window, and sends the result to the virtual camera")
+    Run {
+        choices: Choices
+        @cli.Command(help: "Starts without showing its window")
+        no_window: bool
+    }
+    @cli.Command(help: "Lists the cameras, the virtual cameras, the engines and the models")
+    Devices
+    @cli.Command(help: "Says whether each engine and each noise removal works well and how fast it is")
+    Bench {
+        choices: Choices
+        @cli.Command(help: "Says how long each step takes")
+        steps: bool
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Unix } {
+    provide { rvm.Native, v4l2.Native, pipewire.Native, voice.Native, ui.WindowHost, std.tasks.PoolTasks, std.os.EpollSys } {
+        cli.run<Command> { c =>
+            try {
+                match c {
+                    .Run { choices, no_window } => start(choices, no_window)?
+                    .Devices => show_devices()
+                    .Bench { choices, steps } => bench(choices, steps)?
+                }
+                0
+            } catch {
+                Problem { text } => {
+                    std.sys.Stdio.eprintln(text)
+                    1
+                }
+            }
+        }
+    }
+}
+
+/// What was chosen in the window the last time. Without what it says the program can go on, so a file that
+/// cannot be read is put aside.
+priv fn recall() -> Choices needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let path = state_path()
+    try {
+        let left = load(path)?.choices
+        let _ = look_of(left)?
+        left
+    } catch {
+        Problem { text } => {
+            std.sys.Stdio.eprintln("$text. What was chosen the last time is not used, and that file is now $path.broken")
+            std.sys.Fs.rename(path, "$path.broken") catch { e => std.sys.Stdio.eprintln("$path: ${e.kind.message()}") }
+            Choices {}
+        }
+    }
+}
+
+/// What the user chose, and the pictures or folders of them that are named there. The options go before
+/// what was chosen in the window, and that before the settings.
+priv fn gather(options: Choices, folder: str) -> (Choices, Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Problem } {
+    let (settings, left) = (load(settings_path())?, recall())
+    let asked = options.clone()
+    if options.image is .Some(path) {
+        asked.image = .Some(std.sys.Fs.resolve(path) ?? path.clone())
+        asked.background = .Some(options.background ?? .Image)
+    }
+    let named = settings.images.clone()
+    for image in [settings.choices.image.clone(), asked.image.clone()] { if image is .Some(path) { named.push(path.clone()) } }
+    let pictures = find_pictures(named, folder)
+    // It can have been removed since.
+    if left.image is .Some(path) && !pictures.any({ p => p.path == path }) { left.image = .None }
+    let choices = asked.over(left.over(settings.choices))
+    if choices.image is .None && pictures.len() > 0 { choices.image = .Some(pictures[0].path.clone()) }
+    let _ = look_of(choices)?
+    (choices, named)
+}
+
+fn start(options: Choices, no_window: bool) needs { rvm.Native, v4l2.Native, pipewire.Native, voice.Native, ui.WindowHost, std.tasks.Tasks, std.os.EpollSys, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Clock, std.sys.Unix } fails { Problem } {
+    // For the thread of the icon. Without a bus it stays empty.
+    let bus = std.sync.Channel.new<dbus.Bus>(1)
+    defer std.sync.Channel.close_drain(move bus) { move b => b.close() }
+    try {
+        match move enter_session(!no_window)? {
+            .Some(b) => match move bus.send(move b) {
+                .Ok(_) => {}
+                .Err(.Closed(back) | .Full(back)) => back.close()
+            }
+            .None => {
+                say("bloodcam is already running. The options of this start are not used.")
+                return
+            }
+        }
+    } catch {
+        dbus.Error { doing, message } => std.sys.Stdio.eprintln("$doing: $message. There will be no icon in the tray.")
+    }
+    bus.close()
+    let folder = gallery_folder()
+    let (choices, named) = gather(options, folder)?
+    let (places, models, speeds) = (find_places(), find_models(), speeds_path())
+
+    let bells = make_bells()?
+    // For the thread of the microphone, which has no bell.
+    let end = std.os.EpollSys.eventfd(0, std.os.EFD_NONBLOCK_CLOEXEC) catch { std.os.Errno { .. } => fail problem("there are too many open files") }
+    let quit = watch([end])?
+    let wishes = std.sync.Shared.new_mutex(Wishes { choices: choices.clone() })
+    defer std.sync.Shared.release_mutex(move wishes)
+    let board = std.sync.Shared.new_mutex(Board {})
+    defer std.sync.Shared.release_mutex(move board)
+    let heard = std.sync.Shared.new_mutex(Heard {})
+    defer std.sync.Shared.release_mutex(move heard)
+    let jobs = std.sync.Channel.unbounded<Job>()
+    defer jobs.release()
+    let ask = jobs.sink()
+    defer ask.release()
+    let trouble: Option<Problem> = .None
+    scope {
+        let librarian = fork {
+            let mine = board.share()
+            read_pictures(jobs, folder, mine, bells)
+            std.sync.Shared.release_mutex(move mine)
+        }
+        let camera = fork {
+            let (all, mine) = (wishes.share(), board.share())
+            let asks = ask.share()
+            serve(models, speeds, all, mine, asks, bells)
+            asks.release()
+            std.sync.Shared.release_mutex(move mine)
+            std.sync.Shared.release_mutex(move all)
+        }
+        let microphone = fork {
+            let (all, mine) = (wishes.share(), heard.share())
+            listen(places, quit, all, mine, bells)
+            std.sync.Shared.release_mutex(move mine)
+            std.sync.Shared.release_mutex(move all)
+        }
+        let icon = fork {
+            let all = wishes.share()
+            show_icon(bus, all, bells)
+            std.sync.Shared.release_mutex(move all)
+        }
+        live(!no_window, choices, named, folder, models, wishes, board, heard, ask, bells) catch { p => trouble = .Some(p) }
+        let _ = change(wishes, bells) { mut w => w.quit = true }
+        ring(end)
+        camera.join_ok()
+        microphone.join_ok()
+        icon.join_ok()
+        ask.close()
+        librarian.join_ok()
+    }
+    if trouble is .Some(p) { fail p }
+}
+
+fn show_devices() needs { rvm.Native, v4l2.Native, pipewire.Native, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    for d in v4l2.list() {
+        say("${d.path}  ${d.name}${if d.output { "  (virtual camera, free)" } else { "" }}")
+        for m in worth(d.modes) { say("    ${mode_name(m)}") }
+    }
+    show_microphones()
+    for e in rvm.engines() { say("${e.id}  ${engine_name(e)}  (engine, ${e.driver})") }
+    for path in find_models() { say("$path  (model)") }
+}
+
+/// Writes a line. Nobody is left to tell when it cannot be written.
+fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(text.concat("\n")) catch { _ => {} } }

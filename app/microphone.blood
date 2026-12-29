@@ -1,0 +1,223 @@
+/// The thread of the microphone: takes the noise out of the voice and gives it to the other programs.
+namespace bloodcam
+
+/// What the microphone says of itself, for the window.
+@derive(Eq)
+struct Heard {
+    /// Why there is no sound, or why it goes through as it is, or nothing.
+    problem: str = ""
+    /// The microphones that there are. The one with `default` is that of the desktop, which is the one to
+    /// listen to while the user has not chosen another one here.
+    sources: Vec<pipewire.Source> = []
+    /// The name in `sources` of the one that it listens to, or nothing.
+    from: str = ""
+    /// What takes the noise out now. It is not what was asked for when that cannot run.
+    noise: Noise = .Off
+    /// The part of the time that a core works, from 0 to 1 and in hundredths, or 0 while no other program
+    /// listens.
+    load: f64 = 0.0
+    /// The frames that came too late since the program began, which are heard as holes.
+    late: u64 = 0
+    /// What it adds to the voice until the others hear it, in milliseconds.
+    delay: f64 = 0.0
+}
+
+/// The frames that a network takes to come in while another one goes, for it not to be a click: 20 ms.
+const FADE: u64 = 960
+/// The longest that it sleeps when no other program listens, in milliseconds. It is how long it can take to
+/// see that the user quits.
+const NAP: i32 = 500
+/// How long it waits to look for PipeWire again, in milliseconds.
+const AGAIN: i32 = 2000
+
+/// What takes the noise out.
+priv struct Filter {
+    /// What was asked for.
+    noise: Noise = .Off
+    /// The network, or nothing, and then the voice goes through as it is. A `Vec`, because what is in an
+    /// `Option` cannot be changed where it is.
+    voice: Vec<voice.Voice> = []
+    /// Why there is no network when one was asked for.
+    problem: str = ""
+}
+
+priv fn Filter.hop(mut f: Filter, mut block: [f32], left: f32) needs { voice.Native } { for v in mut f.voice { v.hop(mut block, left) } }
+
+priv fn Filter.delay(f: Filter) -> u64 { if f.voice.is_empty() { 0 } else { f.voice[0].delay().to_u64() } }
+
+/// The way of the sound through the filters.
+priv struct Path {
+    /// The one that is heard and, while it changes, the one that takes its place.
+    filters: Vec<Filter> = [Filter {}]
+    /// The sound of the second one, and the frames that it has had.
+    other: Vec<f32> = []
+    age: u64 = 0
+}
+
+priv fn Path.hop(mut p: Path, mut block: Vec<f32>, left: f32) needs { voice.Native } {
+    let changes = p.filters.len() > 1
+    if changes {
+        p.other = block.clone()
+        p.filters[1].hop(mut p.other, left)
+    }
+    p.filters[0].hop(mut block, left)
+    if !changes { return }
+    // Until its delay is over the new one gives silence.
+    let start = p.filters[1].delay()
+    for i in 0..block.len() {
+        let at = p.age + i
+        let part = if at < start { 0.0 } else { std.f32.min((at - start).to_f32() / FADE.to_f32(), 1.0) }
+        block[i] = std.f32.lerp(block[i], p.other[i], part)
+    }
+    p.age += block.len()
+    if p.age >= start + FADE { p.settle() }
+}
+
+/// Leaves only the filter that was coming.
+priv fn Path.settle(mut p: Path) {
+    p.filters = [p.filters.pop() ?? Filter {}]
+    p.age = 0
+}
+
+/// Reads the networks that are asked for until nobody can ask. It is a thread of its own because it takes
+/// longer than a block of sound, and the one of the microphone goes before all other programs, so the kernel
+/// would end this one if it worked that long without a rest. Meanwhile the voice goes on as it was.
+priv fn read_filters(places: [str], asked: std.sync.Channel<Noise>, ready: std.sync.Channel<Filter>) needs { std.sys.Fs, std.sys.Stdio } {
+    loop {
+        let noise = asked.recv() catch { std.sync.ChannelClosed { .. } => return }
+        let f = Filter { noise }
+        if noise != .Off {
+            try { f.voice = [read_voice(places, noise)?] } catch {
+                Problem { text } => {
+                    std.sys.Stdio.eprintln(text)
+                    f.problem = text
+                }
+            }
+        }
+        let _ = ready.send(f)
+    }
+}
+
+/// What the thread of the microphone keeps while PipeWire comes and goes.
+priv struct Ear {
+    path: Path = Path {}
+    /// The last thing that was asked of [[read_filters]].
+    noise: Noise = .Off
+    now: Heard = Heard {}
+}
+
+/// Runs the microphone until the user quits. What fails is said in `heard`, and it tries again after some
+/// time: PipeWire can start later, or again. `quit` is a descriptor that can be read once the user quits.
+fn listen(places: [str], quit: i32, wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, heard: view std.sync.Shared<std.sync.Mutex<Heard>>, bells: Bells) needs { pipewire.Native, voice.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.EpollSys } {
+    let asked = std.sync.Channel.unbounded<Noise>()
+    defer asked.release()
+    let ready = std.sync.Channel.unbounded<Filter>()
+    defer ready.release()
+    scope {
+        let reader = fork { read_filters(places, asked, ready) }
+        let ear = Ear {}
+        while !std.sync.Shared.with_mutex(wishes, { mut w => w.quit }) {
+            let text = try {
+                ear.work(asked, ready, wishes, heard, bells)?
+                break
+            } catch { pipewire.Error { doing, message } => "$doing: $message" }
+            let now = Heard { problem: text, noise: ear.now.noise, late: ear.now.late }
+            if now != ear.now {
+                std.sys.Stdio.eprintln(now.problem)
+                std.sync.Shared.with_mutex(heard) { mut h => h = now.clone() }
+                ring(bells.window)
+                ear.now = now
+            }
+            sleep(quit, AGAIN)
+        }
+        asked.close()
+        reader.join_ok()
+    }
+}
+
+/// Takes the sound through the filters until the user quits. This thread goes before those of other
+/// programs, so it never waits for a lock: what is taken is looked at again with the next block.
+priv fn Ear.work(mut e: Ear, asked: std.sync.Channel<Noise>, ready: std.sync.Channel<Filter>, wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, heard: view std.sync.Shared<std.sync.Mutex<Heard>>, bells: Bells) needs { pipewire.Native, voice.Native, std.sys.Clock, std.os.EpollSys } fails { pipewire.Error } {
+    let w = pipewire.Watch.open()?
+    defer w.close()
+    let m = pipewire.Microphone.open(w, voice.HOP.to_u32())
+    defer m.close()
+    let block: Vec<f32> = []
+    let (seen, late): (u64, u64) = (0, e.now.late)
+    let (left, wanted): (f32, Option<str>) = (1.0, .None)
+    let (since, busy): (u64, u64) = (std.sys.Clock.now(), 0)
+    let (sources, told, stale): (Vec<pipewire.Source>, Heard, bool) = ([], Heard {}, true)
+    loop {
+        let some = m.next(mut block, NAP)?
+        let start = std.sys.Clock.now()
+        if some {
+            e.path.hop(mut block, left)
+            m.give(block)
+            busy += std.sys.Clock.now() - start
+        }
+        if std.sync.Shared.try_with_mutex(wishes, { mut w => (w.quit, w.version) }) is .Some((quit, version)) {
+            if quit { return }
+            if version != seen && std.sync.Shared.try_with_mutex(wishes, { mut w => w.choices.clone() }) is .Some(c) {
+                seen = version
+                left = left_of(c.limit ?? LIMIT)
+                wanted = c.microphone.clone()
+                stale = true
+                if (c.noise ?? NOISE) != e.noise {
+                    e.noise = c.noise ?? NOISE
+                    let _ = asked.send(e.noise)
+                }
+            }
+        }
+        if e.path.filters.len() == 1 && ready.try_recv() is .Ok(f) {
+            // Of two that were asked for in a row only the last one counts.
+            if f.noise == e.noise {
+                e.path.filters.push(f)
+                stale = true
+            }
+        }
+
+        let whole = start - since >= 1_000_000_000
+        if !whole && !stale { continue }
+        stale = false
+        if w.changed()? { sources = w.sources() }
+        let from = pick_microphone(sources, wanted)
+        if from is .Some(name) { m.listen_to(name) }
+        if whole {
+            // Rounded up, for the window not to hear of each small change.
+            e.now.load = std.f64.ceil(busy.to_f64() / (start - since).to_f64() * 100.0) / 100.0
+            // Nobody listens, so nobody hears the change either.
+            if busy == 0 && e.path.filters.len() > 1 { e.path.settle() }
+            since = start
+            busy = 0
+        }
+        let f = e.path.filters[e.path.filters.len() - 1]
+        e.now = Heard {
+            problem: if from is .Some(_) { f.problem.clone() } else if sources.is_empty() { "there is no microphone" } else { "there are only microphones of other programs: choose one" }
+            sources: sources.clone()
+            from: from ?? ""
+            noise: if f.voice.is_empty() { .Off } else { f.noise }
+            load: e.now.load
+            late: late + m.late()
+            delay: (m.delay().to_u64() + f.delay()).to_f64() / 48.0
+        }
+        if e.now != told && std.sync.Shared.try_with_mutex(heard, { mut h => h = e.now.clone() }) is .Some(_) {
+            told = e.now.clone()
+            ring(bells.window)
+        }
+    }
+}
+
+/// How much of the noise is left when it goes down `limit` decibels.
+priv fn left_of(limit: u64) -> f32 { if limit >= 100 { 0.0 } else { std.f32.pow(10.0, -(limit.to_f32()) / 20.0) } }
+
+/// The network that takes out `noise`, from the first of `places` that has its files.
+fn read_voice(places: [str], noise: Noise) -> voice.Voice needs { std.sys.Fs } fails { Problem } {
+    let models: Vec<onnx.Model> = []
+    for path in find_voice(places, noise)? {
+        let bytes = std.sys.Fs.read(path) catch { e => fail problem("$path: ${e.kind.message()}") }
+        models.push(onnx.Model.read(bytes) catch { e => fail problem("$path: ${e.doing}: ${e.message}") })
+    }
+    try {
+        if noise == .Light { voice.Voice.deep_filter(models[0], models[1], models[2])? } else { voice.Voice.dual_path(models[0])? }
+    } catch { voice.Error { doing, message } => fail problem("$doing: $message") }
+}

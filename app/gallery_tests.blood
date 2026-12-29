@@ -1,0 +1,71 @@
+namespace bloodcam
+
+test "a picture that is added never takes the place of another one" {
+    provide { std.sys.MemFs } {
+        for folder in ["/a", "/b"] { std.sys.Fs.make_dir_all(folder)? }
+        std.sys.Fs.write("/a/beach.png", b"one")?
+        std.sys.Fs.write("/b/beach.png", b"two")?
+        assert keep("/a/beach.png", b"one", "/mine")? == "/mine/beach.png"
+        assert keep("/b/beach.png", b"two", "/mine")? == "/mine/beach-2.png"
+        // The same one again is the one that is there, also from another place.
+        std.sys.Fs.write("/b/same.png", b"one")?
+        assert keep("/b/same.png", b"one", "/mine")? == "/mine/beach.png"
+        assert std.sys.Fs.read("/mine/beach.png")? == b"one".to_vec()
+        assert std.sys.Fs.read("/mine/beach-2.png")? == b"two".to_vec()
+        assert std.sys.Fs.list("/mine")?.len() == 2
+    }
+}
+
+test "the gallery has the pictures of the settings and ours, and knows which can be removed" {
+    provide { std.sys.MemFs } {
+        for folder in ["/a/inside.png", "/mine"] { std.sys.Fs.make_dir_all(folder)? }
+        for file in ["/a/2.JPG", "/a/1.webp", "/a/notes.txt", "/a/.hidden.png", "/mine/3.png", "/one.png"] { std.sys.Fs.write(file, b"x")? }
+        let all = find_pictures(["/one.png", "/a", "/a/1.webp"], "/mine")
+        assert [p.path.clone() for p in all] == ["/one.png", "/a/1.webp", "/a/2.JPG", "/mine/3.png"]
+        assert [p.mine for p in all] == [false, false, false, true]
+    }
+}
+
+/// The start of a JPEG whose EXIF says `turn`, with the bytes in the order that `little` says.
+priv fn a_photo(turn: u16, little: bool) -> Vec<u8> {
+    let tiff = std.bytes.Bytes.new()
+    tiff.push_str(if little { "II" } else { "MM" })
+    // The mark of a TIFF, where its table is, and a table of two entries: the width, and how it was held.
+    for (value, size) in [(42u32, 2u64), (8, 4), (2, 2), (0x0100, 2), (3, 2), (1, 4), (640, 2), (0, 2), (0x0112, 2), (3, 2), (1, 4), (turn.to_u32(), 2), (0, 2), (0, 4)] {
+        if size == 2 { if little { tiff.push_u16_le(value.to_u16()) } else { tiff.push_u16_be(value.to_u16()) } } else if little { tiff.push_u32_le(value) } else { tiff.push_u32_be(value) }
+    }
+    let out = std.bytes.Bytes.new()
+    // Before the EXIF there can be other things.
+    out.push_bytes(b"\xff\xd8\xff\xe0\x00\x04ab\xff\xe1")
+    out.push_u16_be((tiff.len() + 8).to_u16())
+    out.push_bytes(b"Exif\x00\x00")
+    out.push_bytes(tiff)
+    out.push_bytes(b"\xff\xda\x00\x02")
+    std.bytes.Bytes.into_vec(move out)
+}
+
+test "how a photograph was held is read, and one that is broken is straight" (seed: u64) {
+    for little in [true, false] {
+        for turn in 1u16..=8 { assert orientation(a_photo(turn, little)) == turn.to_u32() }
+        assert orientation(a_photo(9, little)) == 1
+        let whole = a_photo(6, little)
+        // What comes after the EXIF is not needed.
+        for n in 0..whole.len() { assert orientation(whole.view_of()[0..n]) == if n < whole.len() - 4 { 1 } else { 6 } }
+        let r = std.rand.seeded(seed)
+        for _ in 0..200 {
+            let bytes = whole.clone()
+            bytes[r.below(bytes.len())] = r.below(256).to_u8()
+            assert orientation(bytes) <= 8
+        }
+    }
+}
+
+test "a picture covers its place whole and in the middle" {
+    // Four columns of a colour each: a square takes the two of the middle.
+    let pixels: Vec<u8> = []
+    for _ in 0..2 { for red in [10u8, 20, 30, 40] { pixels.push_bytes([red, 0, 0, 255]) } }
+    let png = image.png_encode(image.Image { w: 4, h: 2, pixels })?
+    let all = cover(png, 2, 2)?
+    assert [all[i * 4] for i in 0..4] == [20, 30, 20, 30]
+    assert (try cover(png.view_of()[0..png.len() / 2], 2, 2)) is .Err(_)
+}

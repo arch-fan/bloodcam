@@ -1,0 +1,158 @@
+/// What each engine and each noise removal can do, whether its result is right and how long it takes, as a
+/// text to send to somebody. It says nothing of the user.
+namespace bloodcam
+
+/// The frames of each measure.
+const FRAMES: u64 = 120
+/// The times that the result is copied to the CPU.
+const READS: u64 = 20
+/// The hops of sound for each network of the voice, one each 10 ms.
+const HOPS: u64 = 300
+/// Some numbers of the hop 100 of [[babble]], one of each 40, when ONNX Runtime runs each network.
+const CLEAN: [(Noise, [f32; 12]); 3] = [
+    (.Light, [0.006434, 0.105636, 0.073659, 0.031546, 0.001561, -0.034637, -0.069367, -0.107157, 0.002707, 0.103299, 0.075565, 0.028445])
+    (.Good, [0.003795, 0.105560, 0.077496, 0.034308, -0.004972, -0.029699, -0.073556, -0.104238, 0.001234, 0.105531, 0.078120, 0.035419])
+    (.Best, [0.000840, 0.035663, 0.023359, 0.005874, -0.002368, -0.005852, -0.021269, -0.034241, -0.002335, 0.033066, 0.025770, 0.009550])
+]
+
+fn bench(c: Choices, steps: bool) needs { rvm.Native, pipewire.Native, voice.Native, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Problem } {
+    let found = find_models()
+    let paths: Vec<str> = if c.model is .Some(_) || found.len() == 0 { [pick_model(found, c.model)?] } else { found }
+    let models: Vec<onnx.Model> = []
+    for path in paths { models.push(read_model(path)?) }
+    let engines = find_engines()
+    if c.engine is .Some(name) {
+        let all = rvm.engines()
+        let .Some(i) = find_engine(all, name) else { fail problem("there is no engine called `$name`: see `bloodcam devices`") }
+        engines = [all[i].clone()]
+    }
+    let look = look_of(c)?
+    let sizes: Vec<(u32, u32)> = [(1280, 720), (1920, 1080), (3840, 2160)]
+    if c.mode is .Some(name) {
+        let parts = name.split("x")
+        if parts.len() != 2 { fail problem("write the size as 1280x720, up to 8192") }
+        sizes = [(side(parts[0]), side(parts[1]))]
+        if sizes[0].0 % 4 != 0 || sizes[0].1 % 2 != 0 || sizes[0].0 * sizes[0].1 == 0 { fail problem("the width has to be a multiple of 4, and the height of 2") }
+    }
+    say("bloodcam $VERSION, Linux ${fact("/proc/sys/kernel/osrelease", "")}, ${fact("/proc/cpuinfo", "model name")}")
+    let gpus = wgpu.list()
+    if engines.len() == 0 { say("There is no GPU with a Vulkan driver.") }
+    for e in engines {
+        say("\n${engine_name(e)}: ${e.driver}")
+        if gpus.find({ g => g.id == e.gpu }) is .Some(g) { say("  16-bit numbers ${yes(g.f16)}, memory of the processor ${yes(g.unified)}") }
+        for i in 0..models.len() {
+            // Another engine or model can still work.
+            measure_model(e, models[i], model_name(paths[i]), look, sizes, c.framing ?? .Auto, steps) catch {
+                Problem { text } => say("    it fails: $text")
+                rvm.Error { doing, message } | wgpu.Error { doing, message } => say("    it fails: $doing: $message")
+            }
+        }
+    }
+    // The last one, because of the priority.
+    let places = find_places()
+    for (noise, right) in CLEAN {
+        if (try find_voice(places, noise)).is_err() { continue }
+        say("\nThe noise of the microphone, ${word(noise)}")
+        measure_voice(read_voice(places, noise)?, right)
+    }
+}
+
+/// Runs a network as the microphone does: a hop each 10 ms, and before the threads of other programs.
+priv fn measure_voice(move v: voice.Voice, right: [f32]) needs { pipewire.Native, voice.Native, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock } {
+    let (sound, times, off): (Vec<f32>, Vec<u64>, f32) = (babble(), [], 0.0)
+    let step: u64 = 10_000_000
+    pipewire.hurry()
+    for i in 0..HOPS {
+        let at = i * voice.HOP % sound.len()
+        let hop = sound.slice(at, at + voice.HOP)
+        let start = std.sys.Clock.now()
+        v.hop(mut hop, 0.0)
+        let took = std.sys.Clock.now() - start
+        times.push(took)
+        if i == 99 { for k in 0..right.len() { off = std.f32.max(off, (hop[k * 40] - right[k]).abs()) } }
+        std.tasks.sleep(std.time.nanos(step.saturating_sub(took))) catch { std.tasks.Cancelled { .. } => return }
+    }
+    times.sort()
+    let (middle, slow) = (times[HOPS / 2].to_f64() / 1.0e6, times[HOPS * 99 / 100].to_f64() / 1.0e6)
+    say("  the result is ${if off < 0.001 { "right" } else { "WRONG" }}: ${hundredths(off.to_f64() * 100.0)} % off at most")
+    say("  ${hundredths(middle)} ms for each 10 ms of sound, and no more than ${hundredths(slow)} ms in 99 of 100")
+}
+
+/// A second of something like a voice, which stops now and then, in some noise. It is always the same.
+priv fn babble() -> Vec<f32> {
+    let hiss = noise(48000)
+    Vec.from_fn(48000) { i =>
+        let v = (hiss[i].to_f64() - 127.5) / 640.0
+        if i / 9600 % 2 == 0 { for k in 1..9 { v += std.f64.sin(2.0 * std.f64.PI * 150.0 * (k * i).to_f64() / 48000.0) / (k * 10).to_f64() } }
+        v.to_f32()
+    }
+}
+
+priv fn measure_model(e: rvm.Engine, model: onnx.Model, name: str, look: Look, sizes: [(u32, u32)], framing: Framing, steps: bool) needs { rvm.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Problem, rvm.Error, wgpu.Error } {
+    say("  $name")
+    let off = check(e, model, name)?
+    if off is .Some(v) { say("    the result is ${if v <= MOST { "right" } else { "WRONG" }}: ${hundredths(v * 100.0)} % off at most") }
+    for (width, height) in sizes {
+        let mode = v4l2.Mode { pixels: .Nv12, width, height, numerator: 1, denominator: 30 }
+        let bytes = width * height * 3 / 2
+        let s = Scene.open(e, model, mode, width, bytes, v4l2.Colors {}, framing)?
+        defer s.close()
+        s.prepare(look)?
+        s.gpu.fill(s.input, noise(bytes))?
+        let each = s.time(FRAMES)?
+        let result: Vec<u8> = Vec.filled(bytes.to_u64(), 0)
+        let start = std.sys.Clock.now()
+        for _ in 0..READS { s.gpu.read(s.output, mut result)? }
+        let back = (std.sys.Clock.now() - start).to_f64() / READS.to_f64() / 1.0e6
+        say("    ${width}x$height ${word(framing)}: ${hundredths(each)} ms, ${(1000.0 / each).to_u64()} fps, ${hundredths(back)} ms to read it, the model looks at ${s.runner.width}x${s.runner.height}")
+        if steps { if e.kind == .Npu { say("      only the steps of a GPU alone can be measured") } else { profile(mut s)? } }
+    }
+}
+
+priv fn yes(v: bool) -> str { if v { "yes" } else { "no" } }
+
+priv fn noise(bytes: u32) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(bytes.to_u64())
+    let r: u32 = 1
+    for _ in 0..bytes {
+        r = r ^ (r << 13)
+        r = r ^ (r >> 17)
+        r = r ^ (r << 5)
+        out.push(96 + (r & 63).to_u8())
+    }
+    out
+}
+
+/// What the file at `path` of the kernel says of `name`, or its first line.
+priv fn fact(path: str, name: str) -> str needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } | std.Malformed { .. } => return "?" }
+    for line in text.lines() {
+        if !line.starts_with(name) { continue }
+        let parts = line.split(":")
+        return parts[parts.len() - 1].trim().clone()
+    }
+    "?"
+}
+
+fn hundredths(v: f64) -> f64 { std.f64.round(v * 100.0) / 100.0 }
+
+/// A side of a size, or 0 if it is not one.
+priv fn side(text: str) -> u32 {
+    let n = std.num.parse_u64(text) catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
+    if n > 8192 { 0 } else { n.to_u32() }
+}
+
+/// The shortest time of each step in some frames.
+priv fn profile(mut s: Scene) needs { rvm.Native, std.sys.Stdio } fails { rvm.Error, wgpu.Error } {
+    if !s.gpu.info.timestamps { return say("      this GPU cannot measure each step") }
+    let n = s.runner.len()
+    let room = n + 4
+    let timer = s.gpu.timer(room.to_u32())?
+    let best: Vec<f64> = Vec.filled(room, 1.0e9)
+    for i in 0..FRAMES / 2 {
+        s.run(false, .Some(timer))?
+        let t = s.gpu.times(timer, room)?
+        for k in 0..room { best[k] = std.f64.min(best[k], t[k]) }
+    }
+    for k in 0..room { say("      ${best[k].to_u64()} us  ${if k < n { s.runner.name(k) } else { "around the model" }}") }
+}

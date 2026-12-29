@@ -1,0 +1,145 @@
+/// The thread of the icon in the system tray, and the name with which the program runs once in each session.
+namespace bloodcam
+
+/// The name of the program that runs, on the bus of the session.
+priv const NAME: str = "bloodcam.Instance"
+
+/// The bus of the session with [[NAME]] on it, which is ours, for the icon. It is nothing when the program
+/// already runs, and then `wake` says whether that one has to open its window.
+fn enter_session(wake: bool) -> Option<dbus.Bus> needs { std.sys.Env, std.sys.Unix, std.sys.Net } fails { dbus.Error } {
+    let bus = dbus.Bus.open()?
+    errdefer bus.close()
+    if bus.claim(NAME)? { return .Some(move bus) }
+    if wake { bus.wake(NAME)? }
+    bus.close()
+    .None
+}
+
+/// Shows the icon with the connection that is in `bus`, if there is one, and does what its menu says until the
+/// user quits. When it cannot, it says why, and that nobody shows the icon.
+fn show_icon(bus: std.sync.Channel<dbus.Bus>, wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, bells: Bells) needs { std.os.EpollSys, std.sys.Net, std.sys.Stdio } {
+    follow_tray(bus, wishes, bells) catch {
+        // There is no bus, and that is already said.
+        std.sync.ChannelClosed { .. } => return
+        Problem { text } => std.sys.Stdio.eprintln(text)
+        dbus.Error { doing, message } => std.sys.Stdio.eprintln("the icon in the tray: $doing: $message")
+    }
+    let _ = change(wishes, bells) { mut w => w.icon = false }
+}
+
+priv fn follow_tray(bus: std.sync.Channel<dbus.Bus>, wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, bells: Bells) needs { std.os.EpollSys, std.sys.Net } fails { Problem, std.sync.ChannelClosed, dbus.Error } {
+    let (awake, asleep) = (icon("bloodcam", AWAKE)?, icon("bloodcam-off", ASLEEP)?)
+    let now = std.sync.Shared.with_mutex(wishes) { mut w => w.clone() }
+    let t = tray.open(bus.recv()?, "bloodcam", awake, entries(now.choices))?
+    defer t.close()
+    let watched = watch([t.fd(), bells.tray])?
+    // What the menu puts back.
+    let (behind, noise): (Background, Noise) = (.Blur, .Light)
+    while !now.quit {
+        if removes_background(now.choices) { behind = now.choices.background ?? behind }
+        if removes_noise(now.choices) { noise = now.choices.noise ?? noise }
+        t.set_icon(if idle(now.choices) { asleep } else { awake })?
+        t.set_menu(entries(now.choices))?
+        sleep(watched, -1)
+        hush(bells.tray)
+        for e in t.read()? {
+            let _ = change(wishes, bells) { mut w =>
+                match e {
+                    .Clicked | .Called | .Chosen(OPEN) => w.open = true
+                    .Chosen(BACKGROUND) => w.choices.background = .Some(if removes_background(w.choices) { .Off } else { behind })
+                    .Chosen(VOICE) => w.choices.noise = .Some(if removes_noise(w.choices) { .Off } else { noise })
+                    .Chosen(_) => w.quit = true
+                }
+            }
+        }
+        let shown = t.shown()
+        if shown != now.icon { let _ = change(wishes, bells) { mut w => w.icon = shown } }
+        now = std.sync.Shared.with_mutex(wishes) { mut w => w.clone() }
+    }
+}
+
+priv fn removes_background(c: Choices) -> bool { c.background != .Some(.Off) }
+
+priv fn removes_noise(c: Choices) -> bool { (c.noise ?? NOISE) != .Off }
+
+/// Whether the camera and the microphone go through as they are.
+priv fn idle(c: Choices) -> bool { !removes_background(c) && !removes_noise(c) }
+
+/// The places of the entries of the menu. The last one is to quit.
+priv const OPEN: u64 = 0
+priv const BACKGROUND: u64 = 1
+priv const VOICE: u64 = 2
+
+/// The first entry is for the desktops where a click on the icon opens the menu.
+priv fn entries(c: Choices) -> Vec<tray.Entry> {
+    [
+        .Text("Open bloodcam")
+        .Check { text: "Remove the background", on: removes_background(c) }
+        .Check { text: "Remove the noise", on: removes_noise(c) }
+        .Separator
+        .Text("Quit")
+    ]
+}
+
+/// The picture is for the desktops that do not have `name` in their theme, as when the program is not
+/// installed.
+priv fn icon(name: str, png: str) -> tray.Icon fails { Problem } {
+    let picture = image.decode(from_text(png), image.Caps {}) catch { e => fail explain_image(name, e) }
+    tray.Icon { name: name.clone(), width: picture.w, height: picture.h, pixels: picture.pixels }
+}
+
+/// `assets/hicolor/32x32/apps/bloodcam.png` in base64.
+priv const AWAKE: str = """
+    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
+    """
+
+/// `assets/hicolor/32x32/apps/bloodcam-off.png` in base64.
+priv const ASLEEP: str = """
+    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
+    RK5CYII=
+    """

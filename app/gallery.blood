@@ -1,0 +1,74 @@
+/// The pictures that can be put behind the person: those that the settings name, which stay where they
+/// are, and those added in the window, which are copied to a folder of ours.
+namespace bloodcam
+
+@derive(Eq)
+struct Picture {
+    path: str
+    /// Whether it is a copy of ours, which the window can remove.
+    mine: bool
+}
+
+/// The folder for the pictures that are added in the window.
+fn gallery_folder() -> str needs { std.sys.Env } { std.path.join(data_folder(), "images") }
+
+const ENDINGS: [str; 6] = ["png", "jpg", "jpeg", "webp", "gif", "bmp"]
+
+/// The files in the folder `path` with one of `endings`, by name. It is the file itself when it is not a
+/// folder.
+fn look_in(path: str, endings: [str]) -> Vec<str> needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(path) catch { std.sys.IoError { .. } => return [path.clone()] }
+    let out: Vec<str> = []
+    for e in entries {
+        let ending = (std.path.extension(e.name) ?? "").lower()
+        if e.kind != .Dir && !e.name.starts_with(".") && endings.any({ x => x == ending }) { out.push(std.path.join(path, e.name)) }
+    }
+    out.sort()
+    out
+}
+
+/// All the pictures: those that `named` says, as files or as folders of them, and those of ours.
+fn find_pictures(named: [str], folder: str) -> Vec<Picture> needs { std.sys.Fs } {
+    let out: Vec<Picture> = []
+    let places = [p.clone() for p in named]
+    if std.sys.Fs.exists(folder) ?? false { places.push(folder.clone()) }
+    for place in places {
+        for path in look_in(place, ENDINGS) {
+            if !out.any({ x => x.path == path }) { out.push(Picture { path: path.clone(), mine: path.starts_with("$folder/") }) }
+        }
+    }
+    out
+}
+
+/// The name of a picture for a person, without what Nix puts before it.
+fn name_of(path: str) -> str {
+    let name = std.path.file_name(path) ?? path.clone()
+    if path.starts_with("/nix/store/") && name.len() > 33 && name.byte(32) == '-' { name[33..name.len()].clone() } else { name }
+}
+
+/// Copies the picture `bytes`, which is at `from`, to `folder`, and answers where it is. A picture that
+/// is already there is not copied again. In file systems such as btrfs and XFS the copy shares its
+/// blocks with `from`, so it takes no space.
+fn keep(from: str, bytes: [u8], folder: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(folder)?
+    for p in look_in(folder, ENDINGS) {
+        if std.sys.Fs.stat(p)?.len != bytes.len() { continue }
+        let there = std.sys.Fs.read(p)?
+        if there.view_of() == bytes { return p.clone() }
+    }
+    let name = std.path.file_name(from) ?? "picture"
+    let ending = std.path.extension(name) ?? "png"
+    let stem = name.strip_suffix(".$ending") ?? name.clone()
+    let (to, n): (str, u64) = (std.path.join(folder, name), 2)
+    loop {
+        let _ = std.sys.Fs.copy_file_with(from, to, std.sys.CopyOptions { overwrite: .FailIfExists, mode: .Default }) catch {
+            e => {
+                if e.kind != .Exists { fail e }
+                to = std.path.join(folder, "$stem-$n.$ending")
+                n += 1
+                continue
+            }
+        }
+        return to
+    }
+}

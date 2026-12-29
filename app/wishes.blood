@@ -1,0 +1,74 @@
+/// How the threads tell each other things. What the user wants is here, for all of them. What each worker
+/// says of itself is on its own board: [[Board]] is that of the camera, and [[Heard]] that of the microphone.
+/// Nobody holds two of these locks at once.
+namespace bloodcam
+
+/// What the user wants, said in the window or in the tray. Only [[change]] writes it, except `open`, which
+/// the main thread takes.
+struct Wishes {
+    choices: Choices
+    /// One more at each [[change]].
+    version: u64 = 1
+    /// Somebody asked for the window. One that is open ends, for the main thread to open another: only a new
+    /// window comes to the front.
+    open: bool = false
+    quit: bool = false
+    /// Whether a desktop shows the icon. Only the tray says it. Without the icon nobody could find the
+    /// program once its window is closed.
+    icon: bool = false
+}
+
+/// What wakes each thread that sleeps until something changes. They are descriptors to wait on, and who was
+/// woken calls [[hush]] before it looks. The microphone has none: it looks at each block of sound.
+@derive(Copy)
+struct Bells {
+    /// Of the main thread, with the window or without it. The workers ring it when their board changes.
+    window: i32
+    camera: i32
+    tray: i32
+}
+
+fn make_bells() -> Bells needs { std.os.EpollSys } fails { Problem } {
+    try { Bells { window: make_bell()?, camera: make_bell()?, tray: make_bell()? } } catch { std.os.Errno { .. } => fail problem("there are too many open files") }
+}
+
+priv fn make_bell() -> i32 needs { std.os.EpollSys } fails { std.os.Errno } { std.os.EpollSys.eventfd(0, std.os.EFD_NONBLOCK_CLOEXEC)? }
+
+/// Wakes who waits on `bell`, now or the next time that it waits.
+fn ring(bell: i32) needs { std.os.EpollSys } {
+    let _ = std.os.EpollSys.eventfd_write(bell, std.os.EventFdBuf { value: 1 }, 8) catch { std.os.Errno { .. } => 0 }
+}
+
+/// Takes the rings that there are, so that `bell` can be waited on again.
+fn hush(bell: i32) needs { std.os.EpollSys } {
+    let count = std.os.EventFdBuf { value: 0 }
+    let _ = std.os.EpollSys.eventfd_read(bell, mut count, 8) catch { std.os.Errno { .. } => 0 }
+}
+
+/// A descriptor to wait on for all of `fds`, with [[sleep]]. As the bells, it is there until the program ends.
+fn watch(fds: [i32]) -> i32 needs { std.os.EpollSys } fails { Problem } {
+    try {
+        let all = std.os.EpollSys.epoll_create1(std.os.EPOLL_CLOEXEC)?
+        for fd in fds { let _ = std.os.EpollSys.epoll_ctl(all, std.os.EPOLL_CTL_ADD, fd, std.os.EpollEntry { words: [std.os.EPOLLIN, 0, 0, 0] })? }
+        all
+    } catch { std.os.Errno { .. } => fail problem("there are too many open files") }
+}
+
+/// Sleeps until one of `watched` can be read, or for `millis` if it is not negative. That of `std.sys.Poll`
+/// wakes up each second, to see whether its task was cancelled.
+fn sleep(watched: i32, millis: i32) needs { std.os.EpollSys } {
+    let ready = std.os.EpollEvents { words: [0; 256] }
+    // A signal ends it before. Who wakes up looks at everything anyway.
+    let _ = std.os.EpollSys.epoll_wait(watched, mut ready, 64, millis) catch { std.os.Errno { .. } => 0 }
+}
+
+/// Changes what the user wants, wakes everybody and answers the new version.
+fn change(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, bells: Bells, how: |mut Wishes| -> ()) -> u64 needs { std.os.EpollSys } {
+    let version = std.sync.Shared.with_mutex(wishes) { mut w =>
+        how(mut w)
+        w.version += 1
+        w.version
+    }
+    for bell in [bells.window, bells.camera, bells.tray] { ring(bell) }
+    version
+}

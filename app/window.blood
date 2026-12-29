@@ -1,0 +1,396 @@
+/// The window: what it knows, and what each choice does. See [[draw]] for how it looks.
+namespace bloodcam
+
+/// Which list of choices is open.
+@derive(Copy, Eq)
+enum Menu { None, Camera, Mode, Model, Engine, Microphone }
+
+/// What changes from one day to another, and what is chosen once.
+@derive(Copy, Eq)
+enum Page { Daily, Settings }
+
+@derive(Eq)
+enum Msg {
+    /// The worker has something new.
+    Ring
+    Resized { width: f32, height: f32 }
+    Page { to: Page }
+    Background { to: Background }
+    View { to: View }
+    Framing { to: Framing }
+    Blur { to: u64 }
+    Color { to: str }
+    Image { index: u64 }
+    /// Opens the file chooser of the desktop, and the chooser has something to say.
+    Choose
+    Answered
+    /// Takes the chosen picture out of the gallery. It has to be said twice.
+    Remove
+    Open { menu: Menu }
+    Camera { index: u64 }
+    Mode { index: u64 }
+    Model { index: u64 }
+    Engine { index: u64 }
+    /// The first one is that of the desktop, and then those of [[Heard]].
+    Microphone { index: u64 }
+    Noise { to: Noise }
+    Limit { to: u64 }
+}
+
+struct Panel {
+    choices: Choices
+    report: Report = Report {}
+    heard: Heard = Heard {}
+    devices: Vec<v4l2.Device> = []
+    engines: Vec<rvm.Engine> = []
+    /// Whether the sound comes too late, by the last [[Count]].
+    slow: bool = false
+    count: Option<Count> = .None
+    /// Whether the program goes on when the window is closed.
+    stays: bool = false
+    icon: ui.ImageId = ui.ImageId.none()
+    page: Page = .Daily
+    menu: Menu = .None
+    width: f32 = WIDTH
+    height: f32 = HEIGHT
+    picture: ui.ImageId = ui.ImageId.none()
+    picture_width: u32 = 16
+    picture_height: u32 = 9
+    /// The pixels of the picture, that go back to the worker for it to write the next one there.
+    pixels: Vec<u8> = []
+    gallery: Vec<Picture> = []
+    models: Vec<str> = []
+    /// How the gallery shows each picture. There is no image for those that cannot be read.
+    thumbnails: Map<str, ui.ImageId> = Map.new()
+    /// Whether one more is being read.
+    reading: bool = false
+    /// Whether the file chooser is open.
+    choosing: bool = false
+    /// Why a picture was not added or removed.
+    trouble: str = ""
+    /// Whether the next [[Msg.Remove]] is for real.
+    sure: bool = false
+    todo: Todo = Todo {}
+}
+
+/// How many frames of sound had come too late at the moment `at`, in nanoseconds.
+@derive(Copy)
+struct Count { at: u64, late: u64 }
+
+/// What a message leaves for the loop of the window to do.
+struct Todo {
+    /// The worker or the librarian have said something.
+    look: bool = false
+    /// The worker has to be told of the choices.
+    tell: bool = false
+    /// Look again at which cameras there are.
+    list: bool = false
+    choose: bool = false
+    answer: bool = false
+    remove: Option<Picture> = .None
+}
+
+const WIDTH: f32 = 1240.0
+const HEIGHT: f32 = 740.0
+
+/// The camera that is running, or the one that would be.
+fn Panel.device(p: Panel) -> Option<u64> {
+    for i in cameras(p.devices) { if p.devices[i].path == p.report.camera { return .Some(i) } }
+    try pick_camera(p.devices, p.choices.camera)
+}
+
+/// Which picture of the gallery is behind the person.
+fn Panel.chosen(p: Panel) -> Option<u64> {
+    let .Some(path) = p.choices.image else { return .None }
+    p.gallery.find_index({ x => x.path == path })
+}
+
+/// Puts `to` behind the person, and shows it: the other views have no background.
+priv fn Panel.put(mut p: Panel, to: Background) {
+    p.choices.background = .Some(to)
+    if p.choices.view is .Some(_) { p.choices.view = .Some(.Composition) }
+}
+
+priv fn on(mut p: Panel, move msg: Msg) {
+    // These do not come from the user, so they leave what is open and what is said as they are.
+    match msg {
+        .Ring => {
+            p.todo.look = true
+            return
+        }
+        .Answered => {
+            p.todo.answer = true
+            return
+        }
+        .Resized { width, height } => {
+            p.width = width
+            p.height = height
+            return
+        }
+        _ => {}
+    }
+    let before = p.menu
+    p.menu = .None
+    let sure = p.sure
+    p.sure = false
+    p.trouble = ""
+    match move msg {
+        .Ring | .Answered | .Resized { .. } => return
+        .Open { menu } => {
+            if menu != before { p.menu = menu }
+            p.todo.list = p.menu == .Camera
+            return
+        }
+        .Page { to } => {
+            p.page = to
+            return
+        }
+        .Background { to } => p.put(to)
+        .View { to } => p.choices.view = .Some(to)
+        .Framing { to } => p.choices.framing = .Some(to)
+        .Blur { to } => p.choices.blur = .Some(to)
+        // By its id, because two can have the same name.
+        .Engine { index } => {
+            let ids: Vec<str> = [SAVE, FAST]
+            for e in p.engines { ids.push(e.id.clone()) }
+            p.choices.engine = ids.get_cloned(index)
+        }
+        // By its name, because its folder is another one in each version of the package.
+        .Model { index } => if index < p.models.len() { p.choices.model = .Some(model_name(p.models[index])) }
+        // As a name that nobody has, and not as nothing: what is nothing is not saved, and the one that was
+        // chosen before would come back.
+        .Microphone { index } => p.choices.microphone = if index == 0 { .Some("") } else if index <= p.heard.sources.len() { .Some(p.heard.sources[index - 1].name.clone()) } else { return }
+        .Noise { to } => {
+            p.choices.noise = .Some(to)
+            // It was about the other one.
+            p.slow = false
+            p.count = .None
+        }
+        .Limit { to } => p.choices.limit = .Some(to)
+        .Color { to } => {
+            p.choices.color = .Some(to)
+            p.put(.Color)
+        }
+        .Image { index } => {
+            if index >= p.gallery.len() { return }
+            p.choices.image = .Some(p.gallery[index].path.clone())
+            p.put(.Image)
+        }
+        .Choose => {
+            p.todo.choose = !p.choosing
+            return
+        }
+        .Remove => {
+            let .Some(i) = p.chosen() else { return }
+            if !p.gallery[i].mine { return }
+            p.sure = !sure
+            if !sure { return }
+            p.todo.remove = .Some(p.gallery.remove(i) catch { std.NotFound { .. } => return })
+            if p.gallery.len() == 0 {
+                p.choices.image = .None
+                p.put(.Blur)
+            } else { p.choices.image = .Some(p.gallery[std.num.min(i, p.gallery.len() - 1)].path.clone()) }
+        }
+        .Camera { index } => {
+            let found = cameras(p.devices)
+            if index >= found.len() { return }
+            let (i, d) = (found[index], p.devices[found[index]].clone())
+            // By its name when that is enough, because its number is another one each time that it is plugged in.
+            let named = (try pick_camera(p.devices, .Some(d.name.clone()))) is .Ok(first) && first == i
+            p.choices.camera = .Some(if named { d.name.clone() } else { d.path.clone() })
+            // Another camera has other modes. Not as nothing, for the same reason as the microphone.
+            if (try pick_mode(d.modes, .None)) is .Ok(mode) { p.choices.mode = .Some(mode_name(mode)) }
+        }
+        .Mode { index } => {
+            let .Some(d) = p.device() else { return }
+            let modes = worth(p.devices[d].modes)
+            if index >= modes.len() { return }
+            p.choices.mode = .Some(mode_name(modes[index]))
+        }
+    }
+    p.todo.tell = true
+}
+
+/// What the file chooser lets through.
+priv fn pictures_filter() -> portal.Filter {
+    portal.Filter { name: "Pictures", kinds: [portal.Kind.mime(x) for x in ["image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp"]] }
+}
+
+/// Shows the window until it is closed, the user quits, or somebody asks for the window again: then the main
+/// thread opens another one. What is chosen in it goes to `wishes`, and what others change there comes back.
+fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sync.Shared<std.sync.Mutex<Board>>, heard: view std.sync.Shared<std.sync.Mutex<Heard>>, ask: std.sync.Sink<Job>, bells: Bells, pictures: Vec<Picture>, models: Vec<str>) needs { ui.WindowHost, rvm.Native, v4l2.Native, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Unix, std.os.EpollSys } fails { Problem } {
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    let (choices, known) = std.sync.Shared.with_mutex(wishes) { mut w => (w.choices.clone(), w.version) }
+    let saved = choices.clone()
+    // Nobody rings for what was already on the boards.
+    let p = Panel { choices, gallery: pictures.clone(), models: models.clone(), todo: Todo { look: true } }
+    std.sync.Shared.with_mutex(board) { mut b =>
+        b.watched = true
+        // It would be the last one of the window before.
+        b.fresh = false
+    }
+    ring(bells.camera)
+    defer {
+        std.sync.Shared.with_mutex(board) { mut b => b.watched = false }
+        ring(bells.camera)
+    }
+    let chooser: Option<portal.Chooser> = .None
+    let icon = find_icon()
+    while r.next(
+        mut p,
+        { _, mut sh =>
+            sh.window(ui.app.MAIN, "bloodcam", WIDTH, HEIGHT)
+            sh.on_change { w => Msg.Resized { width: w.w, height: w.h } }
+            sh.fd(bells.window, .Ring)
+            if chooser is .Some(c) { sh.fd(c.fd(), .Answered) }
+        },
+        { _, p, mut v => draw(p, mut v) },
+        { mut p, move msg, mut _cmds => on(mut p, move msg) },
+    ) {
+        // It would try for ever, because it has descriptors to look at.
+        if r.open_error_count() > 0 { break }
+        let todo = std.mem.replace(mut p.todo, Todo {})
+        let changed = false
+        if todo.look {
+            hush(bells.window)
+            let (over, version, stays) = std.sync.Shared.with_mutex(wishes) { mut w => (w.quit || w.open, w.version, w.icon) }
+            p.stays = stays
+            if over { r.request_quit() }
+            // The tray changed something. If the user did too, here and now, this window wins.
+            if version != known && !todo.tell {
+                p.choices = std.sync.Shared.with_mutex(wishes) { mut w => w.choices.clone() }
+                known = version
+                changed = true
+            }
+            p.hear(std.sync.Shared.with_mutex(heard) { mut h => h.clone() }, std.sys.Clock.now())
+            let (fresh, small) = std.sync.Shared.with_mutex(board) { mut b =>
+                p.report = b.report.clone()
+                if p.devices != b.devices { p.devices = b.devices.clone() }
+                if p.engines != b.engines { p.engines = b.engines.clone() }
+                let fresh = b.fresh
+                if fresh {
+                    b.fresh = false
+                    p.picture_width = b.width
+                    p.picture_height = b.height
+                    std.mem.swap(mut p.pixels, mut b.preview)
+                }
+                (fresh, std.mem.replace(mut b.thumbnails, []))
+            }
+            // Without the lock, because the worker does not have to wait for this.
+            let _ = r.with_window(ui.app.MAIN) { mut w =>
+                if fresh { p.picture = w.replace_image(p.picture, p.pixels, p.picture_width.to_u64(), p.picture_height.to_u64()) }
+                if icon is .Some(i) && p.icon.is_none() { p.icon = w.upload_image(i.pixels, i.w.to_u64(), i.h.to_u64()) }
+                for t in small { if p.receive(t) { p.thumbnails.insert(t.path.clone(), w.upload_image(t.pixels, THUMBNAIL_WIDTH.to_u64(), THUMBNAIL_HEIGHT.to_u64())) } }
+            }
+            r.invalidate(ui.app.MAIN)
+        }
+        if todo.list {
+            p.devices = v4l2.list()
+            std.sync.Shared.with_mutex(board) { mut b => b.devices = p.devices.clone() }
+        }
+        if todo.choose { p.choose(mut chooser) }
+        if todo.answer {
+            p.take_files(mut chooser, ask)
+            r.invalidate(ui.app.MAIN)
+        }
+        if todo.remove is .Some(gone) {
+            std.sys.Fs.remove(gone.path) catch { e => p.trouble = "${name_of(gone.path)} cannot be removed: ${e.kind.message()}" }
+            if p.thumbnails.remove(gone.path) is .Some(id) { let _ = r.with_window(ui.app.MAIN) { mut w => w.release_image(id) } }
+        }
+        // One each time, so that the background does not wait for the whole gallery.
+        if !p.reading && p.page == .Daily && p.choices.background == .Some(.Image) {
+            if p.gallery.find({ x => !p.thumbnails.contains(x.path) }) is .Some(next) {
+                p.reading = true
+                let _ = ask.send(Job.Thumbnail { path: next.path })
+            }
+        }
+        if todo.tell || p.todo.tell {
+            p.todo.tell = false
+            known = change(wishes, bells) { mut w => w.choices = p.choices.clone() }
+            changed = true
+        }
+        // Now, because the end of the session does not wait for the window to be closed.
+        if changed {
+            save(state_path(), saved, p.choices) catch { Problem { text } => p.trouble = text }
+            saved = p.choices.clone()
+        }
+    }
+    match move chooser {
+        .Some(c) => c.close()
+        .None => {}
+    }
+    if r.open_error_count() > 0 { fail problem("the window cannot open: there is no desktop to show it") }
+}
+
+/// The icon of the program, from where it is installed. Without it the window has only the name.
+priv fn find_icon() -> Option<image.Image> needs { std.sys.Fs } {
+    let place = std.path.parent(std.sys.Fs.resolve("/proc/self/exe") ?? "") ?? ""
+    let bytes = std.sys.Fs.read("$place/../share/icons/hicolor/48x48/apps/bloodcam.png") ?? []
+    if (try image.decode(bytes, image.Caps {})) is .Ok(picture) { .Some(picture) } else { .None }
+}
+
+/// Takes what the microphone says. It is slow when more than one part in a hundred of the last 5 s came too
+/// late: less than that is one bad moment, and there is nothing to do for it.
+priv fn Panel.hear(mut p: Panel, move heard: Heard, now: u64) {
+    p.heard = move heard
+    if p.count is .Some(c) {
+        let past = now - c.at
+        if past < 5_000_000_000 { return }
+        p.slow = p.heard.late > c.late + past / 1_000_000_000 * 480
+    }
+    p.count = .Some(Count { at: now, late: p.heard.late })
+}
+
+/// Opens the file chooser of the desktop.
+priv fn Panel.choose(mut p: Panel, mut chooser: Option<portal.Chooser>) needs { std.sys.Env, std.sys.Unix, std.sys.Net } {
+    try {
+        put_chooser(mut chooser, .Some(portal.open("Pictures for the background", pictures_filter())?))
+        p.choosing = true
+    } catch { portal.Error { doing, message } => p.trouble = "$doing: $message" }
+}
+
+/// Takes what the file chooser has to say, and closes it once it has said all.
+priv fn Panel.take_files(mut p: Panel, mut chooser: Option<portal.Chooser>, ask: std.sync.Sink<Job>) needs { std.sys.Net } {
+    let .Some(c) = std.mem.replace(mut chooser, .None) else { return }
+    let answer = try { c.read()? } catch {
+        portal.Error { doing, message } => {
+            p.trouble = "$doing: $message"
+            portal.Answer.Closed
+        }
+    }
+    p.choosing = answer is .Waiting
+    if p.choosing { put_chooser(mut chooser, .Some(c)) } else { c.close() }
+    if answer is .Files { paths } {
+        for path in paths {
+            if p.gallery.find_index({ x => x.path == path }) is .Some(i) { on(mut p, .Image { index: i }) } else { let _ = ask.send(Job.Keep { path: path.clone() }) }
+        }
+    }
+}
+
+/// Puts `c` where there can be another one, which is closed.
+priv fn put_chooser(mut place: Option<portal.Chooser>, move c: Option<portal.Chooser>) needs { std.sys.Net } {
+    match move std.mem.replace(mut place, move c) {
+        .Some(old) => old.close()
+        .None => {}
+    }
+}
+
+/// Takes what the librarian says of a picture. Answers whether there is an image of it to keep.
+priv fn Panel.receive(mut p: Panel, t: Thumbnail) -> bool {
+    if t.kept {
+        if t.problem != "" {
+            p.trouble = t.problem.clone()
+            return false
+        }
+        // What was just added is what is wanted.
+        if !p.gallery.any({ x => x.path == t.path }) { p.gallery.push(Picture { path: t.path.clone(), mine: true }) }
+        p.choices.image = .Some(t.path.clone())
+        p.put(.Image)
+        p.todo.tell = true
+        return !p.thumbnails.contains(t.path)
+    }
+    p.reading = false
+    if t.problem != "" { p.thumbnails.insert(t.path.clone(), ui.ImageId.none()) }
+    t.problem == ""
+}

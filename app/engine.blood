@@ -1,0 +1,144 @@
+/// Which engine runs the model. When there are several, each one is measured once with the model and the
+/// camera that it will have, and the times are kept in a file.
+namespace bloodcam
+
+/// The two ways to let the program choose: what spends the least and is fast enough, or the fastest.
+const SAVE: str = "save"
+const FAST: str = "fast"
+
+/// How many milliseconds a picture takes on an engine, with its driver, a model and a size.
+@derive(std.Json)
+struct Speed { about: str, ms: f64 }
+
+/// What has gone wrong with the engines since somebody chose one.
+struct Trouble {
+    /// The one in use, and those that failed.
+    now: str = ""
+    failed: Vec<str> = []
+    why: str = ""
+}
+
+/// The engines of this computer, and what is needed to choose one of them.
+struct Engines {
+    all: Vec<rvm.Engine> = []
+    trouble: Trouble = Trouble {}
+    /// The file with the times.
+    speeds: str
+    models: Vec<str>
+}
+
+/// The engines to choose from. The processor is only there when nothing else is.
+fn find_engines() -> Vec<rvm.Engine> needs { rvm.Native, std.sys.Fs } {
+    let all = rvm.engines()
+    let real = [e.clone() for e in all if e.kind != .Software]
+    if real.len() == 0 { all } else { real }
+}
+
+priv fn device_name(e: rvm.Engine) -> str { e.name.replace("(R)", "").replace("(TM)", "") }
+
+/// The name of an engine for a person.
+fn engine_name(e: rvm.Engine) -> str {
+    let name = device_name(e)
+    match e.kind { .Npu => "$name + GPU", .Software => "$name, the processor", _ => name }
+}
+
+fn speeds_path() -> str needs { std.sys.Env } { std.path.join(folder_of("XDG_CACHE_HOME", ".cache"), "speeds.json") }
+
+/// What an engine spends in a millisecond of work, next to the others. The NPU was measured on a Core
+/// Ultra 5 125U: with its part of the GPU, two thirds of what the GPU alone does. That a GPU with a
+/// memory of its own spends much more is only what is to be expected.
+priv fn thirst(k: rvm.Kind) -> f64 { match k { .Npu => 0.65, .Integrated => 1.0, .Discrete => 100.0, .Software => 10000.0 } }
+
+/// The best of `engines` for `fps` pictures each second, when each one takes `ms`: the fastest, or the
+/// one that spends the least among those that are fast enough.
+fn best(engines: [rvm.Engine], ms: [f64], fps: f64, fast: bool) -> u64 {
+    let (first, least): (u64, f64) = (0, std.f64.INFINITY)
+    for i in 0..ms.len() {
+        if ms[i] < least {
+            first = i
+            least = ms[i]
+        }
+    }
+    if fast { return first }
+    // A fifth of the time is for the camera and for the other programs. When not even the fastest has
+    // that, a little slower than it is also enough.
+    let room = std.f64.max(800.0 / fps, least * 1.25)
+    let out = first
+    for i in 0..ms.len() { if ms[i] <= room && ms[i] * thirst(engines[i].kind) < ms[out] * thirst(engines[out].kind) { out = i } }
+    out
+}
+
+/// The one of `engines` that `wanted` names, with its id or a part of its name.
+fn find_engine(engines: [rvm.Engine], wanted: str) -> Option<u64> {
+    engines.find_index({ e => e.id == wanted || device_name(e).lower().contains(wanted.lower()) })
+}
+
+fn read_model(path: str) -> onnx.Model needs { std.sys.Fs } fails { Problem } {
+    let bytes = std.sys.Fs.read(path) catch { e => fail problem("the model is not at $path: ${e.kind.message()}") }
+    // Not an error of the engine, which would make the worker try another one.
+    onnx.Model.read(bytes) catch { e => fail problem("${e.doing}: ${e.message}: use rvm_mobilenetv3_fp32.onnx") }
+}
+
+/// The scene for `eye` and a camera, on the engine that has to run it, and what the user has to know of
+/// that choice.
+fn Engines.open(mut e: Engines, camera: v4l2.Camera, eye: Eye) -> (Scene, str) needs { rvm.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Problem, rvm.Error, wgpu.Error } {
+    let path = pick_model(e.models, eye.model)?
+    let model = read_model(path)?
+    let left = [x.clone() for x in e.all if !e.trouble.failed.contains(x.id)]
+    if left.len() == 0 {
+        if e.all.len() == 0 { fail problem("there is no GPU with a Vulkan driver") }
+        // All of them failed, so it starts again.
+        e.trouble.failed = []
+        left = e.all.clone()
+    }
+    let which: u64 = 0
+    let note = if e.trouble.failed.len() > 0 { "Another engine failed: ${e.trouble.why}" } else { "" }
+    let wanted = eye.engine ?? SAVE
+    if find_engine(left, wanted) is .Some(i) { which = i } else {
+        if wanted != SAVE && wanted != FAST && note == "" { note = "There is no `$wanted` now, so the engine is chosen for you." }
+        if left.len() > 1 {
+            let ms = measure(left, e.speeds, model, model_name(path), camera, eye)
+            which = best(left, ms, camera.mode.fps(), wanted == FAST)
+        }
+    }
+    let engine = left[which]
+    if engine.kind == .Software { note = "There is no GPU with a Vulkan driver, so the processor does its work, and it is slow." }
+    e.trouble.now = engine.id.clone()
+    (Scene.open(engine, model, camera.mode, camera.row_bytes, camera.bytes, camera.colors, eye.framing)?, note)
+}
+
+/// The time of a picture on each engine: the one in the file, or a new one.
+priv fn measure(engines: [rvm.Engine], speeds: str, model: onnx.Model, name: str, camera: v4l2.Camera, eye: Eye) -> Vec<f64> needs { rvm.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    // A file that cannot be read is made again.
+    let known = std.json.decode<Vec<Speed>>(std.sys.Fs.read_text(speeds) ?? "[]") ?? []
+    let before = known.len()
+    let out: Vec<f64> = []
+    for e in engines {
+        let about = "${e.id}, ${e.name}, ${e.driver}, $name, ${camera.mode.width}x${camera.mode.height}, ${word(eye.framing)}"
+        if known.find({ s => s.about == about }) is .Some(s) {
+            out.push(s.ms)
+            continue
+        }
+        let ms = try {
+            let s = Scene.open(e, model, camera.mode, camera.row_bytes, camera.bytes, camera.colors, eye.framing)?
+            defer s.close()
+            s.prepare(Look { background: .Blur, view: .Composition, blur: 50, color: [0, 0, 0] })?
+            s.time(40)?
+        } catch {
+            // It may work the next time, so this is not kept.
+            rvm.Error { .. } | wgpu.Error { .. } => {
+                out.push(std.f64.INFINITY)
+                continue
+            }
+        }
+        std.sys.Stdio.eprintln("${engine_name(e)}: ${hundredths(ms)} ms with $name")
+        known.push(Speed { about, ms })
+        out.push(ms)
+    }
+    if known.len() > before {
+        // Without the file, it is only measured again.
+        std.sys.Fs.make_dir_all(std.path.parent(speeds) ?? ".") catch { std.sys.IoError { .. } => return out }
+        std.sys.Fs.write(speeds, std.bytes.of_str(std.json.encode(known))) catch { std.sys.IoError { .. } => return out }
+    }
+    out
+}

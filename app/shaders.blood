@@ -1,0 +1,264 @@
+/// The kernels around the model: how the camera is read, what goes behind, and what comes out.
+namespace bloodcam
+
+/// The numbers that change while the kernels stay the same.
+@derive(Copy, wgpu.Values)
+struct Knobs {
+    red: f32
+    green: f32
+    blue: f32
+    /// Two neighbours of a pixel at a distance of 1 count this much in the blur.
+    falloff: f32
+    /// How far the blur looks.
+    reach: u32
+}
+
+@derive(Copy, wgpu.Bindings)
+struct Source {
+    @wgpu.Bindings(wgsl: "array<u32>")
+    camera: wgpu.Buffer
+}
+
+/// A pass of the blur, from one picture to another one.
+@derive(Copy, wgpu.Bindings)
+struct Smooth {
+    @wgpu.Bindings(wgsl: "Knobs")
+    knobs: wgpu.Buffer
+    @wgpu.Bindings(wgsl: "array<vec4<f32>>")
+    from_soft: wgpu.Buffer
+    @wgpu.Bindings(wgsl: "array<vec4<f32>>", write: true)
+    to_soft: wgpu.Buffer
+}
+
+@derive(Copy, wgpu.Bindings)
+struct Gather {
+    @wgpu.Bindings(wgsl: "array<vec4<f32>>", write: true)
+    to_soft: wgpu.Buffer
+}
+
+@derive(Copy, wgpu.Bindings)
+struct Sink {
+    @wgpu.Bindings(wgsl: "Knobs")
+    knobs: wgpu.Buffer
+    @wgpu.Bindings(wgsl: "array<vec4<f32>>")
+    soft: wgpu.Buffer
+    @wgpu.Bindings(wgsl: "array<u32>")
+    image: wgpu.Buffer
+    @wgpu.Bindings(wgsl: "array<u32>", write: true)
+    result: wgpu.Buffer
+}
+
+@derive(Copy, wgpu.Bindings)
+struct Preview {
+    @wgpu.Bindings(wgsl: "array<u32>")
+    result: wgpu.Buffer
+    @wgpu.Bindings(wgsl: "array<u32>", write: true)
+    small: wgpu.Buffer
+}
+
+/// The side of the square of the picture that is a pixel of the blur.
+const CELL: u32 = 8
+
+/// What every kernel knows of the picture. The weights are those of Rec. 601 and Rec. 709, and the
+/// ranges those of 8 bits.
+fn describe(m: v4l2.Mode, row_bytes: u32, colors: v4l2.Colors) -> str {
+    let (kr, kb): (f64, f64) = if colors.rec709 { (0.2126, 0.0722) } else { (0.299, 0.114) }
+    let (low, light, tint): (f64, f64, f64) = if colors.full { (0.0, 255.0, 255.0) } else { (16.0, 219.0, 224.0) }
+    """
+    const WIDTH = ${m.width}u;
+    const HEIGHT = ${m.height}u;
+    const ROW = ${row_bytes}u;
+    const KR = $kr;
+    const KB = $kb;
+    const LOW = $low;
+    const LIGHT = $light;
+    const TINT = $tint;
+    const CELL = ${CELL}u;
+    const SOFT = vec2<u32>(${soft_side(m.width)}u, ${soft_side(m.height)}u);
+
+    """
+}
+
+fn soft_side(side: u32) -> u32 { (side + CELL - 1) / CELL }
+
+/// From the numbers of the camera to a colour, and back.
+const COLORS: str = r"
+fn to_rgb(code: vec3<f32>) -> vec3<f32> {
+    let light = (code.x - LOW) / LIGHT;
+    let blue = (code.y - 128.0) * (2.0 * (1.0 - KB) / TINT);
+    let red = (code.z - 128.0) * (2.0 * (1.0 - KR) / TINT);
+    let green = -(KB * blue + KR * red) / (1.0 - KR - KB);
+    return clamp(vec3<f32>(light + red, light + green, light + blue), vec3<f32>(), vec3<f32>(1.0));
+}
+
+fn light_of(c: vec3<f32>) -> f32 { return dot(c, vec3<f32>(KR, 1.0 - KR - KB, KB)); }
+
+fn light_code(c: vec3<f32>) -> u32 { return u32(clamp(LOW + LIGHT * light_of(c) + 0.5, 0.0, 255.0)); }
+
+fn tint_code(c: vec3<f32>) -> u32 {
+    let tint = 128.5 + TINT * vec2<f32>((c.b - light_of(c)) / (2.0 * (1.0 - KB)), (c.r - light_of(c)) / (2.0 * (1.0 - KR)));
+    let code = vec2<u32>(clamp(tint, vec2<f32>(), vec2<f32>(255.0)));
+    return code.x | (code.y << 8u);
+}
+"
+
+const FROM_NV12: str = r"
+fn source(at: vec2<u32>) -> vec3<f32> {
+    let light = at.y * ROW + at.x;
+    let tint = (HEIGHT + at.y / 2u) * ROW + (at.x & ~1u);
+    let pair = camera[tint >> 2u] >> ((tint & 2u) * 8u);
+    return to_rgb(vec3<f32>(vec3<u32>(camera[light >> 2u] >> ((light & 3u) * 8u), pair, pair >> 8u) & vec3<u32>(255u)));
+}
+"
+
+const FROM_I420: str = r"
+fn code(i: u32) -> u32 { return (camera[i >> 2u] >> ((i & 3u) * 8u)) & 255u; }
+
+fn source(at: vec2<u32>) -> vec3<f32> {
+    let blue = HEIGHT * ROW + at.y / 2u * (ROW / 2u) + at.x / 2u;
+    return to_rgb(vec3<f32>(vec3<u32>(code(at.y * ROW + at.x), code(blue), code(blue + HEIGHT / 2u * (ROW / 2u)))));
+}
+"
+
+const FROM_YUYV: str = r"
+fn source(at: vec2<u32>) -> vec3<f32> {
+    let pair = camera[(at.y * ROW + at.x * 2u) >> 2u];
+    return to_rgb(vec3<f32>(vec3<u32>(pair >> ((at.x & 1u) * 16u), pair >> 8u, pair >> 24u) & vec3<u32>(255u)));
+}
+"
+
+/// A JPEG is here already as colours, because the CPU has read it.
+const FROM_RGBA: str = r"
+fn source(at: vec2<u32>) -> vec3<f32> { return unpack4x8unorm(camera[at.y * WIDTH + at.x]).rgb; }
+"
+
+fn reader(p: v4l2.Pixels) -> str { match p { .Nv12 => FROM_NV12, .I420 => FROM_I420, .Yuyv => FROM_YUYV, .Mjpeg => FROM_RGBA } }
+
+/// Makes the picture small, and leaves out of it the person: each pixel counts as much as it is of
+/// the background, so that the blur does not spread their colours around them.
+const GATHER: str = r"
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= SOFT.x || id.y >= SOFT.y) { return; }
+    var sum = vec4<f32>();
+    for (var k = 0u; k < 16u; k++) {
+        let at = min(id.xy * CELL + vec2<u32>(k & 3u, k >> 2u) * 2u, vec2<u32>(WIDTH - 1u, HEIGHT - 1u));
+        let color = source(at);
+        sum += vec4<f32>(color, 1.0) * (1.0 - matte(at, color).pha);
+    }
+    to_soft[id.y * SOFT.x + id.x] = sum / 16.0;
+}
+"
+
+/// A gaussian along `AXIS`. The weight of each step comes from the one before it.
+const SMOOTH: str = r"
+fn soft_at(at: vec2<i32>) -> vec4<f32> {
+    let p = vec2<u32>(clamp(at, vec2<i32>(), vec2<i32>(SOFT) - 1));
+    return from_soft[p.y * SOFT.x + p.x];
+}
+
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= SOFT.x || id.y >= SOFT.y) { return; }
+    let at = vec2<i32>(id.xy);
+    var sum = soft_at(at);
+    var weight = 1.0;
+    var ratio = knobs.falloff;
+    for (var i = 1; i <= i32(knobs.reach); i++) {
+        weight *= ratio;
+        ratio *= knobs.falloff * knobs.falloff;
+        sum += weight * (soft_at(at - i * AXIS) + soft_at(at + i * AXIS));
+    }
+    to_soft[id.y * SOFT.x + id.x] = select(sum, vec4<f32>(sum.rgb / max(sum.a, 1e-6), 1.0), AXIS.y == 1);
+}
+"
+
+/// Writes NV12. Each invocation is two groups of 2x2 pixels, which are three whole words.
+const SINK: str = r"
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let corner = id.xy * vec2<u32>(4u, 2u);
+    if (corner.x >= WIDTH || corner.y >= HEIGHT) { return; }
+    var light = array<u32, 2>();
+    var tint = 0u;
+    for (var g = 0u; g < 2u; g++) {
+        let first = corner + vec2<u32>(g * 2u, 0u);
+        let far = around(first);
+        var sum = vec3<f32>();
+        for (var k = 0u; k < 4u; k++) {
+            let color = shown(first + vec2<u32>(k & 1u, k >> 1u), far);
+            sum += color;
+            light[k >> 1u] |= light_code(color) << ((g * 2u + (k & 1u)) * 8u);
+        }
+        tint |= tint_code(sum / 4.0) << (g * 16u);
+    }
+    const WORDS = WIDTH / 4u;
+    result[corner.y * WORDS + id.x] = light[0];
+    result[(corner.y + 1u) * WORDS + id.x] = light[1];
+    result[(HEIGHT + id.y) * WORDS + id.x] = tint;
+}
+"
+
+/// `around` is what 2x2 pixels share of the background, and `behind` the background of one of them.
+fn backdrop(b: Background) -> str {
+    match b {
+        .Off => r"
+fn around(at: vec2<u32>) -> vec3<f32> { return vec3<f32>(); }
+"
+        .Color => r"
+fn around(at: vec2<u32>) -> vec3<f32> { return vec3<f32>(knobs.red, knobs.green, knobs.blue); }
+fn behind(at: vec2<u32>, far: vec3<f32>) -> vec3<f32> { return far; }
+"
+        .Image => r"
+fn around(at: vec2<u32>) -> vec3<f32> { return vec3<f32>(); }
+fn behind(at: vec2<u32>, far: vec3<f32>) -> vec3<f32> { return unpack4x8unorm(image[at.y * WIDTH + at.x]).rgb; }
+"
+        .Blur => r"
+fn around(at: vec2<u32>) -> vec3<f32> {
+    let p = (vec2<f32>(at) + 1.0) / f32(CELL) - 0.5;
+    let low = vec2<u32>(max(p, vec2<f32>()));
+    let high = min(low + 1u, SOFT - 1u);
+    let part = clamp(p - vec2<f32>(low), vec2<f32>(), vec2<f32>(1.0));
+    let top = mix(soft[low.y * SOFT.x + low.x].rgb, soft[low.y * SOFT.x + high.x].rgb, part.x);
+    let bottom = mix(soft[high.y * SOFT.x + low.x].rgb, soft[high.y * SOFT.x + high.x].rgb, part.x);
+    return mix(top, bottom, part.y);
+}
+fn behind(at: vec2<u32>, far: vec3<f32>) -> vec3<f32> { return far; }
+"
+    }
+}
+
+/// What the pixel `at` ends up being.
+fn result_of(b: Background, v: View) -> str {
+    if b == .Off { return "fn shown(at: vec2<u32>, far: vec3<f32>) -> vec3<f32> { return source(at); }\n" }
+    let value = match v {
+        .Composition => "mix(behind(at, far), m.fgr, m.pha)"
+        .Alpha => "vec3<f32>(m.pha)"
+        .Foreground => "m.fgr"
+    }
+    """
+    fn shown(at: vec2<u32>, far: vec3<f32>) -> vec3<f32> {
+        let m = matte(at, source(at));
+        return $value;
+    }
+
+    """
+}
+
+/// The result again in RGBA and smaller, for a window. `STEP` pixels of it are one of these.
+const PREVIEW: str = r"
+fn code(i: u32) -> u32 { return (result[i >> 2u] >> ((i & 3u) * 8u)) & 255u; }
+
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let size = vec2<u32>(WIDTH, HEIGHT) / STEP;
+    if (id.x >= size.x || id.y >= size.y) { return; }
+    let corner = id.xy * STEP;
+    var light = 0u;
+    for (var y = 0u; y < STEP; y++) { for (var x = 0u; x < STEP; x++) { light += code((corner.y + y) * WIDTH + corner.x + x); } }
+    let middle = (corner + STEP / 2u) / 2u;
+    let tint = (HEIGHT + middle.y) * WIDTH + middle.x * 2u;
+    let color = to_rgb(vec3<f32>(f32(light) / f32(STEP * STEP), f32(code(tint)), f32(code(tint + 1u))));
+    small[id.y * size.x + id.x] = pack4x8unorm(vec4<f32>(color, 1.0));
+}
+"

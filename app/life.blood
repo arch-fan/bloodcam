@@ -1,0 +1,41 @@
+/// The life of the program: when its window opens, and when it ends.
+namespace bloodcam
+
+/// How long the program waits without a window and without its icon, in nanoseconds. A panel that starts again
+/// takes the icon away for a moment.
+priv const GRACE: u64 = 10_000_000_000
+
+/// Opens the window each time that it is asked for, and keeps what the user chooses, until the user quits.
+/// It also ends when the window is closed and there is no icon to open it again, unless it started without
+/// a window: then the user knows that it is there.
+fn live(at_once: bool, choices: Choices, named: [str], folder: str, models: Vec<str>, wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sync.Shared<std.sync.Mutex<Board>>, heard: view std.sync.Shared<std.sync.Mutex<Heard>>, ask: std.sync.Sink<Job>, bells: Bells) needs { rvm.Native, v4l2.Native, ui.WindowHost, std.os.EpollSys, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Clock, std.sys.Unix } fails { Problem } {
+    let watched = watch([bells.window])?
+    let (open, saved) = (at_once, choices.clone())
+    // Until when the icon can take to come back.
+    let limit: Option<u64> = .None
+    loop {
+        if open {
+            show(wishes, board, heard, ask, bells, find_pictures(named, folder), models) catch {
+                p => {
+                    if at_once { fail p }
+                    std.sys.Stdio.eprintln(p.text)
+                }
+            }
+        } else {
+            sleep(watched, if limit is .Some(l) { (l.saturating_sub(std.sys.Clock.now()) / 1_000_000 + 1).to_i32() } else { -1 })
+        }
+        hush(bells.window)
+        let now = std.sync.Shared.with_mutex(wishes) { mut w =>
+            let now = w.clone()
+            w.open = false
+            now
+        }
+        // Here and not at the end, which can come without a warning when the session ends.
+        save(state_path(), saved, now.choices) catch { p => std.sys.Stdio.eprintln(p.text) }
+        saved = now.choices.clone()
+        if now.quit || (open && !now.open && !now.icon && at_once) { return }
+        if now.icon || !at_once { limit = .None } else if limit is .None { limit = .Some(std.sys.Clock.now() + GRACE) }
+        open = now.open || (limit is .Some(l) && std.sys.Clock.now() >= l)
+        if open { limit = .None }
+    }
+}

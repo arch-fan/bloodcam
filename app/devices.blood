@@ -1,0 +1,127 @@
+/// What there is to choose from: cameras, their modes, virtual cameras, microphones and models.
+namespace bloodcam
+
+/// Why something that was asked for cannot be done.
+pub struct Problem { pub text: str }
+
+fn problem(text: str) -> Problem { Problem { text: text.clone() } }
+
+/// The kernels write whole words, and the colour is shared by 2x2 pixels.
+fn is_usable(m: v4l2.Mode) -> bool { m.width % 4 == 0 && m.height % 2 == 0 && m.fps() > 0.0 }
+
+/// The name of our virtual camera. While this program writes to it, it looks like any other camera.
+const VIRTUAL: str = "bloodcam"
+
+fn cameras(all: [v4l2.Device]) -> Vec<u64> { [i for i in 0..all.len() if !all[i].output && all[i].name != VIRTUAL && all[i].modes.any { m => is_usable(m) }] }
+
+/// The camera whose path is `wanted` or whose name contains it. Without one, the first one.
+fn pick_camera(all: [v4l2.Device], wanted: Option<str>) -> u64 fails { Problem } {
+    let found = cameras(all)
+    if found.is_empty() { fail problem("there is no camera that gives NV12, I420, YUYV or MJPEG") }
+    let name = wanted ?? ""
+    for i in found { if all[i].path == name || all[i].name.lower().contains(name.lower()) { return i } }
+    found[0]
+}
+
+/// The virtual camera at `wanted`, or the one called as this program, or the first one that is free.
+fn pick_output(all: [v4l2.Device], wanted: Option<str>) -> Option<str> {
+    if wanted is .Some(path) { return .Some(path.clone()) }
+    let free = [d.clone() for d in all if d.output]
+    let i = free.find_index({ d => d.name == VIRTUAL }) ?? 0
+    if i < free.len() { .Some(free[i].path.clone()) } else { .None }
+}
+
+/// The microphone called `wanted`, or whose name contains it. Without one, that of the desktop.
+fn pick_microphone(all: [pipewire.Source], wanted: Option<str>) -> Option<str> {
+    let name = (wanted ?? "").lower()
+    let i = all.find_index({ s => s.name.lower() == name })
+    if i is .None && name != "" { i = all.find_index({ s => s.name.lower().contains(name) || s.description.lower().contains(name) }) }
+    if i is .None { i = all.find_index({ s => s.default }) }
+    if i is .Some(k) { .Some(all[k].name.clone()) } else { .None }
+}
+
+/// The folders with models: the one that comes with the program, that of the user, and that of a package.
+fn find_places() -> Vec<str> needs { std.sys.Env } { [std.sys.Env.var("BLOODCAM_MODELS") ?? "", data_folder(), "/usr/share/bloodcam"] }
+
+/// The files of the network that takes out `noise`, in the first of `places` that has them all. The camera
+/// does not see them, because it does not look in the folders of `places`.
+fn find_voice(places: [str], noise: Noise) -> Vec<str> needs { std.sys.Fs } fails { Problem } {
+    let (folder, files): (str, Vec<str>) = match noise {
+        .Off => ("voice", [])
+        .Light => ("voice/deepfilternet3", ["enc.onnx", "erb_dec.onnx", "df_dec.onnx"])
+        .Good => ("voice", ["dpdfnet2_48khz_hr.onnx"])
+        .Best => ("voice", ["dpdfnet8_48khz_hr.onnx"])
+    }
+    for place in places {
+        let paths = [std.path.join(place, "$folder/$f") for f in files]
+        if paths.all({ p => std.sys.Fs.exists(p) ?? false }) { return paths }
+    }
+    // That of the user is always the second one.
+    fail problem("the noise cannot be taken out: put ${std.text.join(files, ", ")} in ${std.path.join(places[1], folder)}")
+}
+
+/// The models of the camera that there are.
+fn find_models() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<str> = []
+    for place in find_places() {
+        if std.sys.Fs.exists(place) ?? false { out.append_move(look_in(place, ["onnx"])) }
+    }
+    out
+}
+
+/// How a model is called: `mobilenetv3`, for the file `rvm_mobilenetv3_fp32.onnx` of RVM.
+fn model_name(path: str) -> str { name_of(path).replace(".onnx", "").replace("rvm_", "").replace("_fp32", "") }
+
+/// The model whose name contains `wanted`, or the file that it is. RVM recommends MobileNetV3.
+fn pick_model(found: [str], wanted: Option<str>) -> str fails { Problem } {
+    let name = wanted ?? "mobilenetv3"
+    for path in found { if name_of(path).contains(name) { return path.clone() } }
+    if wanted is .Some(path) { return path.clone() }
+    if found.len() == 0 { fail problem("there is no model: the README says where to put one") }
+    found[0].clone()
+}
+
+/// How a mode is written: `1280x720@30`.
+fn mode_name(m: v4l2.Mode) -> str {
+    let fps = m.fps()
+    let whole = std.f64.round(fps)
+    let rate = if std.f64.abs(fps - whole) < 0.05 { "${whole.to_u64()}" } else { "${std.f64.round(fps * 100.0) / 100.0}" }
+    "${m.width}x${m.height}@$rate"
+}
+
+/// First by size and then by rate.
+priv fn weight(m: v4l2.Mode) -> u64 { (m.width * m.height).to_u64() * 1000 + m.fps().to_u64() }
+
+/// The modes that are worth choosing: one for each size and rate, in the format that needs the least
+/// work, from the largest.
+fn worth(modes: [v4l2.Mode]) -> Vec<v4l2.Mode> {
+    let out: Vec<v4l2.Mode> = []
+    let seen: Set<str> = Set.new()
+    for pixels in [v4l2.Pixels.Nv12, .I420, .Yuyv, .Mjpeg] {
+        for m in modes { if m.pixels == pixels && is_usable(m) && seen.insert(mode_name(m)) { out.push(m) } }
+    }
+    out.sort_by { a, b => std.Ord.cmp(weight(b), weight(a)) }
+    out
+}
+
+/// The mode called `wanted`, whose rate can be left out. Without one, the largest one up to 1080p that is
+/// fluid.
+fn pick_mode(modes: [v4l2.Mode], wanted: Option<str>) -> v4l2.Mode fails { Problem } {
+    let all = worth(modes)
+    if all.is_empty() { fail problem("the camera has no mode that this program can use") }
+    let name = wanted ?? ""
+    for m in all { if mode_name(m) == name || "${m.width}x${m.height}" == name { return m } }
+    for m in all { if m.fps() > 23.0 && m.width * m.height <= 1920 * 1080 { return m } }
+    let best = all[0]
+    for m in all { if m.fps() > best.fps() { best = m } }
+    best
+}
+
+
+fn show_microphones() needs { pipewire.Native, std.sys.Stdio } {
+    try {
+        let w = pipewire.Watch.open()?
+        defer w.close()
+        for s in w.sources() { say("${s.name}  ${s.description}  (microphone${if s.default { ", that of the desktop" } else { "" }})") }
+    } catch { pipewire.Error { doing, message } => std.sys.Stdio.eprintln("$doing: $message") }
+}

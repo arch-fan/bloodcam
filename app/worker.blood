@@ -1,0 +1,376 @@
+/// The thread of the camera: takes each picture, sends it through the GPU and gives it away. The virtual
+/// camera is always there, and the real one and the GPU only while somebody looks.
+namespace bloodcam
+
+/// What the worker says of itself.
+struct Report {
+    /// Why there is no picture, or nothing.
+    problem: str = ""
+    /// Why the background is not the picture that was asked for, or nothing.
+    warning: str = ""
+    /// The id and the name of the engine, and why it is not the one that was asked for, or nothing.
+    engine: str = ""
+    engine_name: str = ""
+    engine_note: str = ""
+    camera: str = ""
+    mode: str = ""
+    /// The path of the virtual camera, or nothing when there is none.
+    output: Option<str> = .None
+    /// The size at which the model looks at the picture.
+    model: str = ""
+    fps: f64 = 0.0
+    /// From when the picture is here until the result is, in milliseconds.
+    delay: f64 = 0.0
+}
+
+/// What the camera says of itself, and what it shares with the window and the librarian.
+struct Board {
+    /// Whether a window with the preview is open. Only the window writes it, and then it rings the camera.
+    watched: bool = false
+    report: Report = Report {}
+    devices: Vec<v4l2.Device> = []
+    engines: Vec<rvm.Engine> = []
+    /// RGBA, and whether nobody has taken it yet.
+    preview: Vec<u8> = []
+    width: u32 = 0
+    height: u32 = 0
+    fresh: bool = false
+    /// What the librarian has read, for the window and for the worker.
+    thumbnails: Vec<Thumbnail> = []
+    backdrop: Option<Backdrop> = .None
+}
+
+/// What makes it necessary to start again when it changes.
+@derive(Eq)
+struct Place {
+    camera: Option<str>
+    mode: Option<str>
+    output: Option<str>
+}
+
+/// What needs another [[Scene]] when it changes. The camera stays open, because some need 20 seconds to
+/// start.
+@derive(Eq)
+struct Eye {
+    framing: Framing
+    model: Option<str>
+    engine: Option<str>
+}
+
+/// All that the thread of the camera does needs these.
+priv bundle Machine = { rvm.Native, v4l2.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.EpollSys }
+
+/// The thread of the camera: what it knows between one [[Stage]] and the next, and whom it talks to.
+priv struct Worker {
+    engines: Engines
+    wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>
+    board: view std.sync.Shared<std.sync.Mutex<Board>>
+    ask: view std.sync.Sink<Job>
+    bells: Bells
+    /// The virtual camera, and whether other programs look at it.
+    output: Option<v4l2.Output> = .None
+    others: bool = false
+    /// Why there was no picture the last time, to say it once.
+    said: str = ""
+}
+
+/// What works while somebody looks.
+struct Stage {
+    camera: v4l2.Camera
+    scene: Scene
+    /// What the user has to know of how the engine was chosen.
+    priv note: str
+    /// The last frame for the virtual camera. The kernel does not read it from the GPU, because
+    /// that memory can be without a cache, and then its copy is slow.
+    priv frame: Vec<u8> = []
+    /// The last JPEG of the camera, and its pixels.
+    priv jpeg: Vec<u8> = []
+    priv pixels: Vec<u8> = []
+    /// The next preview. It is read here, because the window does not have to wait for the GPU.
+    priv preview: Vec<u8> = []
+    /// The path of the last picture that was asked for, and why it is not behind the person.
+    priv image: str = ""
+    priv trouble: str = ""
+}
+
+fn place_of(c: Choices) -> Place { Place { camera: c.camera.clone(), mode: c.mode.clone(), output: c.output.clone() } }
+
+fn eye_of(c: Choices) -> Eye { Eye { framing: c.framing ?? .Auto, model: c.model.clone(), engine: c.engine.clone() } }
+
+/// Opens the camera at `path` in `mode`, and an engine for `eye`.
+priv fn Stage.open(mut engines: Engines, path: str, mode: v4l2.Mode, eye: Eye) -> Stage needs { Machine } fails { Problem, rvm.Error, wgpu.Error, v4l2.Error } {
+    let camera = v4l2.Camera.open(path, mode)?
+    errdefer camera.close()
+    let (scene, note) = engines.open(camera, eye)?
+    Stage { camera: move camera, scene: move scene, note }
+}
+
+/// Takes one picture from the camera to `output`. Answers how long it took, in
+/// nanoseconds, or nothing when the camera has none yet.
+priv fn Stage.step(mut s: Stage, output: Option<v4l2.Output>, look: Look, preview: bool) -> Option<u64> needs { rvm.Native, v4l2.Native, std.sys.Clock } fails { rvm.Error, wgpu.Error, v4l2.Error } {
+    s.scene.prepare(look)?
+    let .Some(shot) = s.camera.next(100)? else { return .None }
+    let start = std.sys.Clock.now()
+    if s.camera.mode.pixels == .Mjpeg {
+        shot.read_into(mut s.jpeg)
+        s.camera.give_back(shot)?
+        s.pixels.clear()
+        // A USB camera loses a part of a frame now and then. The next one will be whole.
+        let size = image.decode_jpeg_into(s.jpeg, image.Caps {}, image.JpegOptions {}, mut s.pixels) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return .None }
+        if size != (s.camera.mode.width, s.camera.mode.height) { return .None }
+        s.scene.gpu.fill(s.scene.input, s.pixels)?
+    } else {
+        s.scene.gpu.fill_from(s.scene.input, shot.at, std.num.min(shot.bytes, s.camera.bytes.to_u64()))?
+        s.camera.give_back(shot)?
+    }
+    s.scene.run(preview)?
+    if output is .Some(o) {
+        if s.frame.len() != s.scene.output.buffer.size { s.frame = Vec.filled(s.scene.output.buffer.size, 0) }
+        s.scene.gpu.read(s.scene.output, mut s.frame)?
+        o.write(s.frame)?
+    }
+    .Some(std.sys.Clock.now() - start)
+}
+
+priv fn Stage.close(mut s: Stage) needs { rvm.Native, v4l2.Native } {
+    s.scene.close()
+    s.camera.close()
+}
+
+/// Asks for the picture of `c`, if it is not the last one that was asked for.
+priv fn Stage.follow(mut s: Stage, c: Choices, ask: std.sync.Sink<Job>) {
+    let path = (c.image ?? "").clone()
+    if c.background != .Some(.Image) || (path == s.image && path != "") { return }
+    s.image = path
+    if s.image == "" {
+        s.trouble = "There is no picture yet: add one with +, or with --image."
+        return
+    }
+    s.trouble = ""
+    let _ = ask.send(Job.Backdrop { path: s.image.clone(), width: s.scene.mode.width, height: s.scene.mode.height })
+}
+
+/// Puts `b` on the GPU, if it is still the picture that has to be there.
+priv fn Stage.take(mut s: Stage, b: Backdrop) needs { wgpu.Native } fails { wgpu.Error } {
+    if b.path != s.image || b.width != s.scene.mode.width || b.height != s.scene.mode.height { return }
+    s.trouble = b.problem.clone()
+    if b.problem == "" { s.scene.set_image(b.pixels)? }
+}
+
+priv fn Stage.report(s: Stage, output: Option<v4l2.Output>) -> Report {
+    Report {
+        engine: s.scene.engine.id.clone()
+        engine_name: engine_name(s.scene.engine)
+        engine_note: s.note.clone()
+        camera: s.camera.path()
+        mode: mode_name(s.camera.mode)
+        output: if output is .Some(o) { .Some(o.path()) } else { .None }
+        model: "${s.scene.runner.width}x${s.scene.runner.height}"
+    }
+}
+
+/// How long a camera can be silent, in nanoseconds. Those that go through another program, as the MIPI
+/// ones do, need some seconds to start.
+const PATIENCE: u64 = 40_000_000_000
+
+/// How long the camera and the engine wait for somebody to look again, in nanoseconds: programs stop and
+/// start when their settings are opened, and some cameras need many seconds to start.
+const REST: u64 = 10_000_000_000
+
+/// Why a [[Stage]] ends.
+@derive(Copy, Eq)
+priv enum End {
+    Quit
+    /// The user wants another [[Place]].
+    Moved
+    /// Nobody has looked for some time.
+    Alone
+}
+
+/// Whether somebody looks: another program, or the user at the preview.
+priv fn Worker.is_seen(mut w: Worker) -> bool needs { v4l2.Native } {
+    if w.output is .Some(o) && o.news() is .Some(now) { w.others = now }
+    w.others || std.sync.Shared.with_mutex(w.board) { mut b => b.watched }
+}
+
+/// Frames while somebody looks.
+priv fn Worker.work(mut w: Worker, mut s: Stage, place: Place, opened: Eye) -> End needs { Machine } fails { Problem, rvm.Error, wgpu.Error, v4l2.Error } {
+    let (report, eye) = (s.report(w.output), opened.clone())
+    std.sys.Stdio.eprintln("${report.camera} ${report.mode} -> ${report.output ?? "no virtual camera"}, on ${report.engine_name}, the model looks at ${report.model}")
+    if report.engine_note != "" { std.sys.Stdio.eprintln(report.engine_note) }
+    let (seen, told): (u64, u64) = (0, 0)
+    let look = Look { background: .Off, view: .Composition, blur: 1, color: [0, 0, 0] }
+    let (since, frames, busy): (u64, u64, u64) = (std.sys.Clock.now(), 0, 0)
+    // The last picture of the camera, the last time that somebody looked and the last black picture.
+    let (last, seen_at, dark) = (since, since, since)
+    let started = false
+    loop {
+        let (quit, version) = std.sync.Shared.with_mutex(w.wishes) { mut x => (x.quit, x.version) }
+        if quit { return .Quit }
+        let time = std.sys.Clock.now()
+        if w.is_seen() { seen_at = time } else if time - seen_at > REST { return .Alone }
+        let (preview, backdrop) = std.sync.Shared.with_mutex(w.board) { mut b => (b.watched && !b.fresh, std.mem.replace(mut b.backdrop, .None)) }
+        if backdrop is .Some(b) { s.take(b)? }
+        if version != seen {
+            let c = std.sync.Shared.with_mutex(w.wishes) { mut x => x.choices.clone() }
+            seen = version
+            if place_of(c) != place { return .Moved }
+            if eye_of(c) != eye {
+                eye = eye_of(c)
+                // Whoever chooses an engine that failed wants to try it again.
+                w.engines.trouble = Trouble {}
+                let (scene, note) = w.engines.open(s.camera, eye)?
+                s.scene.close()
+                s.scene = move scene
+                s.note = note
+                // The new scene does not have the picture of the background.
+                s.image = ""
+                report = s.report(w.output)
+                last = std.sys.Clock.now()
+            }
+            look = look_of(c)?
+            s.follow(c, w.ask)
+        }
+        let warning = if look.background == .Image { s.trouble.clone() } else { "" }
+        if version != told || warning != report.warning {
+            told = version
+            report.warning = warning.clone()
+            if warning != "" { std.sys.Stdio.eprintln(warning) }
+            std.sync.Shared.with_mutex(w.board) { mut b => b.report = report.clone() }
+            ring(w.bells.window)
+        }
+        let step = s.step(w.output, look, preview)?
+        let now = std.sys.Clock.now()
+        let .Some(took) = step else {
+            if now - last > PATIENCE { fail problem("the camera gives no picture that can be read") }
+            // Who looks can give up if there is nothing at all.
+            if !started && now - dark > 1_000_000_000 {
+                if w.output is .Some(o) { o.blank()? }
+                dark = now
+            }
+            continue
+        }
+        started = true
+        last = now
+        frames += 1
+        busy += took
+        if now - since > 1_000_000_000 {
+            report.fps = frames.to_f64() * 1.0e9 / (now - since).to_f64()
+            report.delay = busy.to_f64() / frames.to_f64() / 1.0e6
+            // Without a ring, which would wake the main thread up each second when there is no window.
+            std.sync.Shared.with_mutex(w.board) { mut b => b.report = report.clone() }
+            since = now
+            frames = 0
+            busy = 0
+        }
+        if preview {
+            let (width, height) = (s.scene.preview_width, s.scene.preview_height)
+            let bytes = width.to_u64() * height.to_u64() * 4
+            if s.preview.len() != bytes { s.preview = Vec.filled(bytes, 0) }
+            s.scene.gpu.read(s.scene.preview, mut s.preview)?
+            std.sync.Shared.with_mutex(w.board) { mut b =>
+                std.mem.swap(mut b.preview, mut s.preview)
+                b.width = width
+                b.height = height
+                b.fresh = true
+            }
+            ring(w.bells.window)
+        }
+    }
+}
+
+/// How long to wait before the next try when something fails, in milliseconds: while somebody looks, and
+/// while nobody does.
+const SOON: i32 = 2000
+const LATER: i32 = 10000
+
+/// Says on the board, and once to who started the program, why there is no picture.
+priv fn Worker.complain(mut w: Worker, text: str) needs { std.sys.Stdio, std.os.EpollSys } {
+    if text != w.said { std.sys.Stdio.eprintln(text) }
+    w.said = text.clone()
+    std.sync.Shared.with_mutex(w.board) { mut b => b.report = Report { problem: text.clone(), ..b.report } }
+    ring(w.bells.window)
+}
+
+/// Whether the user has quit, and whether the camera has to be another one than that of `place`.
+priv fn Worker.is_over(w: Worker, place: Place) -> Option<End> {
+    let (quit, now) = std.sync.Shared.with_mutex(w.wishes) { mut x => (x.quit, place_of(x.choices)) }
+    if quit { .Some(.Quit) } else if now != place { .Some(.Moved) } else { .None }
+}
+
+/// Keeps the virtual camera of `place` with a black picture, and opens the rest each time that somebody looks.
+/// What fails then is tried again without closing it, because who looks would lose it.
+priv fn Worker.attend(mut w: Worker, place: Place) -> End needs { Machine } fails { Problem, v4l2.Error } {
+    let devices = v4l2.list()
+    std.sync.Shared.with_mutex(w.board) { mut b => b.devices = devices.clone() }
+    let device = pick_camera(devices, place.camera)?
+    let (path, mode) = (devices[device].path.clone(), pick_mode(devices[device].modes, place.mode)?)
+    w.others = false
+    if pick_output(devices, place.output) is .Some(to) { w.output = .Some(v4l2.Output.open(to, mode, v4l2.colors(path, mode)?)?) }
+    defer if std.mem.replace(mut w.output, .None) is .Some(o) { o.close() }
+    loop {
+        if w.output is .Some(o) { o.blank()? }
+        loop {
+            hush(w.bells.camera)
+            if w.is_over(place) is .Some(end) { return end }
+            if w.is_seen() { break }
+            v4l2.wait(w.output, w.bells.camera, -1)
+        }
+        // They are looked for once, because that takes longer than to open one of them.
+        if w.engines.all.len() == 0 {
+            w.engines.all = find_engines()
+            std.sync.Shared.with_mutex(w.board) { mut b => b.engines = w.engines.all.clone() }
+        }
+        let text = try {
+            let eye = std.sync.Shared.with_mutex(w.wishes) { mut x => eye_of(x.choices) }
+            let stage = Stage.open(mut w.engines, path, mode, eye)?
+            defer stage.close()
+            let end = w.work(mut stage, place, eye)?
+            if end != .Alone { return end }
+            // A window that opens later has to wait for a new one.
+            std.sync.Shared.with_mutex(w.board) { mut b => b.report = Report {} }
+            w.said = ""
+            continue
+        } catch {
+            Problem { text } => text
+            v4l2.Error { doing, message } => "$doing: $message"
+            rvm.Error { doing, message } | wgpu.Error { doing, message } => {
+                // The next try is with another engine, if there is one.
+                let why = "$doing: $message"
+                w.engines.trouble.why = why.clone()
+                w.engines.trouble.failed.push(w.engines.trouble.now.clone())
+                w.engines.all = []
+                why
+            }
+        }
+        w.complain(text)
+        v4l2.wait(w.output, w.bells.camera, SOON)
+        // It can have been plugged in again with another number. Another camera never takes its place by itself:
+        // nobody expects that one to be on.
+        let name = devices[device].name
+        let now = v4l2.list()
+        if !now.any({ d => d.path == path }) && now.any({ d => d.name == name && !d.output }) { return .Moved }
+    }
+}
+
+/// Runs the camera until the user quits. What fails is said on the board, and it tries again when the choices
+/// change or after some time: a camera can be plugged in, or another program can leave it.
+fn serve(models: [str], speeds: str, wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sync.Shared<std.sync.Mutex<Board>>, ask: std.sync.Sink<Job>, bells: Bells) needs { Machine } {
+    let w = Worker { engines: Engines { speeds: speeds.clone(), models: models.to_vec() }, wishes, board, ask, bells }
+    loop {
+        let place = std.sync.Shared.with_mutex(wishes) { mut x => place_of(x.choices) }
+        let text = try {
+            if w.attend(place)? == .Quit { return }
+            continue
+        } catch {
+            Problem { text } => text
+            v4l2.Error { doing, message } => "$doing: $message"
+        }
+        w.complain(text)
+        // Without a virtual camera nobody else can look.
+        let watched = std.sync.Shared.with_mutex(board) { mut b => b.watched }
+        v4l2.wait(.None, bells.camera, if watched { SOON } else { LATER })
+        hush(bells.camera)
+        if w.is_over(place) == .Some(.Quit) { return }
+    }
+}

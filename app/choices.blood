@@ -1,0 +1,159 @@
+/// What the user chooses: with options, in the window, and in the file that keeps it.
+namespace bloodcam
+
+/// What is put behind the person.
+@derive(Copy, Eq, cli.Value, ui.Choice)
+pub enum Background {
+    /// The camera as it is, without running the model.
+    Off
+    Blur
+    Color
+    Image
+}
+
+/// What is shown of what the model finds: the three outputs of the converter of RVM.
+@derive(Copy, Eq, cli.Value, ui.Choice)
+pub enum View { Composition, Alpha, Foreground }
+
+/// How much the model looks at, from the table and the code of RVM. See [[ratio]].
+@derive(Copy, Eq, cli.Value, ui.Choice)
+pub enum Framing { Auto, Portrait, FullBody }
+
+/// How well the noise is taken out of the voice: each one sounds better and works more than the one before.
+@derive(Copy, Eq, cli.Value, ui.Choice)
+pub enum Noise {
+    /// The microphone as it is, without running a model.
+    Off
+    Light
+    Good
+    Best
+}
+
+/// What it does when nobody has chosen.
+const NOISE: Noise = .Light
+/// How many decibels the noise goes down when nobody has chosen. What is left of it hides the mistakes of the
+/// model.
+const LIMIT: u64 = 24
+
+/// Every option can be left out: then it is what the file says, and then what this program says.
+@derive(cli.Command, config.Config, Layer)
+pub struct Choices {
+    @cli.Command(short: "c", help: "The camera, as a path or a part of its name")
+    camera: Option<str> = .None
+    @cli.Command(short: "m", help: "Its size and rate, such as 1280x720 or 1920x1080@30")
+    mode: Option<str> = .None
+    @cli.Command(short: "b", help: "What is put behind the person")
+    background: Option<Background> = .None
+    @cli.Command(help: "How strong the blur is, from 1 to 100")
+    blur: Option<u64> = .None
+    @cli.Command(help: "The color of the background, such as #78ff9b")
+    color: Option<str> = .None
+    @cli.Command(short: "i", help: "The picture of the background: PNG, JPEG, WebP, GIF or BMP")
+    image: Option<str> = .None
+    @cli.Command(short: "f", help: "How the person is in the picture: the ratios of RVM")
+    framing: Option<Framing> = .None
+    @cli.Command(help: "What is shown: the outputs of RVM")
+    view: Option<View> = .None
+    @cli.Command(short: "o", help: "The virtual camera, such as /dev/video60")
+    output: Option<str> = .None
+    @cli.Command(help: "The model, as a file or a part of the name of one in the list of `bloodcam devices`")
+    model: Option<str> = .None
+    @cli.Command(short: "e", help: "What runs the model: `save` for what spends the least, `fast` for the fastest, or one in the list of `bloodcam devices`")
+    engine: Option<str> = .None
+    @cli.Command(help: "The microphone, by a part of its name, if not the one of the desktop")
+    microphone: Option<str> = .None
+    @cli.Command(short: "n", help: "How well the noise is taken out of the voice")
+    noise: Option<Noise> = .None
+    @cli.Command(help: "How many decibels the noise goes down: 100 leaves nothing of it")
+    limit: Option<u64> = .None
+}
+
+fn read_color(text: str) -> [u8; 3] fails { Problem } {
+    let digits = if text.starts_with("#") { text[1..].clone() } else { text.clone() }
+    // The reader of numbers also takes a sign.
+    if digits.len() != 6 || digits.starts_with("+") { fail problem("`$text` is not a color: write it as #78ff9b") }
+    let n = std.num.parse_u64_radix(digits, 16) catch { _ => fail problem("`$text` is not a color: write it as #78ff9b") }
+    [(n >> 16).to_u8(), (n >> 8 & 255).to_u8(), (n & 255).to_u8()]
+}
+
+/// The name of a choice on the command line and in the file.
+fn word<C: ui.Choice + cli.Value>(c: C) -> str { cli.Value.choices<C>()[ui.Choice.index(c)].clone() }
+
+priv fn read_word<C: cli.Value>(raw: str, key: str, origin: config.Origin) -> C fails { config.Error } {
+    cli.Value.read([raw.clone()]) catch {
+        _ => {
+            let known = std.text.join(cli.Value.choices<C>(), ", ")
+            fail config.Error { issues: [config.Issue.invalid_value(key, "one of $known", raw, .Some(origin.clone()), false)] }
+        }
+    }
+}
+
+impl config.Value for Background { fn from_config(raw: str, key: str, origin: config.Origin) -> Self fails { config.Error } { read_word(raw, key, origin)? } }
+
+impl config.Value for View { fn from_config(raw: str, key: str, origin: config.Origin) -> Self fails { config.Error } { read_word(raw, key, origin)? } }
+
+impl config.Value for Framing { fn from_config(raw: str, key: str, origin: config.Origin) -> Self fails { config.Error } { read_word(raw, key, origin)? } }
+
+impl config.Value for Noise { fn from_config(raw: str, key: str, origin: config.Origin) -> Self fails { config.Error } { read_word(raw, key, origin)? } }
+
+/// A type that an option can have, as TOML writes it.
+priv trait Written { fn toml(v: Self) -> str }
+
+impl Written for str { fn toml(v: Self) -> str { toml.format_toml_string(v) } }
+
+impl Written for u64 { fn toml(v: Self) -> str { "$v" } }
+
+impl Written for Background { fn toml(v: Self) -> str { toml.format_toml_string(word(v)) } }
+
+impl Written for View { fn toml(v: Self) -> str { toml.format_toml_string(word(v)) } }
+
+impl Written for Framing { fn toml(v: Self) -> str { toml.format_toml_string(word(v)) } }
+
+impl Written for Noise { fn toml(v: Self) -> str { toml.format_toml_string(word(v)) } }
+
+/// A key of the file and its value in TOML.
+pub struct Line { pub key: str, pub value: str }
+
+/// `top`, or `below` when it says nothing.
+fn first<T: std.Clone>(top: Option<T>, below: Option<T>) -> Option<T> { if top is .None { below.clone() } else { top.clone() } }
+
+fn add_line<T: Written>(mut out: Vec<Line>, key: str, v: Option<T>) {
+    if v is .Some(x) { out.push(Line { key: key.clone(), value: Written.toml(x) }) }
+}
+
+/// A struct of options that can be put over another one, and written to a file.
+@deriver(bloodcam.derive_layer, uses: [bloodcam.first, bloodcam.add_line, bloodcam.Line])
+priv trait Layer {
+    /// Each option of `top`, or the one of `below` when `top` leaves it out.
+    fn over(top: Self, below: Self) -> Self
+    /// The options that say something.
+    fn write_lines(v: Self, mut out: Vec<Line>)
+}
+
+/// Goes through the fields, which are all options.
+@budget(max_steps: 500000)
+pub fn derive_layer(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let b = std.meta.builder(s)
+    let first = std.meta.declared_use(s, "bloodcam.first")?
+    let add_line = std.meta.declared_use(s, "bloodcam.add_line")?
+    let top = std.meta.param(mut b, 0)
+    let below = std.meta.param(mut b, 1)
+    let merged: Vec<std.meta.FieldInit> = []
+    let steps: Vec<std.meta.Step> = []
+    for f in s.fields() {
+        if std.meta.instance_item(s, f.ty, "std.Option") is .None {
+            fail std.meta.Refused { field: f.name.clone(), reason: "every field of a Layer is an Option" }
+        }
+        let field = f.name.clone()
+        let key = std.meta.str_lit(mut b, f.name)
+        merged.push(std.meta.FieldInit { name: f.name.clone(), value: quote { $first($top.$field, $below.$field) } })
+        steps.push(std.meta.Step.Do { expr: quote { $add_line(mut $below, $key, $top.$field) } })
+    }
+    let unit = quote { () }
+    let lines = std.meta.seq(mut b, steps, unit)
+    let over = std.meta.quote_record(mut b, s.target, merged)
+    std.meta.emit(b, [
+        std.meta.ImplFn { name: "over", overflow: .Default, body: over }
+        std.meta.ImplFn { name: "write_lines", overflow: .Default, body: lines }
+    ])
+}

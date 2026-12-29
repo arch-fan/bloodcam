@@ -1,0 +1,71 @@
+/// The files of the user: the settings, which are only read, and what the window was left with.
+namespace bloodcam
+
+/// The folder that `name` says, or the usual one in the home of the user.
+fn folder_of(name: str, usual: str) -> str needs { std.sys.Env } {
+    let base = std.sys.Env.var(name) ?? ""
+    if base == "" { base = std.path.join(std.sys.Env.var("HOME") ?? "", usual) }
+    std.path.join(base, "bloodcam")
+}
+
+/// The settings, which can come from Nix. This program never writes them.
+fn settings_path() -> str needs { std.sys.Env } { std.path.join(folder_of("XDG_CONFIG_HOME", ".config"), "config.toml") }
+
+/// What was chosen in the window the last time.
+fn state_path() -> str needs { std.sys.Env } { std.path.join(folder_of("XDG_STATE_HOME", ".local/state"), "state.toml") }
+
+fn data_folder() -> str needs { std.sys.Env } { folder_of("XDG_DATA_HOME", ".local/share") }
+
+struct Settings {
+    choices: Choices
+    /// Pictures for the background, or folders of them.
+    images: Vec<str>
+}
+
+/// What the file at `path` says, or nothing at all when there is no file.
+fn load(path: str) -> Settings needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let snapshot = config.load_toml_file(path, true) catch { e => fail problem("$path: ${explain(e)}") }
+    let choices = config.Config.from_snapshot<Choices>(snapshot) catch { e => fail problem("$path: ${explain(e)}") }
+    let images: Vec<str> = []
+    // One alone can be written without the list.
+    if snapshot.get_str("images") is .Some(image) { images.push(place(image.to_owned(), path)) }
+    loop {
+        let .Some(image) = snapshot.get_str("images.${images.len()}") else { break }
+        images.push(place(image.to_owned(), path))
+    }
+    if choices.image is .Some(image) { choices.image = .Some(place(image, path)) }
+    Settings { choices, images }
+}
+
+/// The path that `written` is in the file `path`: from the home of the user, or from where the file is.
+priv fn place(written: str, path: str) -> str needs { std.sys.Env } {
+    if (try written.strip_prefix("~/")) is .Ok(rest) { return std.path.join(std.sys.Env.var("HOME") ?? "", rest) }
+    std.path.join(std.path.parent(path) ?? ".", written)
+}
+
+priv fn explain(e: config.Error) -> str {
+    let all: Vec<str> = []
+    for i in e.issues { all.push("${i.key}: ${i.message}") }
+    std.text.join(all, "; ")
+}
+
+/// Writes in the file at `path` what changed from `old` to `now`, and leaves the rest of it as it is.
+fn save(path: str, old: Choices, now: Choices) needs { std.sys.Fs } fails { Problem } {
+    let (before, after): (Vec<Line>, Vec<Line>) = ([], [])
+    old.write_lines(mut before)
+    now.write_lines(mut after)
+    let changed = [l.clone() for l in after if !before.any { o => o.key == l.key && o.value == l.value }]
+    if changed.len() == 0 { return }
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, .. } => {
+            if kind != .NotFound { fail problem("$path: ${kind.message()}") }
+            ""
+        }
+        std.Malformed { .. } => fail problem("$path is not text")
+    }
+    for l in changed { text = toml.set_value(text, l.key, l.value) catch { _ => fail problem("$path is not valid TOML") } }
+    let folder = std.path.parent(path) ?? "."
+    std.sys.Fs.make_dir_all(folder) catch { e => fail problem("$folder: ${e.kind.message()}") }
+    // Whole or not at all: the session can end in the middle, and a broken file would be an error of the next start.
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(text)) catch { e => fail problem("$path: ${e.kind.message()}") }
+}
