@@ -48,12 +48,14 @@ rec {
   };
 
   linters = [
+    pkgs.actionlint
     pkgs.deadnix
     pkgs.statix
     pkgs.typos
+    pkgs.zizmor
   ];
 
-  # The format, Nix, the spelling and Blood. The hook of Git and `nix flake check` run it.
+  # The format, Nix, the workflows, the spelling and Blood. The hook of Git and `nix flake check` run it.
   lint =
     let
       # What `blood lint` says of code that is right as it is. Blood has nothing to write that in the
@@ -74,6 +76,8 @@ rec {
         treefmt --quiet --no-cache --fail-on-change
         statix check
         deadnix --fail
+        actionlint .github/workflows/*.yml
+        zizmor --quiet --offline .
         typos
 
         blood check

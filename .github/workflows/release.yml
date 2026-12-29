@@ -1,0 +1,49 @@
+# Run it by hand. It makes the next version from the commits since the last one.
+name: Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+
+jobs:
+  check:
+    uses: ./.github/workflows/check.yml # zizmor: ignore[self-repository] actionlint does not know `$/` yet.
+
+  release:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      # To push the commit and the tag, and to publish the release.
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+
+      # What was checked is what is released: if somebody has pushed to main meanwhile, the push fails and
+      # nothing is published. This push does not start check.yml, because it is made with the token of
+      # this workflow. It only adds the version and the changelog to what was checked.
+      - name: Bump, push and publish
+        shell: nix shell --inputs-from . nixpkgs#cocogitto --command bash -euo pipefail {0}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          gh auth setup-git
+          cog bump --auto
+          tag=$(git describe --tags --exact-match) || {
+            echo "::error::There is no feat or fix since the last version."
+            exit 1
+          }
+          cog changelog --at "$tag" > "$RUNNER_TEMP/notes.md"
+          git push --atomic origin HEAD:main "$tag"
+          gh release create "$tag" --verify-tag --notes-file "$RUNNER_TEMP/notes.md"

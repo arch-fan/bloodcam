@@ -1,0 +1,57 @@
+name: Check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # release.yml runs it before a release.
+  workflow_call:
+
+permissions:
+  contents: read
+
+# A new push to a pull request makes the checks of the one before useless. On main all of them end.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # For the messages of the commits.
+
+      # Blood and wgpu-native are in no public cache of Nix, and building them is most of the time.
+      # They only change with these files.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache
+        with:
+          path: /home/runner/nix-cache
+          key: nix-${{ runner.arch }}-${{ hashFiles('flake.lock', 'package.lock', 'workspace.blood', 'nix/native.nix') }}
+      - name: Make the folder of the cache before Nix does, as root
+        run: mkdir -p /home/runner/nix-cache/nar
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          extra_nix_config: extra-substituters = file:///home/runner/nix-cache?trusted=true
+      # Before the checks, so that it is not lost when they fail.
+      - name: Fill the cache with all that the dev shell has
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: nix copy --to 'file:///home/runner/nix-cache?compression=zstd' .#devShells.x86_64-linux.default.inputDerivation
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: /home/runner/nix-cache
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+      # Not on main: there it would be too late to change them.
+      - name: Check the messages of the commits
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: nix shell --inputs-from . nixpkgs#cocogitto --command cog check "$BASE..HEAD"
+
+      - run: nix flake check --print-build-logs
