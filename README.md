@@ -1,38 +1,59 @@
 <p align="center">
-  <img src="assets/hicolor/256x256/apps/bloodcam.png" alt="" width="128" height="128">
-</p>
-
-<h1 align="center">Bloodcam</h1>
-
-<p align="center">
-  Takes the background out of your webcam and the noise out of your microphone, for all your calls on Linux.
+  <img src="assets/banner.webp" alt="Bloodcam: your room stays out of the call, and so does its noise. A marble bust with a headset, and the untidy room behind it that comes apart in red dots" width="100%">
 </p>
 
 <p align="center">
-  <a href="https://github.com/arch-fan/bloodcam/actions/workflows/check.yml"><img src="https://github.com/arch-fan/bloodcam/actions/workflows/check.yml/badge.svg?branch=main" alt="State of the checks"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPLv3-a51d1d" alt="License: GPLv3"></a>
+  <a href="https://github.com/arch-fan/bloodcam/releases/latest"><img src="https://img.shields.io/github/v/release/arch-fan/bloodcam?style=flat-square&label=version&labelColor=0a0a0a&color=ef1635" alt="Last version"></a>
+  <a href="https://github.com/arch-fan/bloodcam/actions/workflows/check.yml"><img src="https://img.shields.io/github/actions/workflow/status/arch-fan/bloodcam/check.yml?branch=main&style=flat-square&label=checks&labelColor=0a0a0a" alt="State of the checks"></a>
+  <a href="#fedora"><img src="https://img.shields.io/badge/Fedora-rpm-ef1635?style=flat-square&labelColor=0a0a0a&logo=fedora&logoColor=white" alt="Fedora: rpm"></a>
+  <a href="#nix-and-nixos"><img src="https://img.shields.io/badge/NixOS-flake-ef1635?style=flat-square&labelColor=0a0a0a&logo=nixos&logoColor=white" alt="NixOS: flake"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPLv3-ef1635?style=flat-square&labelColor=0a0a0a" alt="License: GPLv3"></a>
 </p>
 
 <p align="center">
-  <img src="assets/window.webp" alt="The window: the picture that the others see, and under it a bar with the camera, the microphone, the background, the noise and the button that freezes. The options of the background are open over the picture" width="860">
+  <b><a href="#install">Install</a></b> &nbsp;·&nbsp;
+  <a href="#in-a-call">In a call</a> &nbsp;·&nbsp;
+  <a href="#settings">Settings</a> &nbsp;·&nbsp;
+  <a href="docs/models.md">How it works</a> &nbsp;·&nbsp;
+  <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
-It gives Meet, OBS and any other program a virtual camera and a virtual microphone. All the work is done on
-your computer.
-
-- **Camera.** Put a blur, a color or a picture of yours behind you. It runs on the GPU, through Vulkan, and
-  can share the work with the NPU of an Intel processor.
-- **Microphone.** Leave the noise around you out of the call. There are three levels, Light, Good and Best:
-  each one sounds better and works more than the one before. It runs on the processor.
-- **Off and frozen.** Turn the camera or the microphone off, each one alone, and the call goes on with a dark
-  picture or with silence. Freeze the picture, also with the key F, and the others go on seeing the last one.
-- **At rest.** When you close the window and no program uses the camera, the real one is turned off, with its
-  light, and the GPU is left free. When nobody listens, the microphone is not read. Both come back by
-  themselves, so there is no need to quit Bloodcam to save battery.
+Bloodcam gives Meet, OBS and any other program on Linux a virtual camera without your room, and a virtual microphone
+without its noise. All the work is done on your computer: no account, and nothing of you is sent anywhere.
 
 <p align="center">
-  <img src="assets/before-after.webp" alt="A marble bust with a headset, in front of an untidy room and then in front of a studio" width="860">
+  <img src="assets/demo.webp" alt="The window of Bloodcam. In the panel of the background the pointer goes from Off to Blur, to Color and to Picture, and the room behind the bust changes with each one" width="900">
 </p>
+
+<table align="center">
+  <tr>
+    <td align="center" width="25%"><b>13 ms</b><br>to clean a picture of 1080p, on the GPU of a laptop</td>
+    <td align="center" width="25%"><b>5 %</b><br>of one core of the processor, to clean your voice</td>
+    <td align="center" width="25%"><b>0 %</b><br>while nobody looks at you or listens to you</td>
+    <td align="center" width="25%"><b>0 bytes</b><br>of your picture or your voice leave the computer</td>
+  </tr>
+</table>
+
+<p align="center"><sub>On a Core Ultra 5 125U, with what comes chosen. <a href="docs/models.md">All the times</a>.</sub></p>
+
+## What it does
+
+**🎥 &nbsp;Your room is out of the picture.** Put a blur, a color or a picture of yours behind you. It runs on the GPU,
+through Vulkan, and can share the work with the NPU of an Intel processor.
+
+**🎙️ &nbsp;Your voice is alone.** Keyboards, fans and the people around you stay out of the call. There are three levels,
+Light, Good and Best: each one sounds better and works more than the one before.
+
+<p align="center">
+  <img src="assets/voice.webp" alt="The wave of a voice in a pub, before and after Bloodcam: the noise between the words goes away, and the words stay" width="900">
+</p>
+
+**❄️ &nbsp;Off and frozen are real.** Turn the camera or the microphone off, each one alone, and the call goes on with a dark
+picture or with silence. Press <kbd>F</kbd> to freeze, and the others go on seeing the last picture.
+
+**🔋 &nbsp;At rest it costs nothing.** When no program uses the camera, the real one is turned off, with its light, and the GPU
+is left free. When nobody listens, the microphone is not read. Both come back by themselves, so you never have to
+quit it to save battery.
 
 ## Install
 
@@ -42,49 +63,62 @@ It needs a desktop with Wayland, as those of GNOME and KDE are now.
 
 For Fedora 44 and later, on a computer with an Intel or AMD processor:
 
-1. Download the `.rpm` of the [last release](https://github.com/arch-fan/bloodcam/releases/latest) and open it, so that
-   your desktop installs it.
-2. Open **Bloodcam** from the menu. The microphone already works.
-3. Press **Add the virtual camera** and write your password. It takes some minutes, and it is only done once.
+```sh
+sudo dnf install https://github.com/arch-fan/bloodcam/releases/latest/download/bloodcam.x86_64.rpm
+```
+
+Then open **Bloodcam** from the menu. The microphone already works. For the camera, press **Add the virtual camera** and
+write your password: it takes some minutes, and it is only done once.
 
 If your computer has Secure Boot, the window then says how to accept the driver of the camera, with one restart.
 [What the button does](docs/settings.md#the-virtual-camera-on-fedora).
 
-### Nix
+To get a new version, run the same command again. If you prefer not to use a terminal, download
+[that file](https://github.com/arch-fan/bloodcam/releases/latest/download/bloodcam.x86_64.rpm) and open it.
+
+### Nix and NixOS
 
 With [Nix](https://nixos.org/download/) and its flakes:
 
 ```sh
 nix run github:arch-fan/bloodcam/stable           # try it
-nix profile add github:arch-fan/bloodcam/stable   # install it, with its entry in the menu of the desktop
+nix profile add github:arch-fan/bloodcam/stable   # install it
 ```
 
 The first time takes some minutes, because Nix has to build it. The models come with it.
 
-The microphone needs nothing more, but only root can make a virtual camera. On NixOS, a module makes it at each
-boot. Add Bloodcam to the inputs of your flake:
+The microphone needs nothing more, but only root can make a virtual camera. On NixOS a module makes it at each boot:
 
 ```nix
+# flake.nix
 inputs.bloodcam.url = "github:arch-fan/bloodcam/stable";
-```
 
-And then:
-
-```nix
+# The configuration of the computer
 { inputs, ... }: {
   imports = [ inputs.bloodcam.nixosModules.default ];
   programs.bloodcam.enable = true;
 }
 ```
 
-`stable` is always the last version. To get a new one, run `nix flake update bloodcam` in your flake, or
-`nix profile upgrade bloodcam` if you installed it with the command above. `github:arch-fan/bloodcam`, without `/stable`,
-is the newest code, before it is in a version.
+> [!TIP]
+> `stable` is always the last version. To get a new one, run `nix flake update bloodcam` in your flake, or
+> `nix profile upgrade bloodcam` if you installed it with the command above. Without `/stable` it is the newest code,
+> before it is in a version.
 
 ### Other systems
 
-Install [`v4l2loopback`](https://github.com/umlaeute/v4l2loopback). This command makes the camera until the next boot, and
-with [two files](docs/settings.md#the-virtual-camera-on-other-systems) it is there at each one:
+For Ubuntu 24.04, Debian 13, Arch and others as new as those, on a computer with an Intel or AMD processor:
+
+```sh
+curl -fL https://github.com/arch-fan/bloodcam/releases/latest/download/bloodcam.x86_64.tar.gz | tar -xz -C ~/.local
+```
+
+It puts the program, its models, its icon and its entry in the menu in your user, without root. To get a new version, run
+the same command again. [Where each thing goes, and how to remove it](docs/settings.md#the-archive).
+
+The microphone needs nothing more. For the camera, install
+[`v4l2loopback`](https://github.com/umlaeute/v4l2loopback). This command makes the camera until the next boot, and with
+[two files](docs/settings.md#the-virtual-camera-on-other-systems) it is there at each one:
 
 ```sh
 sudo modprobe v4l2loopback video_nr=60 card_label=Bloodcam exclusive_caps=1
@@ -92,16 +126,22 @@ sudo modprobe v4l2loopback video_nr=60 card_label=Bloodcam exclusive_caps=1
 
 ## In a call
 
-1. As the camera, choose **Bloodcam**.
-2. As the microphone, leave the default one: it already sounds clean.
+1. Choose **Bloodcam** as the camera.
+2. Do not change the microphone. If the call uses the default one of your system, Bloodcam already takes the noise out of
+   it before the others hear you.
 
-The second one needs WirePlumber 0.5 or later. With an older one, choose **Bloodcam** as the microphone too.
+With a WirePlumber older than 0.5 the second one does not happen by itself: choose **Bloodcam** as the microphone too.
 
-You can close the window: Bloodcam goes on in the tray. A click on its icon opens the window again, and in GNOME a
-double click. Its menu turns the camera and the microphone on and off, freezes the picture, and turns the background
-and the noise removal on and off. The eye of the icon is closed while the others do not see you live, and an amber point is
-there while they do not hear you. If your desktop has no tray, Bloodcam goes on too: open it again from your
-applications. GNOME needs an [extension](https://extensions.gnome.org/extension/615/appindicator-support/) to have one.
+You can close the window: Bloodcam goes on in the tray, and its menu turns each thing on and off. The icon says
+how the others have you:
+
+| <img src="assets/hicolor/48x48/apps/bloodcam.png" width="32" alt="The eye open"> | <img src="assets/hicolor/48x48/apps/bloodcam-off.png" width="32" alt="The eye closed"> | <img src="assets/hicolor/48x48/apps/bloodcam-mute.png" width="32" alt="The eye open, and an amber point"> | <img src="assets/hicolor/48x48/apps/bloodcam-off-mute.png" width="32" alt="The eye closed, and an amber point"> |
+| :---: | :---: | :---: | :---: |
+| They see and hear you | They do not see you live | They do not hear you | Neither of the two |
+
+A click on it opens the window again, and in GNOME a double click. GNOME needs an
+[extension](https://extensions.gnome.org/extension/615/appindicator-support/) to have a tray. Without one Bloodcam goes on
+too: open it again from your applications.
 
 To end it, choose **Quit** in that menu, or at the end of **Settings** in the window. Without Bloodcam your calls hear
 the microphone as it is, also if you had turned it off.
@@ -151,6 +191,9 @@ repository:
 The letters of the window are [OpenMono](https://github.com/anomalyco/openmono), by Anomaly and others, and
 [Anton](https://github.com/googlefonts/AntonFont), by its authors. A part of each is in
 [`assets/fonts`](assets/fonts), under the SIL Open Font License 1.1.
+
+The pictures of this page are of the program itself, with quality High and noise removal Best. The bust, its room and
+the studio are 3D scenes made with models of [Poly Haven](https://polyhaven.com), which are in the public domain.
 
 The photo with which `bloodcam bench` checks the camera models is of the astronaut Eileen Collins, by NASA, in
 the public domain.
