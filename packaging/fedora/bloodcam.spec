@@ -121,9 +121,9 @@ install -Dp -m 644 /dev/null %{buildroot}%{_sysconfdir}/yum.repos.d/bloodcam-cam
 %check
 desktop-file-validate %{buildroot}%{_datadir}/applications/bloodcam.desktop
 appstream-util validate-relax --nonet %{buildroot}%{_metainfodir}/*.xml
-# Nothing of where it was built, and no library that is missing.
-! grep -aF "$PWD" %{buildroot}%{_bindir}/bloodcam
-! ldd %{buildroot}%{_bindir}/bloodcam | grep 'not found'
+# Nothing of where it was built, and no library that is missing. `sh -e` does not stop at what has only a `!`.
+! grep -qaF "$PWD" %{buildroot}%{_bindir}/bloodcam || exit 1
+! ldd %{buildroot}%{_bindir}/bloodcam | grep 'not found' || exit 1
 %{buildroot}%{_bindir}/bloodcam --help >/dev/null
 
 %post
