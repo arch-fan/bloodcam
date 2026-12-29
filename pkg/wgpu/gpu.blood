@@ -73,6 +73,10 @@ pub struct Gpu {
 /// Dispatches being recorded, that [[Gpu.submit]] sends together.
 pub struct Frame { priv encoder: u64, priv pass: u64, priv times: Option<Timer> = .None, priv next: u32 = 0 }
 
+/// A frame that is ready for the GPU. It is sent once, or dropped.
+@derive(Copy)
+pub struct Commands { priv raw: u64 }
+
 /// Measures each dispatch of a frame, up to `room`.
 @derive(Copy)
 pub struct Timer { priv queries: u64, priv resolved: Buffer, priv out: HostBuffer, priv room: u32 }
@@ -447,9 +451,9 @@ pub fn Frame.run(mut f: Frame, kernel: Kernel, groups: [Group], x: u32, y: u32, 
     f.next += 1
 }
 
-/// Sends the frame to the GPU, without waiting for it. `downloads` are the buffers that the CPU
-/// will read after.
-pub fn Gpu.submit(mut g: Gpu, move f: Frame, downloads: [HostBuffer] = []) needs { Native } fails { Error } {
+/// Ends the frame. `downloads` are the buffers that the CPU will read after it has run. Until it is sent, the CPU can
+/// still use all of them, and other frames can go before.
+pub fn Gpu.finish(mut g: Gpu, move f: Frame, downloads: [HostBuffer] = []) -> Commands needs { Native } fails { Error } {
     if f.times is .Some(t) {
         Native.resolve_queries(f.encoder, t.queries, 0, f.next * 2, t.resolved.raw, 0)
         Native.copy_buffer(f.encoder, t.resolved.raw, 0, t.out.host, 0, f.next.to_u64() * 16)
@@ -460,11 +464,26 @@ pub fn Gpu.submit(mut g: Gpu, move f: Frame, downloads: [HostBuffer] = []) needs
     for d in downloads {
         if d.host != d.buffer.raw { Native.copy_buffer(f.encoder, d.buffer.raw, 0, d.host, 0, d.buffer.size) }
     }
-    let commands: [u64; 1] = [Native.finish(f.encoder, 0)]
-    Native.submit(g.queue, size(1), commands)
-    Native.release_commands(commands[0])
+    let c = Commands { raw: Native.finish(f.encoder, 0) }
     Native.release_encoder(f.encoder)
+    errdefer c.drop()
+    g.check("recording a frame")?
+    c
+}
+
+/// Sends a frame to the GPU, without waiting for it.
+pub fn Gpu.send(mut g: Gpu, move c: Commands) needs { Native } fails { Error } {
+    Native.submit(g.queue, size(1), [c.raw])
+    c.drop()
     g.check("running a frame")?
+}
+
+pub fn Commands.drop(c: Commands) needs { Native } { Native.release_commands(c.raw) }
+
+/// Ends the frame and sends it.
+pub fn Gpu.submit(mut g: Gpu, move f: Frame, downloads: [HostBuffer] = []) needs { Native } fails { Error } {
+    let c = g.finish(move f, downloads)?
+    g.send(move c)?
 }
 
 /// Waits until the GPU has nothing left to do.

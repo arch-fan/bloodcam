@@ -446,6 +446,7 @@ priv fn Worker.work(mut w: Worker, mut s: Stage, place: Place, opened: Eye) -> E
             ring(w.bells.window)
         }
         s.scene.prepare(look)?
+        s.scene.record_next(preview)?
         // Until the first one the others go on with what they had.
         let came = s.take_shot(if started { 100 } else { std.num.min(w.repeat()?, 100) })?
         let .Some(start) = came else {

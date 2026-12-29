@@ -62,6 +62,8 @@ struct Scene {
     /// The kernels that write each kind of result, as they are asked for.
     priv sinks: Map<u64, wgpu.Kernel> = Map.new()
     priv shown: Option<Look> = .None
+    /// The next frame, when it is already recorded, and whether it makes a preview.
+    priv next: Option<(wgpu.Commands, bool)> = .None
 }
 
 /// The largest side of the preview.
@@ -133,6 +135,7 @@ fn Scene.set_image(mut s: Scene, rgba: [u8]) needs { wgpu.Native } fails { wgpu.
 /// Gets ready to show `look`.
 fn Scene.prepare(mut s: Scene, look: Look) needs { rvm.Native } fails { wgpu.Error } {
     if s.shown == .Some(look) { return }
+    s.drop_next()
     // Without the model, what it remembers gets old.
     if s.shown is .Some(old) && old.background == .Off { s.runner.forget(mut s.gpu)? }
     let spread = 1.0 + look.blur.to_f32() / 100.0 * soft_side(s.mode.width).to_f32() / 24.0
@@ -153,10 +156,12 @@ fn Scene.prepare(mut s: Scene, look: Look) needs { rvm.Native } fails { wgpu.Err
 
 priv fn Scene.key(s: Scene, look: Look) -> u64 { ui.Choice.index(look.background) * 8 + ui.Choice.index(look.view) }
 
-/// Runs a frame, from the input to the output, as the last [[Scene.prepare]] said, and waits for it.
-fn Scene.run(mut s: Scene, preview: bool, times: Option<wgpu.Timer> = .None) needs { rvm.Native } fails { rvm.Error, wgpu.Error } {
-    let .Some(look) = s.shown else { return }
-    let .Some(sink) = s.sinks.lookup(s.key(look)) else { return }
+priv fn Scene.drop_next(mut s: Scene) needs { wgpu.Native } { if std.mem.replace(mut s.next, .None) is .Some((c, _)) { c.drop() } }
+
+/// Records a frame, from the input to the output, as the last [[Scene.prepare]] said.
+priv fn Scene.record(mut s: Scene, preview: bool, times: Option<wgpu.Timer>) -> Option<wgpu.Commands> needs { rvm.Native } fails { rvm.Error, wgpu.Error } {
+    let .Some(look) = s.shown else { return .None }
+    let .Some(sink) = s.sinks.lookup(s.key(look)) else { return .None }
     let f = s.gpu.begin([s.input], times)
     if look.background != .Off { f = s.runner.record(mut s.gpu, move f)? }
     let (wide, high) = (soft_side(s.mode.width), soft_side(s.mode.height))
@@ -172,7 +177,24 @@ fn Scene.run(mut s: Scene, preview: bool, times: Option<wgpu.Timer> = .None) nee
         f.run(s.small, [s.small_group], (s.preview_width + 7) / 8, (s.preview_height + 7) / 8, 1)
         results.push(s.preview)
     }
-    s.gpu.submit(move f, results)?
+    .Some(s.gpu.finish(move f, results)?)
+}
+
+/// Records the next frame before its picture is there, for the picture not to wait for that. The NPU works in the middle
+/// of the frame, so with it there is nothing to record.
+fn Scene.record_next(mut s: Scene, preview: bool) needs { rvm.Native } fails { rvm.Error, wgpu.Error } {
+    if s.engine.kind == .Npu || (s.next is .Some((_, p)) && p == preview) { return }
+    s.drop_next()
+    if s.record(preview, .None)? is .Some(c) { s.next = .Some((c, preview)) }
+}
+
+/// Runs a frame and waits for it: the one of [[Scene.record_next]], if there is one.
+fn Scene.run(mut s: Scene, preview: bool, times: Option<wgpu.Timer> = .None) needs { rvm.Native } fails { rvm.Error, wgpu.Error } {
+    let c = match std.mem.replace(mut s.next, .None) {
+        .Some((c, _)) => c
+        .None => { s.record(preview, times)? ?? return }
+    }
+    s.gpu.send(move c)?
     s.gpu.wait()
 }
 
@@ -215,6 +237,7 @@ fn Scene.time(mut s: Scene, n: u64, stop: || -> bool) -> Option<f64> needs { rvm
 
 /// Leaves the devices.
 fn Scene.close(mut s: Scene) needs { rvm.Native } {
+    s.drop_next()
     s.runner.close()
     s.gpu.close()
 }
