@@ -101,6 +101,9 @@ struct Todo {
 const WIDTH: f32 = 1240.0
 const HEIGHT: f32 = 740.0
 
+/// The smallest one where everything can still be used: a card is never narrower than beside the picture.
+priv const SMALLEST: ui.Size = ui.Size { w: SIDE, h: 480.0 }
+
 /// The camera that is running, or the one that would be.
 fn Panel.device(p: Panel) -> Option<u64> {
     for i in cameras(p.devices) { if p.devices[i].path == p.report.camera { return .Some(i) } }
@@ -258,7 +261,7 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
     while r.next(
         mut p,
         { _, mut sh =>
-            sh.window(ui.app.MAIN, "bloodcam", WIDTH, HEIGHT)
+            sh.window_with(ui.app.MAIN, "bloodcam", ui.app.WindowSpec { kind: .Standard { initial_size: ui.Size { w: WIDTH, h: HEIGHT }, min: .Some(SMALLEST) } })
             sh.on_change { w => Msg.Resized { width: w.w, height: w.h } }
             sh.fd(bells.window, .Ring)
             if chooser is .Some(c) { sh.fd(c.fd(), .Answered) }
