@@ -1,0 +1,458 @@
+/// Decides which values are written to memory, and what each kernel computes.
+///
+/// A value that is only used pixel by pixel is never written: the kernel that needs it computes it
+/// again from what is in memory. So a convolution takes with it the curves, sums and products that
+/// come after it, and the ones that come before when they cost nothing.
+namespace rvm
+
+/// A value that a kernel writes. The slice `i` of the kernel is the slice `i - shift` of the value.
+@derive(Copy, Eq)
+priv struct Output { value: u64, shift: u64 }
+
+/// How a kernel does its convolution.
+@derive(Copy, Eq)
+priv enum Way {
+    Direct
+    /// With a quarter of the products. See [[write_winograd]].
+    Winograd
+    /// Channel by channel, over the columns of the window. See [[write_deep]].
+    Deep
+}
+
+priv struct Step {
+    /// The value that the kernel is made around. Its shape is that of the kernel.
+    anchor: u64
+    outputs: Vec<Output> = []
+    way: Way = .Direct
+    /// How many slices, and how many pixels of a row and of a column, each invocation computes.
+    block: u64 = 1
+    wide: u64 = 1
+    tall: u64 = 1
+    /// The values that are computed here, and not read from memory.
+    inside: Set<u64> = Set.new()
+}
+
+/// Where a value is in the heap, counted in `vec4`. `border` is how many pixels of zeros it has
+/// around, so that a convolution can read out of the picture without looking where it is.
+@derive(Copy, Eq)
+priv struct Place { at: u64, border: u64, first: u64, last: u64 }
+
+priv struct Plan {
+    net: Net
+    users: Vec<Vec<u64>> = []
+    stored: Vec<bool> = []
+    /// Whether a step already computes it.
+    covered: Vec<bool> = []
+    /// Whether it is in memory for the steps to come.
+    made: Vec<bool> = []
+    steps: Vec<Step> = []
+    places: Vec<Option<Place>> = []
+    heap: u64 = 0
+    /// A place that is always zero, and one where a step leaves what only it uses.
+    zero: u64 = 0
+    scratch: u64 = 0
+    /// The value that the NPU needs, if there is one.
+    sent: Option<u64> = .None
+    /// How much of the start of the heap is what a frame leaves to the next one.
+    state: u64 = 0
+}
+
+/// The most slices that a kernel can compute at once.
+priv const WHOLE: u64 = 8
+
+priv fn shape(p: Plan, v: u64) -> Shape { p.net.values[v].shape }
+
+priv fn flat(s: Shape) -> bool { s.h * s.w == 1 }
+
+/// A convolution over so few channels that it can be done while computing something else.
+priv fn is_box(net: Net, v: u64) -> bool { net.values[v].op is .Conv { depthwise: true, .. } && net.values[v].shape.c <= 4 }
+
+/// A convolution of one pixel over few channels: it can go in the kernel that computes its input.
+priv fn is_tiny(net: Net, v: u64) -> bool {
+    if net.values[v].op is .Conv { window, depthwise: false, .. } {
+        window.size == 1 && slices(net.values[v].shape) <= WHOLE && slices(net.values[net.values[v].args[0]].shape) <= WHOLE && !flat(net.values[v].shape)
+    } else { false }
+}
+
+/// A convolution that goes channel by channel over many of them, in a kernel of its own.
+priv fn is_deep(net: Net, v: u64) -> bool { net.values[v].op is .Conv { depthwise: true, .. } && !is_box(net, v) }
+
+/// Whether a value is computed from the pixels around, or from too many channels.
+priv fn is_leaf(net: Net, v: u64) -> bool {
+    match net.values[v].op {
+        .Conv { .. } => !is_box(net, v)
+        .GlobalPool | .Pool | .MaxPool | .Resize { .. } => true
+        _ => false
+    }
+}
+
+/// Whether the slices of a value are slices of its arguments, as they are.
+priv fn is_view(net: Net, v: u64) -> bool {
+    match net.values[v].op {
+        .Channels(from) => from % 4 == 0 && (net.values[v].shape.c % 4 == 0)
+        .Concat => {
+            let args: view Vec<u64> = net.values[v].args
+            for i in 0..args.len() - 1 { if net.values[args[i]].shape.c % 4 != 0 { return false } }
+            true
+        }
+        _ => false
+    }
+}
+
+/// A run of slices of a value that is not a view.
+@derive(Copy)
+priv struct Piece { value: u64, from: u64, count: u64 }
+
+/// The pieces that make the slices `from..from + count` of `v`.
+priv fn pieces(net: Net, v: u64, from: u64, count: u64, mut out: Vec<Piece>) {
+    if !is_view(net, v) {
+        out.push(Piece { value: v, from, count })
+        return
+    }
+    if net.values[v].op is .Channels(c) {
+        pieces(net, net.values[v].args[0], from + c / 4, count, mut out)
+        return
+    }
+    let at: u64 = 0
+    for a in net.values[v].args {
+        let n = slices(net.values[a].shape)
+        let low = std.num.max(from, at)
+        let high = std.num.min(from + count, at + n)
+        if low < high { pieces(net, a, low - at, high - low, mut out) }
+        at += n
+    }
+}
+
+priv fn pieces_of(net: Net, v: u64) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    pieces(net, v, 0, slices(net.values[v].shape), mut out)
+    out
+}
+
+/// Whether the memory has it before any kernel runs, or it needs none.
+priv fn is_given(net: Net, v: u64) -> bool { net.values[v].op is .State | .Given | .Const(_) | .Source }
+
+/// Looks for what `v` is computed from in memory: `spatial` are the pictures and `points` the values
+/// of a single pixel. Answers whether all of it will be in memory.
+priv fn sources(p: Plan, v: u64, whole: Shape, mut spatial: Set<u64>, mut points: Set<u64>) -> bool {
+    if p.net.values[v].op is .Const(_) { return true }
+    if flat(shape(p, v)) && !flat(whole) {
+        let _ = points.insert(v)
+        return true
+    }
+    if p.stored[v] || is_given(p.net, v) {
+        let _ = spatial.insert(v)
+        return true
+    }
+    if is_leaf(p.net, v) || is_box(p.net, v) { return false }
+    for a in p.net.values[v].args { if !sources(p, a, whole, mut spatial, mut points) { return false } }
+    true
+}
+
+/// Marks what a box needs in memory to compute its argument at the pixels around.
+priv fn store_leaves(mut p: Plan, v: u64) {
+    if p.stored[v] || is_given(p.net, v) { return }
+    if is_leaf(p.net, v) {
+        p.stored[v] = true
+        return
+    }
+    for a in p.net.values[v].args.clone() { store_leaves(mut p, a) }
+}
+
+/// The resizes that the last kernel does itself, at the size of the picture.
+priv fn last_resizes(net: Net, v: u64, mut out: Set<u64>) {
+    if net.values[v].op is .Resize { .. } {
+        let _ = out.insert(v)
+        return
+    }
+    for a in net.values[v].args { last_resizes(net, a, mut out) }
+}
+
+/// Whether `v` is zero where all that it is computed from is, as it is around the pictures.
+priv fn keeps_zero(p: Plan, v: u64) -> bool {
+    let args: view Vec<u64> = p.net.values[v].args
+    if p.stored[v] { return true }
+    match p.net.values[v].op {
+        .Const(_) | .Source | .Given => false
+        .Unary(f) => f is .Relu | .Tanh && keeps_zero(p, args[0])
+        .Binary(.Mul) => keeps_zero(p, args[0]) || keeps_zero(p, args[1])
+        .Binary(.Div) => keeps_zero(p, args[0])
+        _ => {
+            for a in args { if !keeps_zero(p, a) { return false } }
+            true
+        }
+    }
+}
+
+priv fn choose_stored(mut p: Plan) {
+    let last: Set<u64> = Set.new()
+    last_resizes(p.net, p.net.fgr, mut last)
+    last_resizes(p.net, p.net.pha, mut last)
+    let wanted: Vec<(u64, u64)> = []
+    for v in 0..p.net.values.len() {
+        let around = match p.net.values[v].op {
+            .Conv { .. } => !is_tiny(p.net, v)
+            .GlobalPool | .Pool | .MaxPool | .Resize { .. } => true
+            _ => false
+        }
+        if !around { continue }
+        for piece in pieces_of(p.net, p.net.values[v].args[0]) {
+            if is_given(p.net, piece.value) { continue }
+            if is_leaf(p.net, piece.value) { p.stored[piece.value] = true } else { wanted.push((v, piece.value)) }
+        }
+    }
+    for v in p.net.next_states { p.stored[v] = true }
+    for w in wanted {
+        let (user, v) = (w.0, w.1)
+        if p.stored[v] { continue }
+        if is_deep(p.net, user) {
+            p.stored[v] = true
+            continue
+        }
+        if is_box(p.net, user) {
+            store_leaves(mut p, v)
+            continue
+        }
+        let spatial: Set<u64> = Set.new()
+        let points: Set<u64> = Set.new()
+        if sources(p, v, shape(p, v), mut spatial, mut points) && spatial.len() <= 1 && (!wants_border(p.net, user) || keeps_zero(p, v)) {
+            for x in points.items_view() { p.stored[x] = true }
+        } else {
+            p.stored[v] = true
+        }
+    }
+    for v in last.items_view() { p.stored[v] = false }
+}
+
+/// Whether `v` can be computed at a pixel by the step, with what is in memory and what the step has.
+priv fn ready(p: Plan, step: Step, v: u64, around: bool) -> bool {
+    if !around && step.inside.contains(v) { return true }
+    if is_given(p.net, v) { return true }
+    if p.stored[v] { return p.made[v] }
+    let moves = p.net.values[v].op is .Pool | .MaxPool | .Resize { .. }
+    let wide = around || is_box(p.net, v) || moves
+    if is_leaf(p.net, v) && !is_tiny(p.net, v) && !moves { return false }
+    for a in p.net.values[v].args { if !ready(p, step, a, wide) { return false } }
+    true
+}
+
+/// Whether the step that computes `v` can go on and compute `user`, which uses it.
+priv fn fits(p: Plan, step: Step, v: u64, user: u64) -> bool {
+    let (a, b) = (shape(p, v), shape(p, user))
+    if a.h != b.h || a.w != b.w || p.covered[user] && !step.inside.contains(user) { return false }
+    let whole = slices(shape(p, step.anchor)) <= WHOLE && slices(b) <= WHOLE
+    let same = match p.net.values[user].op {
+        .Unary(_) => true
+        .Binary(_) => slices(a) == slices(b) || whole
+        .Channels(_) => is_view(p.net, user) || whole
+        .Mean => whole
+        .Conv { .. } => whole && is_tiny(p.net, user) && !is_deep(p.net, step.anchor)
+        _ => false
+    }
+    if !same { return false }
+    for x in p.net.values[user].args { if !ready(p, step, x, false) { return false } }
+    true
+}
+
+/// Whether going on with `v` gets to something that has to be written, without leaving the step.
+priv fn leads(p: Plan, step: Step, v: u64) -> bool {
+    if p.stored[v] { return true }
+    for u in p.users[v] { if fits(p, step, v, u) && leads(p, step, u) { return true } }
+    false
+}
+
+priv fn settle(mut p: Plan, mut step: Step, v: u64, shift: u64) {
+    if !step.inside.insert(v) { return }
+    p.covered[v] = true
+    let users = p.users[v].clone()
+    let all = users.len() > 0
+    for u in users { if !fits(p, step, v, u) { all = false } }
+    if !all { p.stored[v] = true }
+    if p.stored[v] { step.outputs.push(Output { value: v, shift }) }
+    for u in users {
+        if !fits(p, step, v, u) || (p.stored[v] && !leads(p, step, u)) { continue }
+        let from = if p.net.values[u].op is .Channels(c) { c / 4 } else { 0 }
+        settle(mut p, mut step, u, shift + from)
+    }
+}
+
+/// Whether the step has to compute every slice at once, because it mixes channels after its anchor.
+priv fn mixes(p: Plan, step: Step) -> bool {
+    for v in step.inside.items_view() {
+        if v == step.anchor { continue }
+        if p.net.values[v].op is .Conv { .. } | .Mean { return true }
+        if p.net.values[v].op is .Channels(_) && !is_view(p.net, v) { return true }
+    }
+    false
+}
+
+/// The slices of the input from which the products that Winograd saves are worth its two other kernels.
+priv const MANY: u64 = 10
+
+/// Chooses how much each invocation of the step computes, as it went best in the measures. The more it
+/// does, the more it uses again the inputs and the weights that it has read, until its registers are
+/// full.
+priv fn choose_shape(p: Plan, mut step: Step) {
+    let s = shape(p, step.anchor)
+    let n = slices(s)
+    let .Conv { window, depthwise, .. } = p.net.values[step.anchor].op else {
+        step.block = if n <= WHOLE { n } else { block_of(p, step, 4) }
+        return
+    }
+    if depthwise {
+        step.way = .Deep
+        step.tall = if window.size > 3 { 3 } else { 6 }
+        return
+    }
+    if mixes(p, step) || flat(s) {
+        step.block = n
+        return
+    }
+    step.block = block_of(p, step, 2)
+    if window.size == 1 {
+        step.tall = 2
+    } else if window == (Window { size: 3, stride: 1, pad: 1, dilation: 1 }) && slices(shape(p, p.net.values[step.anchor].args[0])) >= MANY {
+        step.way = .Winograd
+        step.tall = 3
+    } else {
+        step.wide = 4 / step.block
+    }
+}
+
+/// The most slices up to `most` in which the slices of the step and of its outputs can be parted.
+priv fn block_of(p: Plan, step: Step, most: u64) -> u64 {
+    let best: u64 = 1
+    for b in 1..=most {
+        let divides = slices(shape(p, step.anchor)) % b == 0
+        for o in step.outputs { if o.shift % b != 0 || slices(shape(p, o.value)) % b != 0 { divides = false } }
+        if divides { best = b }
+    }
+    best
+}
+
+priv fn choose_steps(mut p: Plan) {
+    for v in 0..p.net.values.len() {
+        if p.covered[v] || is_given(p.net, v) { continue }
+        let heavy = match p.net.values[v].op {
+            .Conv { .. } => !is_box(p.net, v)
+            .GlobalPool => true
+            _ => false
+        }
+        if !heavy && !p.stored[v] { continue }
+        let step = Step { anchor: v }
+        settle(mut p, mut step, v, 0)
+        for o in step.outputs { p.made[o.value] = true }
+        choose_shape(p, mut step)
+        p.steps.push(step)
+    }
+}
+
+/// The values that a step reads from memory to compute `v`.
+priv fn reads(p: Plan, inside: Set<u64>, v: u64, mut out: Set<u64>) {
+    if p.net.values[v].op is .Const(_) | .Source | .Given { return }
+    if (p.stored[v] && !inside.contains(v)) || is_given(p.net, v) {
+        let _ = out.insert(v)
+        return
+    }
+    for a in p.net.values[v].args { reads(p, inside, a, mut out) }
+}
+
+/// How many `vec4` go from a row to the next one. The rows start where a line of the cache does,
+/// 8 `vec4` of 16-bit floats, also when there are zeros before them.
+priv fn row_of(s: Shape, border: u64) -> u64 { if flat(s) { 1 } else { (s.w + border + 7) / 8 * 8 + if border > 0 { 8 } else { 0 } } }
+
+/// How far the first pixel is from the start of its slice.
+priv fn head_of(s: Shape, border: u64) -> u64 { if border == 0 { 0 } else { border * row_of(s, border) + 8 } }
+
+/// How many `vec4` go from a slice to the next one.
+priv fn size_of_slice(s: Shape, border: u64) -> u64 { (s.h + 2 * border) * row_of(s, border) }
+
+priv fn room(s: Shape, border: u64) -> u64 { (slices(s) * size_of_slice(s, border) + 7) / 8 * 8 }
+
+/// Whether the convolution counts on the zeros around its input. The ones that go channel by channel
+/// read each pixel once, so they can look whether it is there.
+priv fn wants_border(net: Net, v: u64) -> bool { if net.values[v].op is .Conv { window, .. } { window.pad > 0 && !is_deep(net, v) } else { false } }
+
+/// Asks for `pad` zeros around everything that `v` reads from memory.
+priv fn ask_border(p: Plan, v: u64, pad: u64, mut borders: Vec<u64>) {
+    if p.net.values[v].op is .Const(_) | .Source | .Given || flat(shape(p, v)) { return }
+    if p.stored[v] || is_given(p.net, v) {
+        borders[v] = std.num.max(borders[v], pad)
+        return
+    }
+    for a in p.net.values[v].args { ask_border(p, a, pad, mut borders) }
+}
+
+/// Gives each value a place, that others take when it is not needed any more: what is written over
+/// what was just read is still in the caches of the GPU.
+priv fn choose_places(mut p: Plan) fails { Error } {
+    let n = p.steps.len()
+    let first: Vec<u64> = Vec.filled(p.net.values.len(), 0)
+    let last: Vec<u64> = Vec.filled(p.net.values.len(), 0)
+    let borders: Vec<u64> = Vec.filled(p.net.values.len(), 0)
+    let none: Set<u64> = Set.new()
+    for i in 0..=n {
+        let used: Set<u64> = Set.new()
+        if i < n {
+            for o in p.steps[i].outputs {
+                first[o.value] = i
+                last[o.value] = i
+                for a in p.net.values[o.value].args { reads(p, p.steps[i].inside, a, mut used) }
+            }
+        } else {
+            reads(p, none, p.net.fgr, mut used)
+            reads(p, none, p.net.pha, mut used)
+        }
+        for v in used.items_view() { last[v] = i }
+    }
+    for v in 0..p.net.values.len() {
+        if wants_border(p.net, v) && p.net.values[v].op is .Conv { window, .. } { ask_border(p, p.net.values[v].args[0], window.pad, mut borders) }
+    }
+    // The new state takes the place of the old one: each invocation reads only the cell it writes.
+    let at: u64 = 0
+    for i in 0..p.net.states.len() {
+        let (old, new) = (p.net.states[i], p.net.next_states[i])
+        if last[old] > first[new] || shape(p, old) != shape(p, new) {
+            fail bad("planning the model", "the state ${i + 1} is used after it is replaced")
+        }
+        let border = std.num.max(borders[old], borders[new])
+        p.places[old] = .Some(Place { at, border, first: 0, last: n })
+        p.places[new] = .Some(Place { at, border, first: 0, last: n })
+        at += room(shape(p, old), border)
+    }
+    p.state = at
+    p.heap = at
+    for i in 0..n {
+        for o in p.steps[i].outputs.clone() {
+            if p.places[o.value] is .Some(_) { continue }
+            let border = borders[o.value]
+            let size = room(shape(p, o.value), border)
+            let busy: Vec<(u64, u64)> = []
+            for v in 0..p.places.len() {
+                if p.places[v] is .Some(q) && q.first <= last[o.value] && q.last >= i { busy.push((q.at, q.at + room(shape(p, v), q.border))) }
+            }
+            busy.sort_by { a, b => std.Ord.cmp(a.0, b.0) }
+            let at: u64 = 0
+            for b in busy {
+                if b.0 >= at + size { break }
+                at = std.num.max(at, b.1)
+            }
+            p.places[o.value] = .Some(Place { at, border, first: i, last: last[o.value] })
+            p.heap = std.num.max(p.heap, at + size)
+        }
+    }
+}
+
+priv fn plan(move net: Net, sent: Option<u64> = .None) -> Plan fails { Error } {
+    let n = net.values.len()
+    let p = Plan { net, sent, stored: Vec.filled(n, false), covered: Vec.filled(n, false), made: Vec.filled(n, false), places: Vec.filled(n, .None), users: Vec.filled(n, []) }
+    for v in 0..n { for a in p.net.values[v].args.clone() { if !p.users[a].contains(v) { p.users[a].push(v) } } }
+    choose_stored(mut p)
+    choose_steps(mut p)
+    choose_places(mut p)?
+    p.zero = p.heap
+    p.scratch = p.heap + 16
+    p.heap = p.scratch
+    for s in p.steps { if s.way == .Winograd { p.heap = std.num.max(p.heap, p.scratch + cells_of(p, s.anchor)) } }
+    p
+}

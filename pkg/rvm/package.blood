@@ -1,0 +1,12 @@
+/// `rvm`: runs Robust Video Matting on the GPU, alone or with an NPU, from the ONNX file that its authors publish.
+Package {
+    name: "rvm"
+    caps: [.Fs]
+    deps: [
+        Dep { name: "onnx" }
+        Dep { name: "wgpu", allow_ffi: true, caps: [.Fs] }
+        Dep { name: "npu", allow_ffi: true }
+    ]
+    // The tests write a small network with it.
+    test_deps: [Dep { name: "proto", source: .Blood }]
+}

@@ -1,0 +1,234 @@
+namespace rvm
+
+/// A network as a file of ONNX, while it is written.
+priv struct Draft { graph: proto.Writer = proto.Writer.new() }
+
+priv fn number(name: str, value: i64) -> Vec<u8> {
+    let w = proto.Writer.new()
+    w.string(1, name)
+    w.present_int64(3, value)
+    w.finish()
+}
+
+priv fn list(name: str, values: [i64]) -> Vec<u8> {
+    let w = proto.Writer.new()
+    w.string(1, name)
+    w.packed_int64(8, values)
+    w.finish()
+}
+
+priv fn word(name: str, value: str) -> Vec<u8> {
+    let w = proto.Writer.new()
+    w.string(1, name)
+    w.string(4, value)
+    w.finish()
+}
+
+priv fn Draft.node(mut d: Draft, op: str, inputs: [str], outputs: [str], attributes: [Vec<u8>]) {
+    let w = proto.Writer.new()
+    for i in inputs { w.present_string(1, i) }
+    for o in outputs { w.string(2, o) }
+    w.string(4, op)
+    for a in attributes { w.message(5, a) }
+    d.graph.message(1, w.finish())
+}
+
+priv fn Draft.floats(mut d: Draft, name: str, dims: [i64], values: [f32]) {
+    let w = proto.Writer.new()
+    w.packed_int64(1, dims)
+    w.int64(2, 1)
+    w.packed_float(4, values)
+    w.string(8, name)
+    d.graph.message(5, w.finish())
+}
+
+priv fn Draft.ints(mut d: Draft, name: str, values: [i64]) {
+    let bytes = std.bytes.Bytes.new()
+    for x in values { bytes.push_u64_le(x.to_u64()) }
+    let w = proto.Writer.new()
+    w.packed_int64(1, [values.len().to_i64()])
+    w.int64(2, 7)
+    w.string(8, name)
+    w.bytes(9, bytes)
+    d.graph.message(5, w.finish())
+}
+
+/// A convolution called as what it gives, over `from` channels. Those of one channel each have as many groups.
+priv fn Draft.conv(mut d: Draft, x: str, y: str, from: i64, to: i64, size: i64, stride: i64, deep: bool) {
+    let each = if deep { 1i64 } else { from }
+    let count = (to * each * size * size).to_u64()
+    d.floats("$y.w", [to, each, size, size], [(i * 7 % 23).to_f32() / 16.0 - 0.5 for i in 0..count])
+    d.floats("$y.b", [to], [(i % 5).to_f32() / 8.0 for i in 0..to.to_u64()])
+    let pad = size / 2
+    d.node("Conv", [x.clone(), "$y.w", "$y.b"], [y.clone()], [list("kernel_shape", [size, size]), list("strides", [stride, stride]), list("pads", [pad, pad, pad, pad]), number("group", if deep { to } else { 1 })])
+}
+
+priv fn Draft.read(move d: Draft) -> onnx.Model fails { onnx.Error } {
+    let w = proto.Writer.new()
+    let Draft { graph } = move d
+    w.message(7, graph.finish())
+    onnx.Model.read(w.finish())?
+}
+
+/// Something like RVM with one layer of each kind, for pictures of `w` by `h` at half their size: a few layers at a
+/// quarter of that, four states, and the way back to the size of the picture.
+priv fn small(w: u64, h: u64) -> onnx.Model fails { onnx.Error } {
+    let d = Draft {}
+    let linear = [word("mode", "linear"), word("coordinate_transformation_mode", "pytorch_half_pixel")]
+    d.floats("ones", [2], [1.0, 1.0])
+    d.node("Concat", ["ones", "downsample_ratio", "downsample_ratio"], ["scales"], [number("axis", 0)])
+    d.node("Resize", ["src", "", "scales"], ["small"], linear)
+    d.conv("small", "a", 3, 40, 3, 2, false)
+    d.node("Relu", ["a"], ["a1"], [])
+    d.node("AveragePool", ["small"], ["mean"], [list("kernel_shape", [2, 2]), list("strides", [2, 2]), number("ceil_mode", 1)])
+    d.node("Concat", ["a1", "mean"], ["a2"], [number("axis", 1)])
+    d.conv("a2", "b", 43, 40, 3, 1, false)
+    d.node("HardSigmoid", ["b"], ["b1"], [])
+    d.conv("b1", "c", 40, 40, 5, 2, true)
+    // How much each channel counts.
+    d.node("GlobalAveragePool", ["c"], ["g"], [])
+    d.conv("g", "g1", 40, 40, 1, 1, false)
+    d.node("Sigmoid", ["g1"], ["g2"], [])
+    d.node("Mul", ["c", "g2"], ["e"], [])
+    d.node("MaxPool", ["a1"], ["most"], [list("kernel_shape", [3, 3]), list("strides", [2, 2]), list("pads", [1, 1, 1, 1])])
+    d.node("Add", ["e", "most"], ["e1"], [])
+    d.conv("e1", "f", 40, 16, 1, 1, false)
+    // The four states, each with its part of the channels.
+    d.node("Split", ["f"], ["s1", "s2", "s3", "s4"], [number("axis", 1), list("split", [4, 4, 4, 4])])
+    d.ints("state", [1, 4, ceil_div(h / 2, 4).to_i64(), ceil_div(w / 2, 4).to_i64()])
+    for i in 1..5 {
+        d.node("Expand", ["r${i}i", "state"], ["old$i"], [])
+        d.node("Concat", ["s$i", "old$i"], ["both$i"], [number("axis", 1)])
+        d.conv("both$i", "n$i", 8, 4, 3, 1, false)
+        d.node("Tanh", ["n$i"], ["r${i}o"], [])
+    }
+    d.node("Concat", ["r1o", "r2o", "r3o", "r4o"], ["all"], [number("axis", 1)])
+    d.conv("all", "out", 16, 4, 1, 1, false)
+    d.ints("size", [1, 4, h.to_i64(), w.to_i64()])
+    d.node("Resize", ["out", "", "", "size"], ["large"], linear)
+    d.node("Split", ["large"], ["residual", "alpha"], [number("axis", -3), list("split", [3, 1])])
+    d.node("Add", ["residual", "src"], ["colors"], [])
+    d.floats("low", [1], [0.0])
+    d.floats("high", [1], [1.0])
+    d.node("Clip", ["colors", "low", "high"], ["fgr"], [])
+    d.node("Clip", ["alpha", "low", "high"], ["pha"], [])
+    d.read()?
+}
+
+test "the shapes of a network are those of its layers" {
+    let net = lower(small(1280, 720)?, 1280, 720, 0.5)?
+    for (name, c, h, w) in [("small", 3u64, 360u64, 640u64), ("a", 40, 180, 320), ("b", 40, 180, 320), ("c", 40, 90, 160), ("g", 40, 1, 1), ("e", 40, 90, 160), ("r1o", 4, 90, 160), ("large", 4, 720, 1280), ("fgr", 3, 720, 1280), ("pha", 1, 720, 1280)] {
+        let i = net.values.find_index({ v => v.name == name }) ?? 0
+        assert net.values[i].name == name && net.values[i].shape == Shape { c, h, w }
+    }
+    for i in 0..STATES { assert net.values[net.states[i]].shape == net.values[net.next_states[i]].shape }
+}
+
+test "half of an odd number of lines is rounded up" {
+    let net = lower(small(1280, 546)?, 1280, 546, 0.5)?
+    for (name, c, h, w) in [("small", 3u64, 273u64, 640u64), ("mean", 3, 137, 320), ("most", 40, 69, 160), ("c", 40, 69, 160)] {
+        assert net.values.any({ v => v.name == name && v.shape == Shape { c, h, w } })
+    }
+}
+
+test "a network that is not known is refused with what it uses" {
+    let d = Draft {}
+    d.node("Softmax", ["src"], ["fgr"], [])
+    assert (try lower(d.read()?, 64, 64, 1.0)) is .Err(e) && e.message.contains("Softmax")
+    // A model of something else has other names.
+    let d = Draft {}
+    d.node("Relu", ["input"], ["output"], [])
+    assert (try lower(d.read()?, 64, 64, 1.0)) is .Err(e) && e.message.contains("`input`")
+}
+
+test "a convolution or an operation that cannot be is refused" {
+    // The size, the step and the edge of one over a picture of 64 x 64.
+    let attributes: Vec<Vec<Vec<u8>>> = [
+        [list("kernel_shape", [3])]
+        [list("kernel_shape", [3, 3]), list("strides", [0, 0])]
+        [list("kernel_shape", [99, 99])]
+        [list("kernel_shape", [3, 3]), list("pads", [-1, -1, -1, -1])]
+    ]
+    for a in attributes {
+        let d = Draft {}
+        d.floats("w", [3, 3, 3, 3], [1.0; 81])
+        d.node("Conv", ["src", "w"], ["fgr"], a)
+        assert (try lower(d.read()?, 64, 64, 1.0)) is .Err(e) && e.message.contains("convolution")
+    }
+    let d = Draft {}
+    d.node("Relu", [], ["fgr"], [])
+    assert (try lower(d.read()?, 64, 64, 1.0)) is .Err(e) && e.message.contains("Relu")
+}
+
+/// The part of the memory that has a value.
+@derive(Copy)
+priv struct Held { value: u64, from: u64, to: u64 }
+
+priv fn held(p: Plan, v: u64) -> Held {
+    let place = p.places[v] ?? Place { at: std.u64.MAX / 2, border: 0, first: 0, last: 0 }
+    Held { value: v, from: place.at, to: place.at + room(shape(p, v), place.border) }
+}
+
+/// Goes through the steps as the GPU does, with what each part of the memory has: all that a step reads has to be there
+/// still, as it was written.
+priv fn check_memory(p: Plan) {
+    let there = [held(p, v) for v in p.net.states]
+    let none: Set<u64> = Set.new()
+    for i in 0..=p.steps.len() {
+        let used: Set<u64> = Set.new()
+        if i == p.steps.len() { for v in [p.net.fgr, p.net.pha] { reads(p, none, v, mut used) } } else {
+            for o in p.steps[i].outputs { for a in p.net.values[o.value].args { reads(p, p.steps[i].inside, a, mut used) } }
+        }
+        for v in used.items_view() { assert there.any({ x => x.value == v }) }
+        if i == p.steps.len() { break }
+        for o in p.steps[i].outputs {
+            let new = held(p, o.value)
+            // The cell that is always zero, and what a step has for itself, are after everything.
+            assert new.to <= p.zero && p.zero < p.scratch && p.scratch <= p.heap
+            there.retain { x => x.to <= new.from || x.from >= new.to }
+            there.push(new)
+        }
+    }
+    // The next frame finds its states.
+    for v in p.net.next_states { assert there.any({ x => x.value == v }) }
+}
+
+test "nothing is written over what is still to be read" {
+    for (w, h) in [(1280u64, 720u64), (1920, 1080), (640, 480), (644, 362), (64, 32)] {
+        let net = lower(small(w, h)?, w, h, 0.5)?
+        check_memory(plan(net.clone())?)
+        // The same for what is left to the GPU when an NPU does the rest.
+        let part = share(mut net)?
+        assert net.values[part.picture].name == "small" && net.values[part.result].name == "out"
+        check_memory(plan(move net, .Some(part.picture))?)
+    }
+}
+
+priv fn way_of(p: Plan, name: str) -> Option<Way> {
+    for s in p.steps { if p.net.values[s.anchor].name == name { return .Some(s.way) } }
+    .None
+}
+
+test "each kind of convolution goes to the kernel that is best for it" {
+    let p = plan(lower(small(1280, 720)?, 1280, 720, 0.5)?)?
+    assert way_of(p, "b") == .Some(.Winograd)
+    assert way_of(p, "c") == .Some(.Deep)
+    assert way_of(p, "a") == .Some(.Direct)
+    // A curve is never a kernel of its own.
+    assert way_of(p, "a1") is .None && way_of(p, "r1o") is .None
+}
+
+/// When this fails and nobody wanted to change the kernels, something did. When it was wanted, try them on a GPU, with
+/// `bloodcam bench`, and write the new number here.
+test "the kernels of a network are the same as the last time" {
+    let model = small(1280, 720)?
+    let p = plan(lower(model, 1280, 720, 0.5)?)?
+    let values: Vec<f32> = []
+    let layers = pack(p, model, mut values)?
+    let all = ""
+    for f16 in [true, false] {
+        for step in p.steps { for s in write_step(p, step, layers, f16)? { all.push("${s.name} ${s.groups.x} ${s.groups.y} ${s.groups.z}\n${s.wgsl}") } }
+        all.push(write_matte(p, layers, f16)?)
+    }
+    assert std.enc.hex_str(std.hash.blake3(std.bytes.of_str(all)))[0..16] == "a645755610b09a89"
+}

@@ -1,0 +1,87 @@
+namespace rvm
+
+/// Reads sums as those that [[forward]] and [[backward]] write: `let a = (b + c) * F(0.5) - d;`.
+priv struct Sums { text: str, at: u64 = 0, names: Map<str, f64> = Map.new() }
+
+priv fn Sums.peek(s: Sums) -> u8 { if s.at < s.text.len() { s.text.byte(s.at) } else { 0 } }
+
+/// Goes over `c` and the spaces around it, if it is there.
+priv fn Sums.skip(mut s: Sums, c: u8) -> bool {
+    while s.peek() == ' ' { s.at += 1 }
+    if s.peek() != c { return false }
+    s.at += 1
+    while s.peek() == ' ' { s.at += 1 }
+    true
+}
+
+priv fn Sums.sum(mut s: Sums) -> f64 {
+    let out = s.product()
+    loop { if s.skip('+') { out += s.product() } else if s.skip('-') { out -= s.product() } else { return out } }
+}
+
+priv fn Sums.product(mut s: Sums) -> f64 {
+    let out = s.value()
+    while s.skip('*') { out *= s.value() }
+    out
+}
+
+priv fn Sums.value(mut s: Sums) -> f64 {
+    let start = s.at
+    while s.peek() == '.' || s.peek() >= '0' && s.peek() <= '9' || s.peek() >= 'a' && s.peek() <= 'z' || s.peek() == 'F' { s.at += 1 }
+    let word = s.text[start..s.at].clone()
+    // `F` is the type of the numbers.
+    if (word == "" || word == "F") && s.skip('(') {
+        let out = s.sum()
+        assert s.skip(')')
+        return out
+    }
+    if s.names.lookup(word) is .Some(v) { return v }
+    std.num.parse_f64(word) ?? std.f64.NAN
+}
+
+/// What `code` makes of `from`, whose names start with `x`: the `count` that start with `y`.
+priv fn run_line(code: str, x: str, from: [f64], y: str, count: u64) -> Vec<f64> {
+    let s = Sums { text: code.replace("\n", " ").clone() }
+    for i in 0..from.len() { s.names.insert("$x$i", from[i]) }
+    for part in code.replace("\n", " ").split(";") {
+        let .Ok(rest) = try part.trim().strip_prefix("let ") else { continue }
+        let sides = rest.split(" = ")
+        s.text = sides[1].clone()
+        s.at = 0
+        let v = s.sum()
+        s.names.insert(sides[0].clone(), v)
+    }
+    [s.names.get("$y$i") ?? std.f64.NAN for i in 0..count]
+}
+
+/// The same over the columns of a square and then over its rows.
+priv fn run_square(code: str, x: str, from: [f64], y: str, count: u64) -> Vec<f64> {
+    let half: Vec<f64> = Vec.filled(count * 6, 0.0)
+    for c in 0..6 {
+        let out = run_line(code, x, [from[r * 6 + c] for r in 0..6], y, count)
+        for r in 0..count { half[r * 6 + c] = out[r] }
+    }
+    let all: Vec<f64> = []
+    for r in 0..count { all.append_move(run_line(code, x, half.view_of()[r * 6..r * 6 + 6], y, count)) }
+    all
+}
+
+test "Winograd gives what the convolution gives" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    let picture = Vec.from_fn(36) { _ => r.range_f64(-1.0, 1.0) }
+    // Two windows, to look at the second one.
+    let weights = Vec.from_fn(18) { _ => r.range_f32(-1.0, 1.0) }
+    let (to, back) = (Gen { layers: Map.new() }, Gen { layers: Map.new() })
+    forward(mut to)
+    backward(mut back)
+    let points = run_square(to.out, "d", picture, "z", 6)
+    for f in 0..36 { points[f] *= at_point(weights, 9, f).to_f64() }
+    let result = run_square(back.out, "f", points, "r", 4)
+    for y in 0..4 {
+        for x in 0..4 {
+            let all: f64 = 0.0
+            for k in 0..9 { all += weights[9 + k].to_f64() * picture[(y + k / 3) * 6 + x + k % 3] }
+            assert std.f64.abs(result[y * 4 + x] - all) < 1.0e-6
+        }
+    }
+}

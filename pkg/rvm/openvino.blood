@@ -1,0 +1,176 @@
+/// Writes a part of the model as OpenVINO does, which is what the compiler of the NPU reads: the
+/// layers in XML, and the weights apart, in 16 bits.
+///
+/// The channels are always a multiple of four, as in the memory of the GPU, and the pictures go in and
+/// out with the channels of a pixel together. So both use the same memory as it is.
+namespace rvm
+
+/// What comes out of a layer.
+priv struct Port { layer: u64, port: u64, kind: str, dims: Vec<u64> }
+
+priv struct Script {
+    layers: str = ""
+    edges: str = ""
+    weights: std.bytes.Bytes = std.bytes.Bytes.new()
+    count: u64 = 0
+    /// The bytes of each argument of the model: the ones that go in, and then the ones that come out.
+    sizes: Vec<u64> = []
+}
+
+priv fn port_text(i: u64, p: Port) -> str { "<port id='$i' precision='${p.kind}'>${std.text.join(["<dim>$d</dim>" for d in p.dims], "")}</port>" }
+
+/// Writes a layer over `args`, with the attributes `data`.
+priv fn layer(mut s: Script, kind: str, data: str, args: [Port], dims: [u64], of: str = "FP16", set: u64 = 1) -> Port {
+    let out = Port { layer: s.count, port: args.len(), kind: of.clone(), dims: dims.to_vec() }
+    s.count += 1
+    let ins: Vec<str> = []
+    for i in 0..args.len() {
+        ins.push(port_text(i, args[i]))
+        s.edges.push("<edge from-layer='${args[i].layer}' from-port='${args[i].port}' to-layer='${out.layer}' to-port='$i'/>\n")
+    }
+    let given = if args.len() > 0 { "<input>${std.text.join(ins, "")}</input>" } else { "" }
+    let gives = if kind == "Result" { "" } else { "<output>${port_text(out.port, out)}</output>" }
+    s.layers.push("<layer id='${out.layer}' name='${out.layer}' type='$kind' version='opset$set'><data $data/>$given$gives</layer>\n")
+    out
+}
+
+/// A constant of what was pushed to the weights since `from`.
+priv fn constant(mut s: Script, from: u64, dims: [u64], of: str = "FP16") -> Port {
+    let shape = std.text.join(["$d" for d in dims], ",")
+    let kind = if of == "FP16" { "f16" } else { "i64" }
+    layer(mut s, "Const", "element_type='$kind' shape='$shape' offset='$from' size='${s.weights.len() - from}'", [], dims, of)
+}
+
+priv fn numbers(mut s: Script, values: [f32], dims: [u64]) -> Port {
+    let from = s.weights.len()
+    for x in values { s.weights.push_u16_le(x.to_f16().to_bits()) }
+    constant(mut s, from, dims)
+}
+
+priv fn indices(mut s: Script, values: [u64]) -> Port {
+    let from = s.weights.len()
+    for x in values { s.weights.push_u64_le(x) }
+    constant(mut s, from, [values.len()], "I64")
+}
+
+/// The channels of a value once they are filled up to a multiple of four.
+priv fn filled(s: Shape) -> u64 { if s.c == 1 { 1 } else { slices(s) * 4 } }
+
+priv fn dims_of(s: Shape) -> Vec<u64> { [1, filled(s), s.h, s.w] }
+
+/// A picture that goes in or comes out, which has its channels last.
+priv fn argument(mut s: Script, of: Shape) -> Vec<u64> {
+    s.sizes.push(filled(of) * of.h * of.w * 2)
+    [1, of.h, of.w, filled(of)]
+}
+
+/// The part of `x` from `from` to `to` on `axes`.
+priv fn slice(mut s: Script, x: Port, from: [u64], to: [u64], axes: [u64], dims: [u64]) -> Port {
+    let args = [x.clone(), indices(mut s, from), indices(mut s, to), indices(mut s, [1 for _ in axes]), indices(mut s, axes)]
+    layer(mut s, "Slice", "", args, dims, "FP16", 8)
+}
+
+/// Repeats the pixels at the edges of `x`: `before` of them at the top and the left, and `after` at the other sides.
+priv fn repeat_edges(mut s: Script, x: Port, before: u64, after: [u64; 2]) -> Port {
+    let args = [x.clone(), indices(mut s, [0, 0, before, before]), indices(mut s, [0, 0, after[0], after[1]])]
+    layer(mut s, "Pad", "pad_mode='edge'", args, [1, x.dims[1], x.dims[2] + before + after[0], x.dims[3] + before + after[1]])
+}
+
+priv fn convolution(mut s: Script, model: onnx.Model, x: Port, weights: str, bias: str, w: Window, depthwise: bool, dims: [u64]) -> Port fails { Error } {
+    let .Some(t) = model.tensor(weights) else { fail bad("reading the model", "`$weights` is not in the file") }
+    let (rows, columns, seen) = (t.dims[0], t.dims[1], w.size * w.size)
+    let (outs, ins) = (dims[1], if depthwise { 1 } else { x.dims[1] })
+    let all: Vec<f32> = []
+    for r in 0..outs { for c in 0..ins { for k in 0..seen { all.push(if r < rows && c < columns { t.floats[(r * columns + c) * seen + k] } else { 0.0 }) } } }
+    let shape: Vec<u64> = if depthwise { [outs, 1, 1, w.size, w.size] } else { [outs, ins, w.size, w.size] }
+    let kernel = numbers(mut s, all, shape)
+    let data = "strides='${w.stride},${w.stride}' dilations='${w.dilation},${w.dilation}' pads_begin='${w.pad},${w.pad}' pads_end='${w.pad},${w.pad}' auto_pad='explicit'"
+    let out = layer(mut s, if depthwise { "GroupConvolution" } else { "Convolution" }, data, [x.clone(), kernel], dims)
+    let .Some(b) = model.tensor(bias) else { return out }
+    let more = numbers(mut s, [if c < rows { b.floats[c] } else { 0.0 } for c in 0..outs], [1, outs, 1, 1])
+    layer(mut s, "Add", "auto_broadcast='numpy'", [out, more], dims)
+}
+
+/// Writes the value `v`, whose arguments are `args`.
+priv fn write_layer(mut s: Script, net: Net, model: onnx.Model, v: u64, args: [Port]) -> Port fails { Error } {
+    let dims = dims_of(net.values[v].shape)
+    match net.values[v].op {
+        .Const(values) => {
+            let all = if values.len() == 1 { values.clone() } else { [if c < values.len() { values[c] } else { 1.0 } for c in 0..dims[1]] }
+            numbers(mut s, all, [1, all.len(), 1, 1])
+        }
+        .Conv { weights, bias, window, depthwise } => convolution(mut s, model, args[0], weights, bias, window, depthwise, dims)?
+        .Unary(.Relu) => layer(mut s, "ReLU", "", args, dims)
+        .Unary(.Sigmoid) => layer(mut s, "Sigmoid", "", args, dims)
+        .Unary(.Tanh) => layer(mut s, "Tanh", "", args, dims)
+        .Unary(.HardSigmoid { alpha, beta }) => {
+            let (a, b) = (numbers(mut s, [alpha], []), numbers(mut s, [beta], []))
+            layer(mut s, "HardSigmoid", "", [args[0].clone(), a, b], dims)
+        }
+        .Unary(.Clamp { low, high }) => layer(mut s, "Clamp", "min='$low' max='$high'", args, dims)
+        .Binary(f) => layer(mut s, match f { .Add => "Add", .Sub => "Subtract", .Mul => "Multiply", .Div => "Divide" }, "auto_broadcast='numpy'", args, dims)
+        .Channels(from) if from % 4 == 0 => slice(mut s, args[0], [from], [from + dims[1]], [1], dims)
+        .Concat if is_view(net, v) => layer(mut s, "Concat", "axis='1'", args, dims)
+        .Crop => slice(mut s, args[0], [0, 0], [dims[2], dims[3]], [2, 3], dims)
+        .GlobalPool => {
+            let axes = indices(mut s, [2, 3])
+            layer(mut s, "ReduceMean", "keep_dims='true'", [args[0].clone(), axes], dims)
+        }
+        .Pool => {
+            // At an odd edge a pixel is taken twice. The compiler can do that too, but with a pool that is
+            // ten times slower.
+            let odd = [args[0].dims[2] % 2, args[0].dims[3] % 2]
+            let x = if odd == [0, 0] { args[0].clone() } else { repeat_edges(mut s, args[0], 0, odd) }
+            layer(mut s, "AvgPool", "strides='2,2' pads_begin='0,0' pads_end='0,0' kernel='2,2' exclude-pad='true' rounding_type='floor' auto_pad='explicit'", [x], dims)
+        }
+        .MaxPool => layer(mut s, "MaxPool", "strides='2,2' pads_begin='1,1' pads_end='1,1' kernel='3,3' rounding_type='floor' auto_pad='explicit'", args, dims)
+        .Resize { y, x } if y == 2.0 && x == 2.0 => {
+            // Bilinear, as the convolution that the NPU does well: each pixel is spread over 4x4 of the result.
+            let part: [f32; 4] = [0.25, 0.75, 0.75, 0.25]
+            let spread = numbers(mut s, [part[i / 4 % 4] * part[i % 4] for i in 0..dims[1] * 16], [dims[1], 1, 1, 4, 4])
+            let wider = repeat_edges(mut s, args[0], 1, [1, 1])
+            layer(mut s, "GroupConvolutionBackpropData", "strides='2,2' dilations='1,1' pads_begin='3,3' pads_end='3,3' auto_pad='explicit' output_padding='0,0'", [wider, spread], dims)
+        }
+        _ => fail bad("writing the model for the NPU", "it does not know how to compute `${net.values[v].name}`")
+    }
+}
+
+/// The part of the model that goes from `picture` and the states to `result` and the next states.
+priv fn write_script(net: Net, model: onnx.Model, picture: u64, result: u64) -> Script fails { Error } {
+    let s = Script {}
+    let ports: Vec<Option<Port>> = Vec.filled(net.values.len(), .None)
+    let ins: Vec<u64> = [picture]
+    let outs: Vec<u64> = [result]
+    for i in 0..net.states.len() {
+        ins.push(net.states[i])
+        outs.push(net.next_states[i])
+    }
+    for v in ins {
+        let dims = argument(mut s, net.values[v].shape)
+        let shape = std.text.join(["$d" for d in dims], ",")
+        let x = layer(mut s, "Parameter", "element_type='f16' shape='$shape'", [], dims)
+        let order = indices(mut s, [0, 3, 1, 2])
+        ports[v] = .Some(layer(mut s, "Transpose", "", [x, order], dims_of(net.values[v].shape)))
+    }
+    let wanted: Vec<bool> = Vec.filled(net.values.len(), false)
+    for v in outs { wanted[v] = true }
+    for i in 0..net.values.len() {
+        let v = net.values.len() - 1 - i
+        if wanted[v] && ports[v] is .None { for a in net.values[v].args { wanted[a] = true } }
+    }
+    for v in 0..net.values.len() {
+        if !wanted[v] || ports[v] is .Some(_) { continue }
+        let args: Vec<Port> = []
+        for a in net.values[v].args { if ports[a] is .Some(p) { args.push(p.clone()) } }
+        ports[v] = .Some(write_layer(mut s, net, model, v, args)?)
+    }
+    for v in outs {
+        let .Some(x) = ports[v] else { continue }
+        let order = indices(mut s, [0, 2, 3, 1])
+        let last = layer(mut s, "Transpose", "", [x.clone(), order], argument(mut s, net.values[v].shape))
+        let _ = layer(mut s, "Result", "", [last], [])
+    }
+    s
+}
+
+priv fn xml_of(s: Script) -> str { "<?xml version='1.0'?><net name='rvm' version='11'><layers>${s.layers}</layers><edges>${s.edges}</edges></net>" }

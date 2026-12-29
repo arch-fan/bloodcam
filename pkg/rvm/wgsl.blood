@@ -1,0 +1,709 @@
+/// Writes the WGSL of each kernel of a plan.
+///
+/// The code is pulled from the end: to compute a value at a slice and a pixel, it asks for its
+/// arguments there, down to what is in memory, and gives a name to each result so that nothing is
+/// computed twice.
+namespace rvm
+
+/// A slice: a name of the shader, or none, plus a number.
+@derive(Eq)
+priv struct At { base: str = "", plus: i64 = 0 }
+
+priv fn at_text(a: At) -> str {
+    if a.base == "" { return "${a.plus}u" }
+    if a.plus == 0 { return a.base.clone() }
+    if a.plus < 0 { "(${a.base} - ${-a.plus}u)" } else { "(${a.base} + ${a.plus}u)" }
+}
+
+priv fn moved(a: At, by: i64) -> At { At { base: a.base.clone(), plus: a.plus + by } }
+
+/// A pixel: names of the shader for a column and a row, and how far from there it is.
+@derive(Eq)
+priv struct Pixel { x: str, y: str, dx: i64 = 0, dy: i64 = 0 }
+
+priv struct Named { key: str, name: str }
+
+/// The code of a kernel while it is written.
+priv struct Gen {
+    out: str = ""
+    names: Vec<Named> = []
+    pixels: Vec<Pixel> = []
+    next: u64 = 0
+    inside: Set<u64> = Set.new()
+    /// The picture at the column `X` and the row `Y`.
+    source: str = "vec4<f32>(source(vec2<u32>(X, Y)), 0.0)"
+    layers: Map<u64, Layer>
+}
+
+/// Where the weights of a convolution are, counted in `vec4`.
+@derive(Copy)
+priv struct Layer { weights: u64, bias: Option<u64> }
+
+priv fn line(mut g: Gen, text: str) {
+    g.out.push(text)
+    g.out.push("\n")
+}
+
+/// Gives a name to `expr`, or finds the one that it has as `key`.
+priv fn name(mut g: Gen, key: str, expr: str) -> str {
+    let id = "v${g.next}"
+    g.next += 1
+    line(mut g, "let $id = $expr;")
+    g.names.push(Named { key: key.clone(), name: id.clone() })
+    id
+}
+
+priv fn known(g: Gen, key: str) -> Option<str> {
+    let i = g.names.len()
+    while i > 0 {
+        i -= 1
+        if g.names[i].key == key { return .Some(g.names[i].name.clone()) }
+    }
+    .None
+}
+
+priv fn pixel(mut g: Gen, x: str, y: str, dx: i64 = 0, dy: i64 = 0) -> u64 {
+    let new = Pixel { x: x.clone(), y: y.clone(), dx, dy }
+    for i in 0..g.pixels.len() { if g.pixels[i] == new { return i } }
+    g.pixels.push(new)
+    g.pixels.len() - 1
+}
+
+/// How far a pixel is from the start of its slice.
+priv fn offset(mut g: Gen, s: Shape, border: u64, px: u64) -> str {
+    if flat(s) { return "0u" }
+    let row = row_of(s, border)
+    let head = head_of(s, border)
+    let (x, y) = (g.pixels[px].x.clone(), g.pixels[px].y.clone())
+    let key = "p$row,$head@$x,$y"
+    let start = known(g, key) ?? name(mut g, key, "$y * ${row}u + $x + ${head}u")
+    let by = g.pixels[px].dy * row.to_i64() + g.pixels[px].dx
+    if by == 0 { start } else if by < 0 { "$start - ${-by}u" } else { "$start + ${by}u" }
+}
+
+/// Where a slice of `v` starts, and the border that it has.
+priv struct Start { text: str, border: u64 }
+
+/// Where the slice `at` of `v` starts, for a value that is in memory or a view of some that are.
+priv fn start(p: Plan, g: Gen, v: u64, at: At) -> Start fails { Error } {
+    if p.places[v] is .Some(place) && (is_given(p.net, v) || !g.inside.contains(v)) {
+        let size = size_of_slice(shape(p, v), place.border)
+        let text = if at.base == "" { "${place.at.to_i64() + at.plus * size.to_i64()}u" } else { "(${place.at}u + ${at_text(at)} * ${size}u)" }
+        return Start { text, border: place.border }
+    }
+    match p.net.values[v].op {
+        .Channels(from) if is_view(p.net, v) => start(p, g, p.net.values[v].args[0], moved(at, (from / 4).to_i64()))?
+        .Concat if is_view(p.net, v) => {
+            let args: view Vec<u64> = p.net.values[v].args
+            let before: i64 = 0
+            let out: Option<Start> = .None
+            for a in args {
+                let here = start(p, g, a, moved(at, -before))?
+                let first = before
+                before += slices(shape(p, a)).to_i64()
+                if at.base == "" {
+                    if at.plus >= first && at.plus < before { return here }
+                } else if out is .Some(old) {
+                    if old.border != here.border { fail bad("writing a kernel", "`${p.net.values[v].name}` is made of parts with borders that are not alike") }
+                    out = .Some(Start { text: "select(${here.text}, ${old.text}, ${at_text(at)} < ${first}u)", border: here.border })
+                } else {
+                    out = .Some(here)
+                }
+            }
+            let .Some(found) = out else { fail bad("writing a kernel", "`${p.net.values[v].name}` is made of nothing") }
+            found
+        }
+        _ => fail bad("writing a kernel", "`${p.net.values[v].name}` is not in memory")
+    }
+}
+
+priv fn in_memory(p: Plan, g: Gen, v: u64) -> bool {
+    if p.places[v] is .Some(_) && (is_given(p.net, v) || !g.inside.contains(v)) { return true }
+    if !is_view(p.net, v) { return false }
+    for a in p.net.values[v].args { if !in_memory(p, g, a) { return false } }
+    true
+}
+
+/// Whether `v` can be computed at a slice that is only known when the kernel runs.
+priv fn loops(p: Plan, g: Gen, v: u64) -> bool {
+    if in_memory(p, g, v) || is_given(p.net, v) { return true }
+    if p.net.values[v].op is .Conv { depthwise: false, .. } { return false }
+    for a in p.net.values[v].args { if !loops(p, g, a) { return false } }
+    true
+}
+
+priv const LANES: str = "xyzw"
+
+priv fn curve(f: Curve, x: str) -> str {
+    match f {
+        .Relu => "max($x, V(0.0))"
+        .Sigmoid => "(V(1.0) / (V(1.0) + exp(-$x)))"
+        .Tanh => "tanh($x)"
+        .HardSigmoid { alpha, beta } => "clamp($x * F($alpha) + F($beta), V(0.0), V(1.0))"
+        .Clamp { low, high } => "clamp($x, V($low), V($high))"
+    }
+}
+
+priv fn sign(f: Math) -> str { match f { .Add => "+", .Sub => "-", .Mul => "*", .Div => "/" } }
+
+/// The names of the column and the row where the window of `px` starts to count.
+priv fn window_at(mut g: Gen, w: Window, px: u64) -> (str, str) {
+    let (x, y) = (g.pixels[px].x.clone(), g.pixels[px].y.clone())
+    if w.stride == 1 { return (x, y) }
+    let key = "w${w.stride}@$x"
+    let x = known(g, key) ?? name(mut g, key, "$x * ${w.stride}u")
+    let key = "w${w.stride}@$y"
+    let y = known(g, key) ?? name(mut g, key, "$y * ${w.stride}u")
+    (x, y)
+}
+
+/// The pixels around `px` that a window sees, row by row.
+priv fn around(mut g: Gen, w: Window, px: u64) -> Vec<u64> {
+    let (x, y) = window_at(mut g, w, px)
+    let (dx, dy) = (g.pixels[px].dx * w.stride.to_i64(), g.pixels[px].dy * w.stride.to_i64())
+    let out: Vec<u64> = []
+    for j in 0..w.size {
+        for i in 0..w.size {
+            out.push(pixel(mut g, x, y, dx + (i * w.dilation).to_i64() - w.pad.to_i64(), dy + (j * w.dilation).to_i64() - w.pad.to_i64()))
+        }
+    }
+    out
+}
+
+/// The boxes that `v` is computed from, in the step.
+priv fn boxes(p: Plan, g: Gen, v: u64, mut out: Vec<u64>) {
+    if is_box(p.net, v) {
+        if !out.contains(v) { out.push(v) }
+        return
+    }
+    if in_memory(p, g, v) { return }
+    for a in p.net.values[v].args { boxes(p, g, a, mut out) }
+}
+
+/// Writes all the boxes that the step uses in a single walk over the pixels around, so that none of
+/// these is kept: a pixel is read, added to every sum and forgotten.
+priv fn write_boxes(p: Plan, mut g: Gen, all: [u64], px: u64) fails { Error } {
+    if all.len() == 0 { return }
+    let .Conv { window, .. } = p.net.values[all[0]].op else { return }
+    let id = g.next
+    g.next += 1
+    for i in 0..all.len() { line(mut g, "var b${id}_$i = V(0.0);") }
+    let seen = around(mut g, window, px)
+    for k in 0..seen.len() {
+        let names = g.names.len()
+        line(mut g, "{")
+        for i in 0..all.len() {
+            let .Some(l) = g.layers.get_view(all[i]) else { fail bad("writing a kernel", "a convolution without weights") }
+            let at = l.weights + k
+            let x = pull(p, mut g, p.net.values[all[i]].args[0], At {}, seen[k])?
+            line(mut g, "b${id}_$i += weight(${at}u) * $x;")
+        }
+        line(mut g, "}")
+        g.names.truncate(names)
+    }
+    for i in 0..all.len() {
+        let _ = name(mut g, "${all[i]}@0@$px", "b${id}_$i")
+    }
+}
+
+priv fn column(g: Gen, px: u64) -> str { if g.pixels[px].dx == 0 { g.pixels[px].x.clone() } else { "(${g.pixels[px].x} + ${g.pixels[px].dx}u)" } }
+priv fn line_of(g: Gen, px: u64) -> str { if g.pixels[px].dy == 0 { g.pixels[px].y.clone() } else { "(${g.pixels[px].y} + ${g.pixels[px].dy}u)" } }
+
+/// The name of the slice `at` of `v` at the pixel `px`.
+priv fn pull(p: Plan, mut g: Gen, v: u64, at: At, px: u64) -> str fails { Error } {
+    let s = shape(p, v)
+    let key = if flat(s) { "$v@${at.base}${at.plus}" } else { "$v@${at.base}${at.plus}@$px" }
+    if known(g, key) is .Some(n) { return n }
+    if in_memory(p, g, v) {
+        let here = start(p, g, v, at)?
+        let to = offset(mut g, s, here.border, px)
+        return name(mut g, key, "V(H[${here.text} + $to])")
+    }
+    let args = p.net.values[v].args.clone()
+    let expr = match p.net.values[v].op {
+        .Source => "V(${g.source.replace("X", column(g, px)).replace("Y", line_of(g, px))})"
+        .Given => "V(N[(${line_of(g, px)} * ${s.w}u + ${column(g, px)}) * ${slices(s)}u + ${at_text(at)}])"
+        .Const(values) => {
+            if values.len() == 1 { "V(${values[0]})" } else {
+                // One, and not zero, in the lanes that are not used: something may divide by them.
+                let lanes = [if i < values.len() { "${values[i]}" } else { "1.0" } for i in 0..4]
+                "V(${std.text.join(lanes, ", ")})"
+            }
+        }
+        .Unary(f) => {
+            let x = pull(p, mut g, args[0], at, px)?
+            curve(f, x)
+        }
+        .Binary(f) => {
+            let x = pull(p, mut g, args[0], splat_at(p, args[0], at), px)?
+            let y = pull(p, mut g, args[1], splat_at(p, args[1], at), px)?
+            let x = if s.c > 1 && shape(p, args[0]).c == 1 { "V($x.x)" } else { x }
+            let y = if s.c > 1 && shape(p, args[1]).c == 1 { "V($y.x)" } else { y }
+            "$x ${sign(f)} $y"
+        }
+        .Channels(from) => {
+            let x = pull(p, mut g, args[0], moved(at, (from / 4).to_i64()), px)?
+            let lane = from % 4
+            if lane == 0 { x } else {
+                let lanes = [if lane + i < 4 { "$x.${LANES[lane + i..lane + i + 1]}" } else { "0.0" } for i in 0..4]
+                "V(${std.text.join(lanes, ", ")})"
+            }
+        }
+        .Concat if is_view(p.net, v) => {
+            let before: i64 = 0
+            let found: Option<str> = .None
+            for a in args {
+                let n = slices(shape(p, a)).to_i64()
+                if at.base == "" && at.plus >= before && at.plus < before + n { found = .Some(pull(p, mut g, a, moved(at, -before), px)?) }
+                before += n
+            }
+            let .Some(x) = found else { fail bad("writing a kernel", "`${p.net.values[v].name}` is not in memory") }
+            x
+        }
+        .Concat => {
+            let lanes: Vec<str> = []
+            for a in args {
+                let c = shape(p, a).c
+                let x = pull(p, mut g, a, At {}, px)?
+                lanes.push("$x.${LANES[0..c]}")
+            }
+            for _ in s.c..4 { lanes.push("0.0") }
+            "V(${std.text.join(lanes, ", ")})"
+        }
+        .Mean => {
+            let c = shape(p, args[0]).c
+            let x = pull(p, mut g, args[0], At {}, px)?
+            let sum = std.text.join(["$x.${LANES[i..i + 1]}" for i in 0..c], " + ")
+            "V(($sum) * F(${1.0 / c.to_f64()}))"
+        }
+        .Crop => pull(p, mut g, args[0], at, px)?
+        .Pool => {
+            let from = shape(p, args[0])
+            let id = g.next
+            g.next += 1
+            let (x, y) = (column(g, px), line_of(g, px))
+            line(mut g, "let x$id = $x * 2u; let y$id = $y * 2u;")
+            line(mut g, "let zx$id = min(x$id + 1u, ${from.w - 1}u); let zy$id = min(y$id + 1u, ${from.h - 1}u);")
+            // At an odd border the pixel is taken twice, which is the mean of those that there are.
+            let sum: Vec<str> = []
+            for c in 0..4 {
+                let at_x = if c % 2 == 0 { "x$id" } else { "zx$id" }
+                let at_y = if c / 2 == 0 { "y$id" } else { "zy$id" }
+                let corner = pixel(mut g, at_x, at_y)
+                sum.push(pull(p, mut g, args[0], at, corner)?)
+            }
+            "(${std.text.join(sum, " + ")}) * F(0.25)"
+        }
+        .MaxPool => {
+            let from = shape(p, args[0])
+            let id = g.next
+            g.next += 1
+            let (x, y) = (column(g, px), line_of(g, px))
+            // Out of the picture there is nothing: the nearest pixel is seen again.
+            for i in 0..3 { line(mut g, "let x${id}_$i = min(max($x * 2u + ${i}u, 1u) - 1u, ${from.w - 1}u); let y${id}_$i = min(max($y * 2u + ${i}u, 1u) - 1u, ${from.h - 1}u);") }
+            let most = ""
+            for k in 0..9 {
+                let there = pixel(mut g, "x${id}_${k % 3}", "y${id}_${k / 3}")
+                let value = pull(p, mut g, args[0], at, there)?
+                most = if k == 0 { value } else { "max($most, $value)" }
+            }
+            most
+        }
+        .Resize { y: sy, x: sx } => {
+            let from = shape(p, args[0])
+            let id = g.next
+            g.next += 1
+            let (x, y) = (column(g, px), line_of(g, px))
+            line(mut g, "let fx$id = clamp((f32($x) + 0.5) * ${1.0 / sx} - 0.5, 0.0, ${from.w - 1}.0);")
+            line(mut g, "let fy$id = clamp((f32($y) + 0.5) * ${1.0 / sy} - 0.5, 0.0, ${from.h - 1}.0);")
+            line(mut g, "let x$id = u32(fx$id); let y$id = u32(fy$id);")
+            line(mut g, "let zx$id = min(x$id + 1u, ${from.w - 1}u); let zy$id = min(y$id + 1u, ${from.h - 1}u);")
+            line(mut g, "let tx$id = F(fract(fx$id)); let ty$id = F(fract(fy$id));")
+            let corners: Vec<str> = []
+            for c in 0..4 {
+                let at_x = if c % 2 == 0 { "x$id" } else { "zx$id" }
+                let at_y = if c / 2 == 0 { "y$id" } else { "zy$id" }
+                let corner = pixel(mut g, at_x, at_y)
+                corners.push(pull(p, mut g, args[0], at, corner)?)
+            }
+            "mix(mix(${corners[0]}, ${corners[1]}, tx$id), mix(${corners[2]}, ${corners[3]}, tx$id), ty$id)"
+        }
+        .Conv { window, .. } if is_box(p.net, v) => {
+            let .Some(l) = g.layers.get_view(v) else { fail bad("writing a kernel", "a convolution without weights") }
+            let weights = l.weights
+            let seen = around(mut g, window, px)
+            let sum: Vec<str> = []
+            for k in 0..seen.len() { sum.push("weight(${weights + k}u) * ${pull(p, mut g, args[0], at, seen[k])?}") }
+            std.text.join(sum, " + ")
+        }
+        .Conv { .. } if is_tiny(p.net, v) && at.base == "" => {
+            convolve(p, mut g, v, "", slices(s), [px])?
+            let .Some(n) = known(g, key) else { fail bad("writing a kernel", "a convolution that was not written") }
+            return n
+        }
+        _ => fail bad("writing a kernel", "`${p.net.values[v].name}` is not in memory")
+    }
+    name(mut g, key, expr)
+}
+
+/// The slice that is asked of an argument that has a single channel, whatever the slice is.
+priv fn splat_at(p: Plan, v: u64, at: At) -> At { if shape(p, v).c == 1 { At {} } else { At { base: at.base.clone(), plus: at.plus } } }
+
+/// Writes a convolution over all its channels, for the `block` slices that start at the slice `base`
+/// and for the pixels `row`, which are `tall` rows of consecutive ones, and gives each result the
+/// name with which [[pull]] finds it.
+priv fn convolve(p: Plan, mut g: Gen, v: u64, base: str, block: u64, row: [u64], tall: u64 = 1) fails { Error } {
+    let .Conv { window, .. } = p.net.values[v].op else { return }
+    let .Some(l) = g.layers.get_view(v) else { fail bad("writing a kernel", "a convolution without weights") }
+    let weights = l.weights
+    let bias = l.bias
+    let x = p.net.values[v].args[0]
+    let wide = row.len() / tall
+    // With windows of one pixel there are registers for two slices of the input in each turn of a loop.
+    let unroll: u64 = if window.size == 1 { 2 } else { 1 }
+    let id = g.next
+    g.next += 1
+    for b in 0..block {
+        let start = if bias is .Some(at) { "weight(${at}u + ${at_text(At { base: base.clone(), plus: b.to_i64() })})" } else { "V(0.0)" }
+        for q in 0..row.len() { line(mut g, "var a${id}_${q}_$b = $start;") }
+    }
+    // The columns that some of the pixels see, each one once.
+    let columns: Vec<u64> = []
+    for q in 0..wide { for i in 0..window.size { if !columns.contains(q * window.stride + i * window.dilation) { columns.push(q * window.stride + i * window.dilation) } } }
+    columns.sort()
+    let (x0, y0) = window_at(mut g, window, row[0])
+    let seen: Vec<u64> = []
+    let pad = window.pad.to_i64()
+    for j in 0..tall * window.size {
+        let y = j / window.size * window.stride + j % window.size * window.dilation
+        for c in columns { seen.push(pixel(mut g, x0, y0, c.to_i64() - pad, y.to_i64() - pad)) }
+    }
+    // The weights of a block are together: for each slice of the input, each pixel and each output.
+    let each = window.size * window.size * block * 4
+    let first = if base == "" { "${weights}u" } else { "(${weights}u + $base * ${slices(shape(p, x)) * window.size * window.size * 4}u)" }
+    line(mut g, "let w$id = $first;")
+    let done: u64 = 0
+    let parts: Vec<Piece> = []
+    for part in pieces_of(p.net, x) {
+        let looped = if loops(p, g, part.value) { part.count / unroll * unroll } else { 0 }
+        if looped > 0 { parts.push(Piece { count: looped, ..part }) }
+        for i in looped..part.count { parts.push(Piece { from: part.from + i, count: 1, ..part }) }
+    }
+    for n in 0..parts.len() {
+        let part = parts[n]
+        let i = "i${id}_$n"
+        let names = g.names.len()
+        let turn = std.num.min(unroll, part.count)
+        if part.count > turn {
+            line(mut g, "for (var $i = 0u; $i < ${part.count}u; $i += ${turn}u) {")
+            line(mut g, "let k$id = w$id + ($i + ${done}u) * ${each}u;")
+        } else {
+            line(mut g, "{")
+            line(mut g, "let k$id = w$id + ${done * each}u;")
+        }
+        for u in 0..turn {
+            let at = At { base: if part.count > turn { i.clone() } else { "" }, plus: (part.from + u).to_i64() }
+            // Each slice is added up apart. The total of a long sum loses the last bits of what is added,
+            // and two slices in one sum need more registers than there are for 16 lanes.
+            for b in 0..block { for q in 0..row.len() { line(mut g, "var s${id}_${u}_${q}_$b = V(0.0);") } }
+            for j in 0..tall * window.size {
+                for c in 0..columns.len() {
+                    let value = pull(p, mut g, part.value, at, seen[j * columns.len() + c])?
+                    line(mut g, "let t${id}_${u}_${j}_$c = $value;")
+                }
+                for i in 0..window.size {
+                    let k = j % window.size * window.size + i
+                    for b in 0..block {
+                        let m = "m${id}_${u}_${k}_$b"
+                        if j < window.size { line(mut g, "let $m = weights(k$id + ${(k * block + b) * 4 + u * each}u);") }
+                        for q in 0..wide {
+                            let c = columns.find_index({ x => x == q * window.stride + i * window.dilation }) ?? 0
+                            line(mut g, "s${id}_${u}_${j / window.size * wide + q}_$b += $m * t${id}_${u}_${j}_$c;")
+                        }
+                    }
+                }
+            }
+        }
+        for u in 0..turn { for b in 0..block { for q in 0..row.len() { line(mut g, "a${id}_${q}_$b += s${id}_${u}_${q}_$b;") } } }
+        line(mut g, "}")
+        g.names.truncate(names)
+        done += part.count
+    }
+    for q in 0..row.len() {
+        for b in 0..block {
+            let key = if flat(shape(p, v)) { "$v@$base$b" } else { "$v@$base$b@${row[q]}" }
+            let _ = name(mut g, key, "a${id}_${q}_$b")
+        }
+    }
+}
+
+/// The number of workgroups of a kernel.
+@derive(Copy, Eq)
+pub struct Groups { pub x: u32, pub y: u32, pub z: u32 }
+
+priv struct Source { name: str, wgsl: str, groups: Groups }
+
+/// What every kernel begins with. In `wide` ones the numbers have 32 bits, but for those in memory.
+priv fn prelude(p: Plan, f16: bool, wide: bool) -> str {
+    let out = if f16 { "enable f16;\nalias S = f16;\n" } else { "alias S = f32;\n" }
+    out.push(if wide { "alias F = f32;\n" } else { "alias F = S;\n" })
+    out.push("""
+        alias V = vec4<F>;
+        @group(0) @binding(0) var<storage, read_write> H: array<vec4<S>>;
+        @group(0) @binding(1) var<storage, read> W: array<vec4<S>>;
+        fn weight(at: u32) -> V { return V(W[at]); }
+        fn weights(at: u32) -> mat4x4<F> { return mat4x4<F>(V(W[at]), V(W[at + 1u]), V(W[at + 2u]), V(W[at + 3u])); }
+
+        """)
+    if p.sent is .Some(_) { out.push("@group(0) @binding(2) var<storage, read_write> P: array<vec4<S>>;\n@group(0) @binding(3) var<storage, read> N: array<vec4<S>>;\n") }
+    out
+}
+
+priv fn ceil_div(a: u64, b: u64) -> u64 { (a + b - 1) / b }
+
+/// The kernel of the mean of each channel: 16 columns and 2 rows of invocations share a slice.
+priv fn write_mean(p: Plan, step: Step, mut g: Gen) -> Source fails { Error } {
+    let x = p.net.values[step.anchor].args[0]
+    let from = shape(p, x)
+    line(mut g, "var<workgroup> part: array<vec4<f32>, 32>;")
+    line(mut g, "@compute @workgroup_size(16, 2)")
+    line(mut g, "fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) id: vec3<u32>) {")
+    line(mut g, "let s = wg.x;")
+    line(mut g, "var sum = vec4<f32>(0.0);")
+    line(mut g, "for (var y = id.y; y < ${from.h}u; y += 2u) { for (var x = id.x; x < ${from.w}u; x += 16u) {")
+    let px = pixel(mut g, "x", "y")
+    let value = pull(p, mut g, x, At { base: "s" }, px)?
+    line(mut g, "sum += vec4<f32>($value);")
+    line(mut g, "} }")
+    line(mut g, "part[id.y * 16u + id.x] = sum;")
+    line(mut g, "workgroupBarrier();")
+    line(mut g, "if (id.x == 0u && id.y == 0u) {")
+    line(mut g, "for (var i = 1u; i < 32u; i++) { sum += part[i]; }")
+    let place = place_of(p, step.anchor)?
+    line(mut g, "H[${place.at}u + s] = vec4<S>(sum * ${1.0 / (from.h * from.w).to_f64()});")
+    line(mut g, "}")
+    line(mut g, "}")
+    Source { name: p.net.values[step.anchor].name.clone(), wgsl: g.out.clone(), groups: Groups { x: slices(from).to_u32(), y: 1, z: 1 } }
+}
+
+/// The kernel of a convolution over a single pixel: a workgroup computes 16 slices, that are together
+/// in memory, and 16 rows of invocations share the slices of the input.
+priv fn write_point(p: Plan, step: Step, mut g: Gen) -> Source fails { Error } {
+    let v = step.anchor
+    let .Some(l) = g.layers.get_view(v) else { fail bad("writing a kernel", "a convolution without weights") }
+    let (weights, bias) = (l.weights, l.bias)
+    let n = slices(shape(p, v))
+    let x = p.net.values[v].args[0]
+    let from = slices(shape(p, x))
+    line(mut g, "var<workgroup> part: array<V, 256>;")
+    line(mut g, "@compute @workgroup_size(16, 16)")
+    line(mut g, "fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) id: vec3<u32>) {")
+    line(mut g, "let s = wg.x * 16u + id.x; let x = 0u; let y = 0u;")
+    line(mut g, "var sum = V(0.0);")
+    line(mut g, "if (s < ${n}u) { for (var i = id.y; i < ${from}u; i += 16u) {")
+    let px = pixel(mut g, "x", "y")
+    let names = g.names.len()
+    let value = pull(p, mut g, x, At { base: "i" }, px)?
+    line(mut g, "sum += weights(${weights}u + (i * ${n}u + s) * 4u) * $value;")
+    line(mut g, "} }")
+    g.names.truncate(names)
+    line(mut g, "part[id.y * 16u + id.x] = sum;")
+    line(mut g, "workgroupBarrier();")
+    line(mut g, "if (id.y == 0u && s < ${n}u) {")
+    line(mut g, "for (var i = 1u; i < 16u; i++) { sum += part[i * 16u + id.x]; }")
+    if bias is .Some(b) { line(mut g, "sum += weight(${b}u + s);") }
+    let _ = name(mut g, "$v@s0", "sum")
+    for o in step.outputs {
+        let place = place_of(p, o.value)?
+        let value = pull(p, mut g, o.value, At { base: "s" }, px)?
+        line(mut g, "H[${place.at}u + s] = vec4<S>($value);")
+    }
+    line(mut g, "}")
+    line(mut g, "}")
+    Source { name: p.net.values[v].name.clone(), wgsl: g.out.clone(), groups: Groups { x: ceil_div(n, 16).to_u32(), y: 1, z: 1 } }
+}
+
+priv fn place_of(p: Plan, v: u64) -> Place fails { Error } {
+    let .Some(place) = p.places[v] else { fail bad("writing a kernel", "`${p.net.values[v].name}` has no place") }
+    place
+}
+
+/// Writes the zeros around the outputs, which other values may have written over. Only the
+/// invocations at the edges of the picture have some to write.
+priv fn write_borders(p: Plan, step: Step, mut g: Gen, whole: bool) fails { Error } {
+    let s = shape(p, step.anchor)
+    for o in step.outputs {
+        let place = place_of(p, o.value)?
+        let b = place.border
+        if b == 0 { continue }
+        let n = slices(shape(p, o.value))
+        let inside = if whole { "" } else { " && s >= ${o.shift}u && s < ${o.shift + n}u" }
+        line(mut g, "if ((x == 0u || y < ${b}u || x + ${step.wide}u >= ${s.w}u || y + ${b + step.tall - 1}u >= ${s.h}u)$inside) {")
+        line(mut g, "for (var j = i32(y) - $b; j <= i32(y) + ${b + step.tall - 1}; j++) { for (var i = i32(x) - $b; i < i32(x) + ${step.wide + b}; i++) {")
+        line(mut g, "if ((i < 0 || j < 0 || i >= ${s.w} || j >= ${s.h}) && i < ${s.w + b} && j < ${s.h + b} && i >= -$b && j >= -$b) {")
+        line(mut g, "let to = u32(${place.at + head_of(s, b)} + j * ${row_of(s, b)} + i);")
+        for k in 0..if whole { n } else { step.block } {
+            line(mut g, "H[to + ${if whole { "${k}u" } else { "(s + ${k}u - ${o.shift}u)" }} * ${size_of_slice(s, b)}u] = vec4<S>(0.0);")
+        }
+        line(mut g, "} } } }")
+    }
+}
+
+/// Writes what the step gives for `block` slices at the pixels `row`, once the anchor is computed.
+priv fn write_outputs(p: Plan, step: Step, mut g: Gen, row: [u64], base: str, block: u64, whole: bool) fails { Error } {
+    let s = shape(p, step.anchor)
+    let n = slices(s)
+    for q in 0..row.len() {
+        let px = row[q]
+        // The last pixels of a row or a column may be fewer.
+        let (dx, dy) = (g.pixels[px].dx, g.pixels[px].dy)
+        let ragged = s.w % step.wide != 0 && dx > 0 || s.h % step.tall != 0 && dy > 0
+        if ragged { line(mut g, "if (x + ${dx}u < ${s.w}u && y + ${dy}u < ${s.h}u) {") }
+        let shared = g.names.len()
+        for o in step.outputs {
+            let to = shape(p, o.value)
+            let count = slices(to)
+            let place = place_of(p, o.value)?
+            let part = !whole && count < n
+            let names = g.names.len()
+            // What the block has computed already is shared by its outputs, and the rest stays inside.
+            if part { line(mut g, "if (s >= ${o.shift}u && s < ${o.shift + count}u) {") }
+            let to_offset = offset(mut g, to, place.border, px)
+            let size = size_of_slice(to, place.border)
+            for k in 0..if whole { count } else { block } {
+                let at = At { base: base.clone(), plus: k.to_i64() - if whole { 0 } else { o.shift.to_i64() } }
+                let value = pull(p, mut g, o.value, at, px)?
+                let here = if whole { "${place.at + k * size}u" } else { "(${place.at}u + ${at_text(at)} * ${size}u)" }
+                line(mut g, "H[$here + $to_offset] = vec4<S>($value);")
+                if p.sent == .Some(o.value) { line(mut g, "P[y * ${s.w}u + x] = vec4<S>($value);") }
+            }
+            if part {
+                line(mut g, "}")
+                g.names.truncate(names)
+            }
+        }
+        if ragged { line(mut g, "}") }
+        g.names.truncate(shared)
+    }
+}
+
+/// The kernels of a step, in the order in which they run.
+priv fn write_step(p: Plan, step: Step, layers: Map<u64, Layer>, f16: bool) -> Vec<Source> fails { Error } {
+    let op: view Op = p.net.values[step.anchor].op
+    // What is resized or halved is computed in 32 bits: it is where 16 lose the most, and it is cheap.
+    let g = Gen { layers: layers.clone(), inside: step.inside.clone(), out: prelude(p, f16, op is .Resize { .. } | .Pool | .Crop) }
+    match step.way {
+        .Winograd => write_winograd(p, step, g)?
+        .Deep => [write_deep(p, step, mut g)?]
+        .Direct if op is .GlobalPool => [write_mean(p, step, mut g)?]
+        .Direct if flat(shape(p, step.anchor)) => [write_point(p, step, mut g)?]
+        .Direct => [write_direct(p, step, mut g)?]
+    }
+}
+
+priv fn write_direct(p: Plan, step: Step, mut g: Gen) -> Source fails { Error } {
+    let v = step.anchor
+    let s = shape(p, v)
+    let n = slices(s)
+    let whole = step.block == n
+    let base = if whole { "" } else { "s" }
+    let convolves = p.net.values[v].op is .Conv { .. }
+    // A row of 16 lanes that computes a pixel each reads a whole line of the cache. The slices go first
+    // then, so that the workgroups that run together use the same weights.
+    let lanes: u64 = if step.wide == 1 && !whole && convolves { 16 } else { 8 }
+    let high = ceil_div(s.h, step.tall)
+    // Fewer rows where many of them would fall out of the picture.
+    let rows = 64 / lanes
+    while rows > 1 && high % rows != 0 && high < rows * 12 { rows /= 2 }
+    line(mut g, "@compute @workgroup_size($lanes, $rows)")
+    line(mut g, "fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) id: vec3<u32>) {")
+    let at = if lanes == 16 { ["x", "y", "z"] } else { ["z", "x", "y"] }
+    line(mut g, "let s = wg.${at[0]} * ${step.block}u;")
+    line(mut g, "let x = (wg.${at[1]} * ${lanes}u + id.x) * ${step.wide}u; let y = (wg.${at[2]} * ${rows}u + id.y) * ${step.tall}u;")
+    line(mut g, "if (x >= ${s.w}u || y >= ${s.h}u) { return; }")
+    let row = [pixel(mut g, "x", "y", (q % step.wide).to_i64(), (q / step.wide).to_i64()) for q in 0..step.wide * step.tall]
+    if convolves {
+        if whole {
+            let all: Vec<u64> = []
+            for o in step.outputs { boxes(p, g, o.value, mut all) }
+            write_boxes(p, mut g, all, row[0])?
+        }
+        convolve(p, mut g, v, base, step.block, row, step.tall)?
+    }
+    write_outputs(p, step, mut g, row, base, step.block, whole)?
+    write_borders(p, step, mut g, whole)?
+    line(mut g, "}")
+    let (across, down, blocks) = (ceil_div(s.w, lanes * step.wide).to_u32(), ceil_div(high, rows).to_u32(), ceil_div(n, step.block).to_u32())
+    let groups = if lanes == 16 { Groups { x: blocks, y: across, z: down } } else { Groups { x: across, y: down, z: blocks } }
+    Source { name: "${p.net.values[v].name} ${step.block}x${step.wide}x${step.tall}", wgsl: g.out.clone(), groups }
+}
+
+/// How many rows go from a result of a [[write_deep]] kernel to the next one: those that see the same rows.
+priv fn stride_of(w: Window) -> u64 { if w.stride == 1 { w.dilation } else { 1 } }
+
+/// The kernel of a convolution that goes channel by channel. Each invocation computes `step.tall`
+/// results of a column, and goes over the columns of the window one by one, so that only the weights
+/// of one are in registers. Out of the picture it reads a cell that is always zero.
+priv fn write_deep(p: Plan, step: Step, mut g: Gen) -> Source fails { Error } {
+    let v = step.anchor
+    let s = shape(p, v)
+    let .Conv { window, .. } = p.net.values[v].op else { fail bad("writing a kernel", "not a convolution") }
+    let .Some(l) = g.layers.get_view(v) else { fail bad("writing a kernel", "a convolution without weights") }
+    let (weights, bias) = (l.weights, l.bias)
+    let x = p.net.values[v].args[0]
+    let from = shape(p, x)
+    let (tall, by) = (step.tall, stride_of(window))
+    line(mut g, "@compute @workgroup_size(16)")
+    line(mut g, "fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) id: vec3<u32>) {")
+    line(mut g, "let s = wg.x; let x = wg.y * 16u + id.x; let y = wg.z / ${by}u * ${tall * by}u + wg.z % ${by}u;")
+    line(mut g, "if (x >= ${s.w}u || y >= ${s.h}u) { return; }")
+    let first = if bias is .Some(b) { "weight(${b}u + s)" } else { "V(0.0)" }
+    for r in 0..tall { line(mut g, "var a$r = $first;") }
+    // The rows that the results see, each one once.
+    let rows: Vec<u64> = []
+    for r in 0..tall { for k in 0..window.size { if !rows.contains(r * by * window.stride + k * window.dilation) { rows.push(r * by * window.stride + k * window.dilation) } } }
+    rows.sort()
+    let here = start(p, g, x, At { base: "s" })?
+    let (row, head) = (row_of(from, here.border), head_of(from, here.border))
+    line(mut g, "let from_ = ${here.text} + ${head}u;")
+    for j in 0..rows.len() {
+        line(mut g, "let y$j = i32(y * ${window.stride}u) + ${rows[j].to_i64() - window.pad.to_i64()}; let in$j = y$j >= 0 && y$j < ${from.h}; let r$j = from_ + u32(y$j) * ${row}u;")
+    }
+    line(mut g, "for (var i = 0u; i < ${window.size}u; i++) {")
+    line(mut g, "let cx = i32(x * ${window.stride}u + i * ${window.dilation}u) - ${window.pad}; let is_in = cx >= 0 && cx < ${from.w};")
+    for j in 0..rows.len() { line(mut g, "let d$j = V(H[select(${p.zero}u, r$j + u32(cx), is_in && in$j)]);") }
+    line(mut g, "let w = ${weights}u + s * ${window.size * window.size}u + i * ${window.size}u;")
+    for k in 0..window.size {
+        line(mut g, "let w$k = weight(w + ${k}u);")
+        for r in 0..tall {
+            let j = rows.find_index({ q => q == r * by * window.stride + k * window.dilation }) ?? 0
+            line(mut g, "a$r += w$k * d$j;")
+        }
+    }
+    line(mut g, "}")
+    let row_px = [pixel(mut g, "x", "y", 0, (r * by).to_i64()) for r in 0..tall]
+    for r in 0..tall { let _ = name(mut g, "$v@s0@${row_px[r]}", "a$r") }
+    let whole = Step { tall: tall * by, ..step.clone() }
+    write_outputs(p, whole, mut g, row_px, "s", 1, false)?
+    if by > 1 { line(mut g, "if (wg.z % ${by}u == 0u) {") }
+    write_borders(p, whole, mut g, false)?
+    if by > 1 { line(mut g, "}") }
+    line(mut g, "}")
+    let groups = Groups { x: slices(s).to_u32(), y: ceil_div(s.w, 16).to_u32(), z: (ceil_div(s.h, tall * by) * by).to_u32() }
+    Source { name: p.net.values[v].name.clone(), wgsl: g.out.clone(), groups }
+}
+
+/// The function that gives the foreground and the alpha of a pixel, for the last kernel, which
+/// belongs to whoever uses the model.
+priv fn write_matte(p: Plan, layers: Map<u64, Layer>, f16: bool) -> str fails { Error } {
+    let g = Gen { layers: layers.clone(), out: prelude(p, f16, true), source: "vec4<f32>(src, 0.0)" }
+    line(mut g, "struct Matte { fgr: vec3<f32>, pha: f32 }")
+    line(mut g, "fn matte(at: vec2<u32>, src: vec3<f32>) -> Matte {")
+    let px = pixel(mut g, "at.x", "at.y")
+    let fgr = pull(p, mut g, p.net.fgr, At {}, px)?
+    let pha = pull(p, mut g, p.net.pha, At {}, px)?
+    line(mut g, "return Matte($fgr.xyz, $pha.x);")
+    line(mut g, "}")
+    g.out
+}
+

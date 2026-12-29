@@ -1,0 +1,83 @@
+/// The engines: the devices that can run the model. All of them do the same: they say what they are,
+/// get a part of the model ready, and run it. How each one does it is here and in its own package. Only
+/// the format in which it reads the model is asked for in [[Runner.open]].
+///
+/// The GPU that has the picture always does the part at the full size of the small picture, because the
+/// picture never leaves it. Another engine can do the rest.
+namespace rvm
+
+/// What the engines use of the computer, with one name for whoever uses the model.
+pub bundle Native = { wgpu.Native, npu.Native }
+
+/// What an engine is. A [[Kind.Software]] one is the processor, doing the work of a GPU.
+@derive(Copy, Eq, Show)
+pub enum Kind { Npu, Integrated, Discrete, Software }
+
+@derive(Eq, Show)
+pub struct Engine {
+    pub kind: Kind
+    /// Which one it is, also the next time: the [[wgpu.Info.id]] of a GPU, or `npu`.
+    pub id: str
+    pub name: str
+    /// Its driver and the version, on which its speed depends.
+    pub driver: str
+    /// The GPU that has the picture: this one, or the one that works with the NPU.
+    pub gpu: str
+}
+
+/// The engines of this computer, one for each device.
+pub fn engines() -> Vec<Engine> needs { Native, std.sys.Fs } {
+    let gpus = wgpu.list()
+    let out: Vec<Engine> = []
+    for g in gpus {
+        let kind: Kind = match g.kind { .Integrated => .Integrated, .Cpu => .Software, _ => .Discrete }
+        out.push(Engine { kind, id: g.id.clone(), name: g.name.clone(), driver: g.driver.clone(), gpu: g.id.clone() })
+    }
+    // The NPU has the memory of the processor, so it works with the GPU that has the same one.
+    if gpus.find({ g => g.kind == .Integrated && g.f16 }) is .Some(g) && npu.find() is .Some(n) {
+        out.push(Engine { kind: .Npu, id: "npu", name: n.name.clone(), driver: "${n.driver}, ${g.driver}", gpu: g.id.clone() })
+    }
+    out
+}
+
+@derive(Copy)
+priv struct Pass { kernel: wgpu.Kernel, groups: Groups }
+
+/// A part of the model that is ready on an engine. They run one after the other.
+priv enum Part {
+    Gpu { passes: Vec<Pass> }
+    /// The GPU leaves the picture in `sent`, and finds in `given` what the NPU computed.
+    Npu { npu: npu.Npu, sent: wgpu.HostBuffer, given: wgpu.HostBuffer }
+}
+
+/// Gets the model that `s` is ready on the NPU.
+priv fn open_npu(s: Script, sent: wgpu.HostBuffer, given: wgpu.HostBuffer) -> Part needs { Native } fails { Error } {
+    let npu = npu.Npu.open(xml_of(s), s.weights, s.sizes, 1 + STATES, STATES) catch { npu.Error { doing, message } => fail bad(doing, message) }
+    .Npu { npu, sent, given }
+}
+
+/// Runs a part of `r`, and gives back the frame in which the next one goes.
+priv fn run_part(part: Part, r: Runner, mut gpu: wgpu.Gpu, move frame: wgpu.Frame) -> wgpu.Frame needs { Native } fails { Error, wgpu.Error } {
+    match part {
+        .Gpu { passes } => {
+            for p in passes { frame.run(p.kernel, [r.memory, r.picture], p.groups.x, p.groups.y, p.groups.z) }
+            frame
+        }
+        .Npu { npu, sent, given } => {
+            gpu.submit(move frame, [sent])?
+            gpu.wait()
+            let (to, size) = npu.memory(0)
+            gpu.read_to(sent, to, size)?
+            npu.run() catch { npu.Error { doing, message } => fail bad(doing, message) }
+            let (from, size) = npu.memory(1 + STATES)
+            gpu.fill_from(given, from, size)?
+            gpu.begin([given])
+        }
+    }
+}
+
+/// Forgets the pictures before. Those of the GPU are in the heap of the [[Runner]].
+priv fn forget_part(part: Part) needs { Native } { if part is .Npu { npu, .. } { npu.forget() } }
+
+/// Leaves the engine. What is on the GPU belongs to it.
+priv fn close_part(part: Part) needs { Native } { if part is .Npu { npu, .. } { npu.close() } }

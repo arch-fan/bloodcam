@@ -1,0 +1,182 @@
+/// Convolutions of 3x3 with a quarter of the products, as Winograd did them.
+///
+/// The picture is parted in tiles of 4x4. The results of a tile are the coefficients of a product of
+/// polynomials, and to know it six points for each side are enough: 36 products, and not 144. The
+/// points are 0, plus and minus the root of 1/2 and of 2, and infinity: with them 16 bits are enough.
+namespace rvm
+
+priv const ROOT: f64 = 0.7071067811865476
+
+/// What the weights are multiplied by, for each point. It has the scale that [[forward]] takes away.
+priv const POINTS: [[f64; 3]; 6] = [
+    [2.5, 0.0, 0.0]
+    [1.3333333333333333, 0.9428090415820634, 0.6666666666666666]
+    [1.3333333333333333, -0.9428090415820634, 0.6666666666666666]
+    [0.23570226039551587, 0.3333333333333333, 0.4714045207910317]
+    [0.23570226039551587, -0.3333333333333333, 0.4714045207910317]
+    [0.0, 0.0, 2.5]
+]
+
+/// The window of 3x3 that starts at `from`, at the point `f` of the 36.
+priv fn at_point(weights: [f32], from: u64, f: u64) -> f32 {
+    let sum: f64 = 0.0
+    for k in 0..9 { sum += POINTS[f / 6][k / 3] * POINTS[f % 6][k % 3] * weights[from + k].to_f64() }
+    sum.to_f32()
+}
+
+/// Writes the values `z0` to `z5` at the points from the six values `d0` to `d5` in a line.
+priv fn forward(mut g: Gen) {
+    line(mut g, "let z0 = (d0 + d4) * F(0.4) - d2; let z5 = (d1 + d5) * F(0.4) - d3;")
+    line(mut g, "let e1 = d2 - d4 * F(0.5); let o1 = d1 * F($ROOT) - d3 * F(${ROOT / 2.0});")
+    line(mut g, "let e2 = d4 * F($ROOT) - d2 * F(${ROOT / 2.0}); let o2 = d3 - d1 * F(0.5);")
+    line(mut g, "let z1 = e1 + o1; let z2 = e1 - o1; let z3 = e2 + o2; let z4 = e2 - o2;")
+}
+
+/// Writes the four results `r0` to `r3` in a line from the values `f0` to `f5` at the points.
+priv fn backward(mut g: Gen) {
+    line(mut g, "let e1 = f1 + f2; let o1 = f1 - f2; let e2 = f3 + f4; let o2 = f3 - f4;")
+    line(mut g, "let r0 = f0 + e1 + e2; let r1 = o1 * F($ROOT) + o2 * F(${ROOT * 2.0});")
+    line(mut g, "let r2 = e1 * F(0.5) + e2 * F(2.0); let r3 = o1 * F(${ROOT / 2.0}) + o2 * F(${ROOT * 4.0}) + f5;")
+}
+
+/// How a convolution is parted: its slices, and the tiles of each one. A row of them in memory is a
+/// multiple of 16, which is how many lanes go over it at once.
+@derive(Copy)
+priv struct Tiles { inputs: u64, outputs: u64, wide: u64, high: u64, row: u64 }
+
+priv fn tiles_of(p: Plan, v: u64) -> Tiles {
+    let s = shape(p, v)
+    let wide = ceil_div(s.w, 4)
+    Tiles { inputs: slices(shape(p, p.net.values[v].args[0])), outputs: slices(s), wide, high: ceil_div(s.h, 4), row: ceil_div(wide, 16) * 16 }
+}
+
+/// The cells of a slice at one point.
+priv fn Tiles.each(t: Tiles) -> u64 { t.high * t.row }
+
+/// The cells that the inputs and the results of `v` take at all the points.
+priv fn cells_of(p: Plan, v: u64) -> u64 {
+    let t = tiles_of(p, v)
+    36 * (t.inputs + t.outputs) * t.each()
+}
+
+/// The kernels of the step: to the points, the products, and back to pixels.
+priv fn write_winograd(p: Plan, step: Step, g: Gen) -> Vec<Source> fails { Error } {
+    let t = tiles_of(p, step.anchor)
+    [write_points(p, step, t, g.clone())?, write_products(p, step, t, g.clone())?, write_pixels(p, step, t, g.clone())?]
+}
+
+/// The input at the points: first along the columns, and then along the rows. A workgroup is 16 tiles.
+priv fn write_points(p: Plan, step: Step, t: Tiles, move g: Gen) -> Source fails { Error } {
+    let v = step.anchor
+    let x = p.net.values[v].args[0]
+    let from = shape(p, x)
+    line(mut g, "var<workgroup> M: array<V, 432>;")
+    line(mut g, "@compute @workgroup_size(16, 4)")
+    line(mut g, "fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) id: vec3<u32>) {")
+    line(mut g, "let s = wg.z;")
+    line(mut g, "for (var c = id.y * 16u + id.x; c < 66u; c += 64u) {")
+    // Out of the picture there are zeros, up to one pixel away. The numbers are one more than those of
+    // the pixels, so that the one before the first has one too.
+    line(mut g, "let x = min(wg.x * 64u + c, ${from.w + 1}u);")
+    let rows: Vec<u64> = []
+    for j in 0..6 {
+        line(mut g, "let y$j = min(wg.y * 4u + ${j}u, ${from.h + 1}u);")
+        rows.push(pixel(mut g, "x", "y$j", -1, -1))
+    }
+    let shared = g.names.len()
+    let done: u64 = 0
+    for part in pieces_of(p.net, x) {
+        line(mut g, "if (s >= ${done}u && s < ${done + part.count}u) {")
+        for j in 0..6 {
+            let value = pull(p, mut g, part.value, At { base: "s", plus: part.from.to_i64() - done.to_i64() }, rows[j])?
+            line(mut g, "let d$j = $value;")
+        }
+        forward(mut g)
+        for j in 0..6 { line(mut g, "M[${j * 72}u + (c & 3u) * 18u + (c >> 2u)] = z$j;") }
+        line(mut g, "}")
+        g.names.truncate(shared)
+        done += part.count
+    }
+    line(mut g, "}")
+    line(mut g, "workgroupBarrier();")
+    line(mut g, "let to = ${p.scratch}u + (s * ${t.high}u + wg.y) * ${t.row}u + wg.x * 16u + id.x;")
+    line(mut g, "for (var f = id.y; f < 6u; f += 4u) {")
+    for j in 0..6 { line(mut g, "let d$j = M[f * 72u + ${j % 4 * 18 + j / 4}u + id.x];") }
+    forward(mut g)
+    for j in 0..6 { line(mut g, "H[to + (f * 6u + ${j}u) * ${t.inputs * t.each()}u] = vec4<S>(z$j);") }
+    line(mut g, "}")
+    line(mut g, "}")
+    Source { name: "${p.net.values[v].name} to points", wgsl: g.out.clone(), groups: Groups { x: (t.row / 16).to_u32(), y: t.high.to_u32(), z: t.inputs.to_u32() } }
+}
+
+/// The products: at each point it is a convolution of one pixel over the tiles. Each invocation has
+/// `step.tall` tiles that are 16 apart, and adds up two slices of the input in each turn.
+priv fn write_products(p: Plan, step: Step, t: Tiles, move g: Gen) -> Source fails { Error } {
+    let .Some(l) = g.layers.get_view(step.anchor) else { fail bad("writing a kernel", "a convolution without weights") }
+    let weights = l.weights
+    let (block, tall) = (step.block, step.tall)
+    let blocks = t.outputs / block
+    line(mut g, "@compute @workgroup_size(16)")
+    line(mut g, "fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) id: vec3<u32>) {")
+    line(mut g, "let at = wg.y * ${16 * tall}u + id.x;")
+    line(mut g, "let from_ = ${p.scratch}u + wg.z * ${t.inputs * t.each()}u + at;")
+    line(mut g, "let w = ${weights}u + (wg.z * ${blocks}u + wg.x) * ${t.inputs * block * 4}u;")
+    for b in 0..block { for q in 0..tall { line(mut g, "var a${b}_$q = V(0.0);") } }
+    let even = t.inputs / 2 * 2
+    let turns: Vec<(str, u64)> = [("for (var i = 0u; i < ${even}u; i += 2u) {", 2), ("{ let i = ${even}u;", t.inputs - even)]
+    for (header, turn) in turns {
+        line(mut g, header)
+        for u in 0..turn {
+            for q in 0..tall { line(mut g, "let d${u}_$q = V(H[from_ + (i + ${u}u) * ${t.each()}u + ${q * 16}u]);") }
+            for b in 0..block {
+                line(mut g, "let m${u}_$b = weights(w + (i + ${u}u) * ${block * 4}u + ${b * 4}u);")
+                for q in 0..tall { line(mut g, "a${b}_$q += m${u}_$b * d${u}_$q;") }
+            }
+        }
+        line(mut g, "}")
+    }
+    line(mut g, "let to = ${p.scratch + 36 * t.inputs * t.each()}u + (wg.z * ${t.outputs}u + wg.x * ${block}u) * ${t.each()}u + at;")
+    for q in 0..tall {
+        // The last invocations may have fewer tiles.
+        line(mut g, if q > 0 && t.each() / 16 % tall != 0 { "if (at + ${q * 16}u < ${t.each()}u) {" } else { "{" })
+        for b in 0..block { line(mut g, "H[to + ${b * t.each() + q * 16}u] = vec4<S>(a${b}_$q);") }
+        line(mut g, "}")
+    }
+    line(mut g, "}")
+    Source { name: "${p.net.values[step.anchor].name} products", wgsl: g.out.clone(), groups: Groups { x: blocks.to_u32(), y: ceil_div(t.each() / 16, tall).to_u32(), z: 36 } }
+}
+
+/// Back to pixels, and what the step does with them. A workgroup is 16 tiles, and each invocation
+/// ends with four pixels of a row.
+priv fn write_pixels(p: Plan, step: Step, t: Tiles, move g: Gen) -> Source fails { Error } {
+    let v = step.anchor
+    let s = shape(p, v)
+    let .Some(l) = g.layers.get_view(v) else { fail bad("writing a kernel", "a convolution without weights") }
+    let start = if l.bias is .Some(b) { "weight(${b}u + s)" } else { "V(0.0)" }
+    line(mut g, "var<workgroup> M: array<V, 384>;")
+    line(mut g, "@compute @workgroup_size(16, 4)")
+    line(mut g, "fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) id: vec3<u32>) {")
+    line(mut g, "let s = wg.x; let x = (wg.y * 16u + id.x) * 4u;")
+    line(mut g, "let from_ = ${p.scratch + 36 * t.inputs * t.each()}u + (s * ${t.high}u + wg.z) * ${t.row}u + x / 4u;")
+    line(mut g, "for (var f = id.y; f < 6u; f += 4u) {")
+    for j in 0..6 { line(mut g, "let f$j = V(H[from_ + (f + ${j * 6}u) * ${t.outputs * t.each()}u]);") }
+    backward(mut g)
+    for j in 0..4 { line(mut g, "M[f * 16u + id.x + ${j * 96}u] = r$j;") }
+    line(mut g, "}")
+    line(mut g, "workgroupBarrier();")
+    line(mut g, "if (x >= ${s.w}u) { return; }")
+    line(mut g, "{")
+    line(mut g, "let start = $start; let y = wg.z * 4u + id.y;")
+    line(mut g, "if (y < ${s.h}u) {")
+    for j in 0..6 { line(mut g, "let f$j = M[id.y * 96u + ${j * 16}u + id.x];") }
+    backward(mut g)
+    let row = [pixel(mut g, "x", "y", q.to_i64(), 0) for q in 0..4]
+    for q in 0..4 { let _ = name(mut g, "$v@s0@${row[q]}", "r$q + start") }
+    write_outputs(p, Step { wide: 4, tall: 1, ..step.clone() }, mut g, row, "s", 1, false)?
+    line(mut g, "} }")
+    line(mut g, "if (id.y == 0u) {")
+    line(mut g, "let y = wg.z * 4u;")
+    write_borders(p, Step { block: 1, wide: 4, tall: 4, ..step.clone() }, mut g, false)?
+    line(mut g, "} }")
+    Source { name: "${p.net.values[v].name} to pixels", wgsl: g.out.clone(), groups: Groups { x: t.outputs.to_u32(), y: (t.row / 16).to_u32(), z: t.high.to_u32() } }
+}

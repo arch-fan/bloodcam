@@ -1,0 +1,395 @@
+/// The model for one size of picture: what it computes, with every shape known.
+namespace rvm
+
+/// Channels, height and width.
+@derive(Copy, Eq, Show)
+priv struct Shape { c: u64, h: u64, w: u64 }
+
+/// The channels are kept four by four, in slices of `vec4`.
+priv fn slices(s: Shape) -> u64 { (s.c + 3) / 4 }
+
+@derive(Copy, Eq)
+priv struct Window { size: u64, stride: u64, pad: u64, dilation: u64 }
+
+@derive(Copy, Eq)
+priv enum Curve {
+    Relu
+    Sigmoid
+    Tanh
+    HardSigmoid { alpha: f32, beta: f32 }
+    Clamp { low: f32, high: f32 }
+}
+
+@derive(Copy, Eq)
+priv enum Math { Add, Sub, Mul, Div }
+
+priv enum Op {
+    /// The picture, at its own size.
+    Source
+    /// What the frame before left.
+    State
+    /// What the NPU computed.
+    Given
+    /// One number, or one for each channel.
+    Const { values: Vec<f32> }
+    Conv { weights: str, bias: str, window: Window, depthwise: bool }
+    Unary { f: Curve }
+    Binary { f: Math }
+    /// The channels of the argument from this one on.
+    Channels { from: u64 }
+    Concat
+    /// The mean of the channels.
+    Mean
+    /// The mean of each channel.
+    GlobalPool
+    /// The mean of each 2x2 pixels, or of those of them that there are.
+    Pool
+    /// The largest of 3x3 pixels, two apart.
+    MaxPool
+    /// Bilinear, `y` and `x` times larger.
+    Resize { y: f64, x: f64 }
+    /// The top left corner.
+    Crop
+}
+
+priv struct Value { op: Op, args: Vec<u64>, shape: Shape, name: str }
+
+priv struct Net { values: Vec<Value> = [], fgr: u64 = 0, pha: u64 = 0, states: Vec<u64> = [], next_states: Vec<u64> = [] }
+
+@derive(onnx.Attributes)
+priv struct ConvAttributes {
+    kernel_shape: Vec<i64> = [1, 1]
+    strides: Vec<i64> = [1, 1]
+    pads: Vec<i64> = [0, 0, 0, 0]
+    dilations: Vec<i64> = [1, 1]
+    group: i64 = 1
+}
+
+@derive(onnx.Attributes)
+priv struct PoolAttributes {
+    kernel_shape: Vec<i64> = [1, 1]
+    strides: Vec<i64> = [1, 1]
+    pads: Vec<i64> = [0, 0, 0, 0]
+    ceil_mode: i64 = 0
+}
+
+@derive(onnx.Attributes)
+priv struct SplitAttributes { axis: i64 = 0, split: Vec<i64> = [] }
+
+@derive(Copy, onnx.Attributes)
+priv struct AxisAttributes { axis: i64 = 0 }
+
+@derive(onnx.Attributes)
+priv struct ReduceAttributes { axes: Vec<i64> = [], keepdims: i64 = 1 }
+
+@derive(Copy, onnx.Attributes)
+priv struct HardSigmoidAttributes { alpha: f32 = 0.2, beta: f32 = 0.5 }
+
+@derive(onnx.Attributes)
+priv struct ResizeAttributes { mode: str = "nearest", coordinate_transformation_mode: str = "half_pixel" }
+
+/// What a name of the graph stands for while it is read: something that the GPU computes, or numbers
+/// that are already known, which are nearly always shapes.
+priv enum Slot { Value { id: u64 }, Floats { values: Vec<f32> }, Ints { values: Vec<i64> } }
+
+priv struct Lowering { net: Net = Net {}, names: Map<str, Slot> = Map.new() }
+
+priv fn push(mut l: Lowering, name: str, move op: Op, move args: Vec<u64>, shape: Shape) -> u64 {
+    let id = l.net.values.len()
+    l.net.values.push(Value { op, args, shape, name: name.clone() })
+    l.names.insert(name.clone(), .Value(id))
+    id
+}
+
+priv fn alias(mut l: Lowering, name: str, id: u64) { l.names.insert(name.clone(), .Value(id)) }
+
+priv fn slot(l: Lowering, model: onnx.Model, name: str) -> Slot fails { Error } {
+    if l.names.get_view(name) is .Some(s) { return s.to_owned() }
+    if model.tensor(name) is .Some(t) {
+        return if t.ints.len() > 0 { .Ints(t.ints.clone()) } else { .Floats(t.floats.clone()) }
+    }
+    fail bad("reading the model", "nothing makes `$name`")
+}
+
+/// The value `name`, which for known numbers is a constant.
+priv fn operand(mut l: Lowering, model: onnx.Model, name: str) -> u64 fails { Error } {
+    match slot(l, model, name)? {
+        .Value(id) => id
+        .Floats(values) => push(mut l, name, .Const(values.clone()), [], Shape { c: values.len(), h: 1, w: 1 })
+        .Ints(_) => fail bad("reading the model", "`$name` is whole numbers, and a tensor was expected")
+    }
+}
+
+priv fn ints(l: Lowering, model: onnx.Model, name: str) -> Vec<i64> fails { Error } {
+    match slot(l, model, name)? {
+        .Ints(values) => values.clone()
+        _ => fail bad("reading the model", "`$name` is not known until the model runs")
+    }
+}
+
+priv fn floats(l: Lowering, model: onnx.Model, name: str) -> Vec<f32> fails { Error } {
+    match slot(l, model, name)? {
+        .Floats(values) => values.clone()
+        _ => fail bad("reading the model", "`$name` is not known until the model runs")
+    }
+}
+
+/// The name of an input that the operation has to have.
+priv fn input(n: onnx.Node, i: u64) -> str fails { Error } {
+    if i < n.inputs.len() { n.inputs[i].clone() } else { fail bad("reading the model", "a ${n.op} without all its inputs") }
+}
+
+priv fn broadcast(a: Shape, b: Shape) -> Shape {
+    Shape { c: std.num.max(a.c, b.c), h: std.num.max(a.h, b.h), w: std.num.max(a.w, b.w) }
+}
+
+/// Whether `args` are consecutive channels of one value that they cover whole, and which.
+priv fn rejoined(net: Net, args: [u64]) -> Option<u64> {
+    let whole: Option<u64> = .None
+    let at: u64 = 0
+    for a in args {
+        let .Channels(from) = net.values[a].op else { return .None }
+        if from != at { return .None }
+        at += net.values[a].shape.c
+        let of = net.values[a].args[0]
+        if whole is .Some(w) && w != of { return .None }
+        whole = .Some(of)
+    }
+    let .Some(w) = whole else { return .None }
+    if net.values[w].shape.c == at { whole } else { .None }
+}
+
+priv fn is_size(v: [i64]) -> bool { v.len() == 2 && v.all({ i => i > 0 }) }
+
+priv fn lower_conv(mut l: Lowering, model: onnx.Model, n: onnx.Node) fails { Error } {
+    let a = ConvAttributes.read(ConvAttributes {}, n)
+    let x = operand(mut l, model, input(n, 0)?)?
+    let from = l.net.values[x].shape
+    let .Some(weights) = model.tensor(input(n, 1)?) else { fail bad("reading the model", "a convolution whose weights are not in the file") }
+    let whole = is_size(a.kernel_shape) && is_size(a.strides) && is_size(a.dilations) && a.pads.len() == 4 && a.pads.all({ p => p >= 0 })
+    if !whole || a.group < 1 || weights.dims.is_empty() { fail bad("reading the model", "a convolution without a size") }
+    let size = a.kernel_shape[0].to_u64()
+    let window = Window { size, stride: a.strides[0].to_u64(), pad: a.pads[0].to_u64(), dilation: a.dilations[0].to_u64() }
+    let depthwise = a.group > 1
+    if a.kernel_shape[1].to_u64() != size || a.strides[1] != a.strides[0] || a.dilations[1] != a.dilations[0] {
+        fail bad("reading the model", "a convolution that is not square")
+    }
+    if depthwise && (a.group.to_u64() != from.c || weights.dims[0] != from.c) { fail bad("reading the model", "a convolution in groups that is not by channels") }
+    let reach = (size - 1) * window.dilation + 1
+    if std.num.min(from.h, from.w) + 2 * window.pad < reach { fail bad("reading the model", "a convolution larger than its picture") }
+    let shape = Shape {
+        c: weights.dims[0]
+        h: (from.h + 2 * window.pad - reach) / window.stride + 1
+        w: (from.w + 2 * window.pad - reach) / window.stride + 1
+    }
+    let bias = if n.inputs.len() > 2 { n.inputs[2].clone() } else { "" }
+    let _ = push(mut l, n.outputs[0], .Conv { weights: input(n, 1)?, bias, window, depthwise }, [x], shape)
+}
+
+priv fn lower_resize(mut l: Lowering, model: onnx.Model, n: onnx.Node) fails { Error } {
+    let a = ResizeAttributes.read(ResizeAttributes {}, n)
+    if a.mode != "linear" || a.coordinate_transformation_mode != "pytorch_half_pixel" {
+        fail bad("reading the model", "a resize of kind ${a.mode} and ${a.coordinate_transformation_mode}")
+    }
+    let x = operand(mut l, model, input(n, 0)?)?
+    let from = l.net.values[x].shape
+    if n.inputs.len() > 3 {
+        let to = ints(l, model, input(n, 3)?)?
+        let shape = Shape { c: from.c, h: to[2].to_u64(), w: to[3].to_u64() }
+        let op: Op = .Resize { y: shape.h.to_f64() / from.h.to_f64(), x: shape.w.to_f64() / from.w.to_f64() }
+        let _ = push(mut l, n.outputs[0], op, [x], shape)
+        return
+    }
+    let by = floats(l, model, input(n, 2)?)?
+    let shape = Shape { c: from.c, h: (from.h.to_f32() * by[2]).to_u64(), w: (from.w.to_f32() * by[3]).to_u64() }
+    let _ = push(mut l, n.outputs[0], .Resize { y: by[2].to_f64(), x: by[3].to_f64() }, [x], shape)
+}
+
+priv fn lower_unary(mut l: Lowering, model: onnx.Model, n: onnx.Node, f: Curve) fails { Error } {
+    let x = operand(mut l, model, input(n, 0)?)?
+    let shape = l.net.values[x].shape
+    let _ = push(mut l, n.outputs[0], .Unary(f), [x], shape)
+}
+
+priv fn lower_binary(mut l: Lowering, model: onnx.Model, n: onnx.Node, f: Math) fails { Error } {
+    let x = operand(mut l, model, input(n, 0)?)?
+    let y = operand(mut l, model, input(n, 1)?)?
+    let shape = broadcast(l.net.values[x].shape, l.net.values[y].shape)
+    let _ = push(mut l, n.outputs[0], .Binary(f), [x, y], shape)
+}
+
+/// The axis of a tensor of four, also when it is counted from the end.
+priv fn axis(a: i64) -> i64 { if a < 0 { a + 4 } else { a } }
+
+priv fn lower_node(mut l: Lowering, model: onnx.Model, n: onnx.Node) fails { Error } {
+    let out = n.outputs[0].clone()
+    match n.op {
+        // [[slot]] finds its numbers.
+        "Constant" => {}
+        "Conv" => lower_conv(mut l, model, n)?
+        "Resize" => lower_resize(mut l, model, n)?
+        "Relu" => lower_unary(mut l, model, n, .Relu)?
+        "Sigmoid" => lower_unary(mut l, model, n, .Sigmoid)?
+        "Tanh" => lower_unary(mut l, model, n, .Tanh)?
+        "HardSigmoid" => {
+            let a = HardSigmoidAttributes.read(HardSigmoidAttributes {}, n)
+            lower_unary(mut l, model, n, .HardSigmoid { alpha: a.alpha, beta: a.beta })?
+        }
+        "Clip" => lower_unary(mut l, model, n, .Clamp { low: floats(l, model, input(n, 1)?)?[0], high: floats(l, model, input(n, 2)?)?[0] })?
+        "Add" => lower_binary(mut l, model, n, .Add)?
+        "Sub" => lower_binary(mut l, model, n, .Sub)?
+        "Mul" => lower_binary(mut l, model, n, .Mul)?
+        "Div" => lower_binary(mut l, model, n, .Div)?
+        "GlobalAveragePool" => {
+            let x = operand(mut l, model, input(n, 0)?)?
+            let c = l.net.values[x].shape.c
+            let _ = push(mut l, out, .GlobalPool, [x], Shape { c, h: 1, w: 1 })
+        }
+        "AveragePool" => {
+            let a = PoolAttributes.read(PoolAttributes {}, n)
+            if a.kernel_shape[0] != 2 || a.kernel_shape[1] != 2 || a.strides[0] != 2 || a.strides[1] != 2 || a.pads[0] != 0 || a.ceil_mode != 1 {
+                fail bad("reading the model", "a pool that is not of 2x2 pixels")
+            }
+            let x = operand(mut l, model, input(n, 0)?)?
+            let from = l.net.values[x].shape
+            let _ = push(mut l, out, .Pool, [x], Shape { c: from.c, h: (from.h + 1) / 2, w: (from.w + 1) / 2 })
+        }
+        "MaxPool" => {
+            let a = PoolAttributes.read(PoolAttributes {}, n)
+            if a.kernel_shape != [3, 3] || a.strides != [2, 2] || a.pads != [1, 1, 1, 1] || a.ceil_mode != 0 { fail bad("reading the model", "a maximum that is not of 3x3 pixels") }
+            let x = operand(mut l, model, input(n, 0)?)?
+            let from = l.net.values[x].shape
+            let _ = push(mut l, out, .MaxPool, [x], Shape { c: from.c, h: (from.h + 1) / 2, w: (from.w + 1) / 2 })
+        }
+        "ReduceMean" => {
+            let a = ReduceAttributes.read(ReduceAttributes {}, n)
+            if a.axes.len() != 1 || axis(a.axes[0]) != 1 || a.keepdims != 1 { fail bad("reading the model", "a mean that is not of the channels") }
+            let x = operand(mut l, model, input(n, 0)?)?
+            let from = l.net.values[x].shape
+            if from.c > 4 { fail bad("reading the model", "a mean of ${from.c} channels") }
+            let _ = push(mut l, out, .Mean, [x], Shape { c: 1, h: from.h, w: from.w })
+        }
+        "Shape" => {
+            let s = l.net.values[operand(mut l, model, input(n, 0)?)?].shape
+            l.names.insert(out.clone(), .Ints([1, s.c.to_i64(), s.h.to_i64(), s.w.to_i64()]))
+        }
+        "Expand" => {
+            // The state is a single zero before the first frame. It is made of its size from the start.
+            let to = ints(l, model, input(n, 1)?)?
+            let x = operand(mut l, model, input(n, 0)?)?
+            let .State = l.net.values[x].op else { fail bad("reading the model", "an expand of something that is not a state") }
+            l.net.values[x].shape = Shape { c: to[1].to_u64(), h: to[2].to_u64(), w: to[3].to_u64() }
+            alias(mut l, out, x)
+        }
+        "Split" => {
+            let a = SplitAttributes.read(SplitAttributes {}, n)
+            if axis(a.axis) != 1 { fail bad("reading the model", "a split that is not of the channels") }
+            let x = operand(mut l, model, input(n, 0)?)?
+            let from: u64 = 0
+            for i in 0..n.outputs.len() {
+                let c = a.split[i].to_u64()
+                let _ = push(mut l, n.outputs[i], .Channels(from), [x], Shape { c, ..l.net.values[x].shape })
+                from += c
+            }
+        }
+        "Concat" => {
+            match slot(l, model, input(n, 0)?)? {
+                .Ints(_) => {
+                    let all: Vec<i64> = []
+                    for i in n.inputs { all.append_move(ints(l, model, i)?) }
+                    l.names.insert(out.clone(), .Ints(all))
+                }
+                .Floats(_) => {
+                    let all: Vec<f32> = []
+                    for i in n.inputs { all.append_move(floats(l, model, i)?) }
+                    l.names.insert(out.clone(), .Floats(all))
+                }
+                .Value(_) => {
+                    if axis(AxisAttributes.read(AxisAttributes {}, n).axis) != 1 { fail bad("reading the model", "a concat that is not of the channels") }
+                    let args: Vec<u64> = []
+                    for i in n.inputs { args.push(operand(mut l, model, i)?) }
+                    if rejoined(l.net, args) is .Some(whole) {
+                        alias(mut l, out, whole)
+                        return
+                    }
+                    let c: u64 = 0
+                    for a in args { c += l.net.values[a].shape.c }
+                    let shape = Shape { c, ..l.net.values[args[0]].shape }
+                    let _ = push(mut l, out, .Concat, args, shape)
+                }
+            }
+        }
+        "Slice" => {
+            let from = ints(l, model, input(n, 1)?)?
+            let to = ints(l, model, input(n, 2)?)?
+            let axes = ints(l, model, input(n, 3)?)?
+            if slot(l, model, input(n, 0)?)? is .Ints(all) {
+                let some = [all[i] for i in from[0].to_u64()..to[0].to_u64()]
+                l.names.insert(out.clone(), .Ints(some))
+                return
+            }
+            if from != [0, 0] || axes != [2, 3] { fail bad("reading the model", "a slice that is not the top left corner") }
+            let x = operand(mut l, model, input(n, 0)?)?
+            let old = l.net.values[x].shape
+            let shape = Shape { c: old.c, h: std.num.min(old.h, to[0].to_u64()), w: std.num.min(old.w, to[1].to_u64()) }
+            if shape == old {
+                alias(mut l, out, x)
+                return
+            }
+            let _ = push(mut l, out, .Crop, [x], shape)
+        }
+        _ => fail bad("reading the model", "it uses ${n.op}, which this runner does not know")
+    }
+}
+
+priv const STATES: u64 = 4
+
+/// The model for pictures of `w` by `h` pixels, which it looks at with `ratio` times their size.
+priv fn lower(model: onnx.Model, w: u64, h: u64, ratio: f32) -> Net fails { Error } {
+    let l = Lowering {}
+    let _ = push(mut l, "src", .Source, [], Shape { c: 3, h, w })
+    for i in 0..STATES { l.net.states.push(push(mut l, "r${i + 1}i", .State, [], Shape { c: 1, h: 1, w: 1 })) }
+    l.names.insert("downsample_ratio", .Floats([ratio]))
+    for n in model.nodes { lower_node(mut l, model, n)? }
+    for i in 0..STATES { l.net.next_states.push(operand(mut l, model, "r${i + 1}o")?) }
+    l.net.fgr = operand(mut l, model, "fgr")?
+    l.net.pha = operand(mut l, model, "pha")?
+    l.net
+}
+
+/// How the work is shared with an NPU: it goes from `picture`, which is the picture at the size at which
+/// the model looks at it, to `result`.
+@derive(Copy)
+priv struct Share { picture: u64, result: u64 }
+
+/// What the last kernels that work at the size of `picture` get from the ones before: the argument of
+/// the resize that brings it there.
+priv fn find_result(net: Net, v: u64, picture: u64) -> Option<u64> {
+    let args: view Vec<u64> = net.values[v].args
+    if net.values[v].op is .Resize { .. } && net.values[args[0]].shape.h < net.values[picture].shape.h { return .Some(args[0]) }
+    for a in args { if a > picture && find_result(net, a, picture) is .Some(found) { return .Some(found) } }
+    .None
+}
+
+/// Parts the model. The NPU is good at many products over few pixels, and slow with whole pictures,
+/// because its memory is small. So the GPU does what is at the size of the picture, and it is left as
+/// the only thing in `net`.
+priv fn share(mut net: Net) -> Share fails { Error } {
+    let picture = net.values.find_index({ v => v.op is .Resize { .. } }) ?? 0
+    let .Some(result) = find_result(net, net.fgr, picture) else { fail bad("sharing the model with the NPU", "there is nothing for it to do") }
+    let share = Share { picture, result }
+    let wanted: Vec<bool> = Vec.filled(net.values.len(), false)
+    for v in [net.fgr, net.pha] { wanted[v] = true }
+    net.values[result].op = .Given
+    net.values[result].args = []
+    net.states = []
+    net.next_states = []
+    for i in 0..net.values.len() {
+        let v = net.values.len() - 1 - i
+        if wanted[v] { for a in net.values[v].args { wanted[a] = true } } else {
+            net.values[v].op = .Const([])
+            net.values[v].args = []
+        }
+    }
+    share
+}

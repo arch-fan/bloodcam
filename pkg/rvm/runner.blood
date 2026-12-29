@@ -1,0 +1,205 @@
+/// Robust Video Matting on the engines of this computer: finds the person in each picture of a video, and
+/// gives back their colours and how much of each pixel is theirs.
+///
+/// The picture is never copied: the kernels read it with a function that the program writes, and the
+/// result is another function, [[Runner.kernel]], for a last kernel that writes what the program
+/// wants with it.
+namespace rvm
+
+/// Why the model cannot be run.
+@derive(Eq, Show)
+pub struct Error { pub doing: str, pub message: str }
+
+priv fn bad(doing: str, message: str) -> Error { Error { doing: doing.clone(), message: message.clone() } }
+
+/// Where the picture comes from: WGSL with the declarations of the group 1 and
+/// `fn source(at: vec2<u32>) -> vec3<f32>`, which gives the colour of a pixel from 0 to 1.
+pub struct Picture {
+    pub width: u32
+    pub height: u32
+    pub wgsl: str
+    pub layout: wgpu.Layout
+    pub group: wgpu.Group
+}
+
+/// The model, ready to run on pictures of one size.
+pub struct Runner {
+    priv layout: wgpu.Layout
+    priv memory: wgpu.Group
+    priv heap: wgpu.Buffer
+    priv picture: wgpu.Group
+    priv picture_layout: wgpu.Layout
+    priv parts: Vec<Part> = []
+    priv names: Vec<str> = []
+    priv matte: str
+    priv declarations: str
+    /// How much of the start of the heap is what a frame leaves to the next one.
+    priv state: u64
+    /// The size at which the model looks at the picture.
+    pub width: u32
+    pub height: u32
+}
+
+/// The weights in the order in which the kernels read them.
+priv fn pack(p: Plan, model: onnx.Model, mut values: Vec<f32>) -> Map<u64, Layer> fails { Error } {
+    let out: Map<u64, Layer> = Map.new()
+    let steps: Map<u64, u64> = Map.new()
+    for i in 0..p.steps.len() { steps.insert(p.steps[i].anchor, i) }
+    for v in 0..p.net.values.len() {
+        let .Conv { weights, bias, window, depthwise } = p.net.values[v].op else { continue }
+        let .Some(t) = model.tensor(weights) else { fail bad("reading the model", "`$weights` is not in the file") }
+        let (rows, columns, seen) = (t.dims[0], t.dims[1], window.size * window.size)
+        while values.len() % 16 != 0 { values.push(0.0) }
+        let at = values.len() / 4
+        let n = slices(shape(p, v))
+        let (way, block): (Way, u64) = if steps.lookup(v) is .Some(i) { (p.steps[i].way, p.steps[i].block) } else { (.Direct, n) }
+        if depthwise {
+            // Row by row for the boxes, and column by column for the kernels that go over them so.
+            for s in 0..n {
+                for k in 0..seen {
+                    let k = if way == .Deep { k % window.size * window.size + k / window.size } else { k }
+                    for c in s * 4..s * 4 + 4 { values.push(if c < rows { t.floats[c * seen + k] } else { 0.0 }) }
+                }
+            }
+        } else {
+            // Winograd has all the weights of a point together, and the others all those of a block.
+            let (outer, inner): (u64, u64) = if way == .Winograd { (POINTS.len() * POINTS.len(), 1) } else { (1, seen) }
+            for f in 0..outer {
+                for first in 0..n / block {
+                    for i in 0..(columns + 3) / 4 {
+                        for k in 0..inner {
+                            for s in first * block..(first + 1) * block {
+                                for column in i * 4..i * 4 + 4 {
+                                    for row in s * 4..s * 4 + 4 {
+                                        let from = (row * columns + column) * seen
+                                        values.push(if row >= rows || column >= columns { 0.0 } else if way == .Winograd { at_point(t.floats, from, f) } else { t.floats[from + k] })
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let start: Option<u64> = .None
+        if model.tensor(bias) is .Some(b) {
+            start = .Some(values.len() / 4)
+            for c in 0..n * 4 { values.push(if c < rows { b.floats[c] } else { 0.0 }) }
+        }
+        out.insert(v, Layer { weights: at, bias: start })
+    }
+    while values.len() % 16 != 0 { values.push(0.0) }
+    out
+}
+
+priv fn bytes_of(values: [f32], f16: bool) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(values.len() * if f16 { 2 } else { 4 })
+    for x in values { if f16 { out.push_u16_le(x.to_f16().to_bits()) } else { out.push_u32_le(x.to_bits()) } }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Prepares `model` for pictures as `picture`, that it looks at `ratio` times their size: from more
+/// than 0 to 1. `kind` is the engine that does the most work, and `gpu` is its GPU.
+pub fn Runner.open(mut gpu: wgpu.Gpu, model: onnx.Model, picture: Picture, ratio: f64, kind: Kind) -> Runner needs { Native, std.tasks.Tasks } fails { Error, wgpu.Error } {
+    let net = lower(model, picture.width.to_u64(), picture.height.to_u64(), ratio.to_f32())?
+    let f16 = gpu.info.f16
+    let script: Option<Script> = .None
+    let sent: Option<u64> = .None
+    if kind == .Npu {
+        if !f16 { fail bad("sharing the model with the NPU", "this GPU has no 16-bit floats") }
+        let whole = net.clone()
+        let part = share(mut net)?
+        script = .Some(write_script(whole, model, part.picture, part.result)?)
+        sent = .Some(part.picture)
+    }
+    let p = plan(move net, sent)?
+    let values: Vec<f32> = []
+    let layers = pack(p, model, mut values)?
+    let each: u64 = if f16 { 8 } else { 16 }
+    let weights = gpu.buffer(values.len() / 4 * each)?
+    gpu.write(weights, 0, bytes_of(values, f16))?
+    let heap = gpu.buffer(p.heap * each)?
+    let (written, buffers): (Vec<bool>, Vec<wgpu.Buffer>) = ([true, false], [heap, weights])
+    let between: Vec<wgpu.HostBuffer> = []
+    if script is .Some(s) {
+        between = [gpu.host_buffer(s.sizes[0], .FromGpu)?, gpu.host_buffer(s.sizes[1 + STATES], .ToGpu)?]
+        written.append_move([true, false])
+        buffers.append_move([between[0].buffer, between[1].buffer])
+    }
+    let layout = gpu.layout(written)?
+    let memory = gpu.group(layout, buffers)?
+    // The first value that the model computes is the picture at the size at which it looks at it.
+    let small = shape(p, p.steps[0].anchor)
+    let out = Runner {
+        layout
+        memory
+        heap
+        picture: picture.group
+        picture_layout: picture.layout
+        matte: write_matte(p, layers, f16)?
+        declarations: picture.wgsl.clone()
+        state: p.state * each
+        width: small.w.to_u32()
+        height: small.h.to_u32()
+    }
+    let shaders: Vec<wgpu.Shader> = []
+    let groups: Vec<Groups> = []
+    for step in p.steps {
+        for source in write_step(p, step, layers, f16)? {
+            shaders.push(wgpu.Shader { name: "the step ${source.name} of the model", layouts: [layout, picture.layout], wgsl: source.wgsl.concat(picture.wgsl) })
+            groups.push(source.groups)
+            out.names.push(source.name.clone())
+        }
+    }
+    let passes: Vec<Pass> = []
+    for kernel in gpu.kernels(shaders)? { passes.push(Pass { kernel, groups: groups[passes.len()] }) }
+    // The last thing, because what fails after it would leave the model on the other engine.
+    if script is .Some(s) {
+        // The first pass makes the small picture, which is what the NPU needs.
+        out.parts = [.Gpu { passes: passes[0..1].to_vec() }, open_npu(s, between[0], between[1])?, .Gpu { passes: passes[1..].to_vec() }]
+    } else {
+        out.parts = [.Gpu { passes: move passes }]
+    }
+    out
+}
+
+/// Records the model over the picture that is there when the frame runs, and gives back the frame. It is
+/// another one when an engine that is not this GPU had to run in between.
+pub fn Runner.record(r: Runner, mut gpu: wgpu.Gpu, move frame: wgpu.Frame) -> wgpu.Frame needs { Native } fails { Error, wgpu.Error } {
+    for part in r.parts { frame = run_part(part, r, mut gpu, move frame)? }
+    frame
+}
+
+/// How many dispatches [[Runner.record]] makes.
+pub fn Runner.len(r: Runner) -> u64 { r.names.len() }
+
+/// What each dispatch of [[Runner.record]] computes, for a profile.
+pub fn Runner.name(r: Runner, i: u64) -> str { r.names[i].clone() }
+
+/// Compiles a kernel that uses the result. `wgsl` can call what the picture declares and
+/// `fn matte(at: vec2<u32>, src: vec3<f32>) -> Matte`, where `Matte` is
+/// `struct { fgr: vec3<f32>, pha: f32 }`. The groups from 2 on are for `layouts`.
+pub fn Runner.kernel(r: Runner, mut gpu: wgpu.Gpu, name: str, wgsl: str, layouts: [wgpu.Layout] = []) -> wgpu.Kernel needs { wgpu.Native } fails { wgpu.Error } {
+    let all: Vec<wgpu.Layout> = [r.layout, r.picture_layout]
+    for l in layouts { all.push(l) }
+    let source = r.matte.clone()
+    source.push(r.declarations)
+    source.push(wgsl)
+    gpu.kernel(name, all, source)?
+}
+
+/// Runs a kernel of [[Runner.kernel]], after the model.
+pub fn Runner.run(r: Runner, mut frame: wgpu.Frame, kernel: wgpu.Kernel, groups: [wgpu.Group], to: Groups) needs { wgpu.Native } {
+    let all: Vec<wgpu.Group> = [r.memory, r.picture]
+    for g in groups { all.push(g) }
+    frame.run(kernel, all, to.x, to.y, to.z)
+}
+
+/// Forgets the pictures before: for when the next one has nothing to do with them.
+pub fn Runner.forget(r: Runner, mut gpu: wgpu.Gpu) needs { Native } fails { wgpu.Error } {
+    for part in r.parts { forget_part(part) }
+    gpu.write(r.heap, 0, Vec.filled<u8>(r.state, 0))?
+}
+
+/// Leaves the engines that are not this GPU. Once is enough.
+pub fn Runner.close(mut r: Runner) needs { Native } { for part in std.mem.replace(mut r.parts, []) { close_part(part) } }
