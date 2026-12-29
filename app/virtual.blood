@@ -47,7 +47,7 @@ priv fn explain_end(end: std.sys.Exit) -> Making {
     match end {
         .Code { code: 0 } => Making.Doing { step: STEPS.len() }
         .Code { code: 126 } => Making.Failed { why: "It needs your password, and it was not given. Nothing has changed." }
-        .Code { code: 127 } => Making.Failed { why: "Your user is not allowed to add a camera to this computer. Nothing has changed." }
+        .Code { code: 127 } => Making.Failed { why: "The password was not accepted, or your user cannot add a camera to this computer. Nothing has changed." }
         _ => Making.Failed { why: "It stopped before the end. Try again." }
     }
 }

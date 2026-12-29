@@ -24,6 +24,8 @@ priv const LOOK: u64 = 200_000_000
 priv fn explain_curl(code: u8) -> str {
     match code {
         22 | 63 | 78 => "the server of its author does not have it now: try again later"
+        28 => "the server of its author takes too long to answer: try again later"
+        35 | 60 => "the connection was not safe, so nothing was taken: look at the date of this computer and at your network"
         5 | 6 | 7 => "there is no connection to the server of its author: look at your network"
         _ => "the connection was cut: try again"
     }
