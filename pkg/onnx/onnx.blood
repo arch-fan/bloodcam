@@ -1,0 +1,212 @@
+/// Reads an ONNX file: the operations of a network, its weights, and what the file says of itself. What
+/// each operation does is for whoever runs them.
+namespace onnx
+
+/// Why a file cannot be read.
+@derive(Eq, Show)
+pub struct Error { pub doing: str, pub message: str }
+
+priv fn bad(doing: str, message: str) -> Error { Error { doing: doing.clone(), message: message.clone() } }
+
+/// Numbers of a model. Only one of `floats` and `ints` is used.
+pub struct Tensor { pub dims: Vec<u64> = [], pub floats: Vec<f32> = [], pub ints: Vec<i64> = [] }
+
+priv struct Attribute {
+    name: str = ""
+    float: f32 = 0.0
+    int: i64 = 0
+    text: str = ""
+    ints: Vec<i64> = []
+    tensor: Tensor = Tensor {}
+}
+
+/// An operation, with the names of what it takes and of what it gives. Its attributes are read with
+/// [[Attributes]].
+pub struct Node { pub op: str = "", pub inputs: Vec<str> = [], pub outputs: Vec<str> = [], priv attributes: Vec<Attribute> = [] }
+
+/// A model as it is in its file: the operations in order, the weights, and what its authors say of it.
+pub struct Model { pub nodes: Vec<Node> = [], pub metadata: Map<str, str> = Map.new(), priv weights: Map<str, Tensor> = Map.new() }
+
+priv const FLOAT32: i64 = 1
+priv const INT64: i64 = 7
+
+priv fn read_tensor(data: [u8], move r: proto.Reader, mut name: str) -> Tensor fails { proto.Error, Error } {
+    let out = Tensor {}
+    let kind: i64 = 0
+    let raw: Option<proto.Field> = .None
+    while r.next(data)? is .Some(f) {
+        match f.number() {
+            1 => r.read_repeated_int64(data, f, mut out.ints)?
+            2 => { kind = r.int64(data, f)? }
+            4 => r.read_repeated_float(data, f, mut out.floats)?
+            8 => { name = r.string(data, f)? }
+            9 => { raw = .Some(f) }
+            _ => {}
+        }
+    }
+    out.dims = [d.to_u64() for d in out.ints]
+    out.ints.clear()
+    let bytes: [u8] = if raw is .Some(f) { r.bytes_view(data, f)? } else { [] }
+    if kind == FLOAT32 {
+        out.floats.reserve(bytes.len() / 4)
+        for i in 0..bytes.len() / 4 { out.floats.push(std.f32.from_bits(std.bytes.load_u32_le(bytes, i * 4))) }
+    } else if kind == INT64 {
+        for i in 0..bytes.len() / 8 { out.ints.push(std.bytes.load_u64_le(bytes, i * 8).to_i64()) }
+    } else {
+        fail bad("reading $name", "numbers of type $kind, but only 32-bit floats and 64-bit integers are supported")
+    }
+    out
+}
+
+priv fn read_attribute(data: [u8], move r: proto.Reader) -> Attribute fails { proto.Error, Error } {
+    let out = Attribute {}
+    while r.next(data)? is .Some(f) {
+        match f.number() {
+            1 => { out.name = r.string(data, f)? }
+            2 => { out.float = r.float(data, f)? }
+            3 => { out.int = r.int64(data, f)? }
+            4 => { out.text = r.string(data, f)? }
+            5 => {
+                let name = ""
+                out.tensor = read_tensor(data, r.child(data, f)?, mut name)?
+            }
+            8 => r.read_repeated_int64(data, f, mut out.ints)?
+            _ => {}
+        }
+    }
+    out
+}
+
+priv fn read_node(data: [u8], move r: proto.Reader) -> Node fails { proto.Error, Error } {
+    let out = Node {}
+    while r.next(data)? is .Some(f) {
+        match f.number() {
+            1 => out.inputs.push(r.string(data, f)?)
+            2 => out.outputs.push(r.string(data, f)?)
+            4 => { out.op = r.string(data, f)? }
+            5 => out.attributes.push(read_attribute(data, r.child(data, f)?)?)
+            _ => {}
+        }
+    }
+    out
+}
+
+priv fn read_graph(data: [u8], move r: proto.Reader, mut out: Model) fails { proto.Error, Error } {
+    while r.next(data)? is .Some(f) {
+        match f.number() {
+            1 => out.nodes.push(read_node(data, r.child(data, f)?)?)
+            5 => {
+                let name = ""
+                let tensor = read_tensor(data, r.child(data, f)?, mut name)?
+                out.weights.insert(name, tensor)
+            }
+            _ => {}
+        }
+    }
+}
+
+priv fn read_fact(data: [u8], move r: proto.Reader, mut out: Model) fails { proto.Error } {
+    let (name, value) = ("", "")
+    while r.next(data)? is .Some(f) {
+        match f.number() {
+            1 => { name = r.string(data, f)? }
+            2 => { value = r.string(data, f)? }
+            _ => {}
+        }
+    }
+    out.metadata.insert(name, value)
+}
+
+/// Reads the bytes of an `.onnx` file.
+pub fn Model.read(data: [u8]) -> Model fails { Error } {
+    let out = Model {}
+    try {
+        let r = proto.Reader.new(data, proto.Options { max_message_bytes: 1_073_741_824 })?
+        while r.next(data)? is .Some(f) {
+            match f.number() {
+                7 => read_graph(data, r.child(data, f)?, mut out)?
+                14 => read_fact(data, r.child(data, f)?, mut out)?
+                _ => {}
+            }
+        }
+    } catch {
+        proto.Error { .. } => fail bad("reading the model", "the file is not an ONNX model, or it is cut")
+        e => fail e
+    }
+    if out.nodes.len() == 0 { fail bad("reading the model", "the file has no graph: it is not an ONNX model") }
+    out
+}
+
+/// The numbers called `name`, if the file has them: a weight, or what a `Constant` gives.
+pub fn Model.tensor(m: Model, name: str) -> Option<view Tensor> {
+    if m.weights.get_view(name) is .Some(t) { return .Some(t) }
+    if m.maker(name) is .Some(n) && n.op == "Constant" && find(n, "value") is .Some(i) { return .Some(n.attributes[i].tensor) }
+    .None
+}
+
+/// The operation that gives `output`. It is the way to a weight whose own name is only a number: it is
+/// one of the `inputs` of an operation, and what that one gives has a name of the network.
+pub fn Model.maker(m: Model, output: str) -> Option<view Node> {
+    for n in m.nodes { if n.outputs.contains(output) { return .Some(n) } }
+    .None
+}
+
+/// A type that an attribute of a node can have.
+priv trait FromAttribute {
+    /// The attribute `name` of `n`, or `otherwise` when the file leaves it out.
+    fn pick(n: Node, name: str, otherwise: Self) -> Self
+}
+
+priv fn find(n: Node, name: str) -> Option<u64> {
+    for i in 0..n.attributes.len() {
+        if n.attributes[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+impl FromAttribute for i64 {
+    fn pick(n: Node, name: str, otherwise: Self) -> Self { if find(n, name) is .Some(i) { n.attributes[i].int } else { otherwise } }
+}
+
+impl FromAttribute for f32 {
+    fn pick(n: Node, name: str, otherwise: Self) -> Self { if find(n, name) is .Some(i) { n.attributes[i].float } else { otherwise } }
+}
+
+impl FromAttribute for str {
+    fn pick(n: Node, name: str, otherwise: Self) -> Self { if find(n, name) is .Some(i) { n.attributes[i].text.clone() } else { otherwise.clone() } }
+}
+
+impl FromAttribute for Vec<i64> {
+    fn pick(n: Node, name: str, otherwise: Self) -> Self { if find(n, name) is .Some(i) { n.attributes[i].ints.clone() } else { otherwise.clone() } }
+}
+
+/// The attributes of an operation, as a struct with a field for each one. The default of a field is
+/// what ONNX says that the attribute is worth when a file leaves it out.
+@deriver(onnx.derive_attributes, uses: [onnx.FromAttribute])
+pub trait Attributes {
+    fn read(defaults: Self, n: Node) -> Self
+}
+
+/// Fills each field with the attribute of its name.
+@budget(max_steps: 500000)
+pub fn derive_attributes(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    let std.meta.DefShape.Struct { .. } = info.shape else {
+        fail std.meta.Refused { field: "", reason: "onnx.Attributes can only be derived for a struct" }
+    }
+    let b = std.meta.builder(s)
+    let source = std.meta.declared_use(s, "onnx.FromAttribute")?
+    let defaults = std.meta.param(mut b, 0)
+    let node = std.meta.param(mut b, 1)
+    let inits: Vec<std.meta.FieldInit> = []
+    for f in s.fields() {
+        if f.default is std.meta.Default.Required {
+            fail std.meta.Refused { field: f.name.clone(), reason: "an attribute needs the default that ONNX gives it" }
+        }
+        let name = std.meta.str_lit(mut b, f.name)
+        let field = f.name.clone()
+        inits.push(std.meta.FieldInit { name: f.name.clone(), value: quote { $source.pick($node, $name, $defaults.$field) } })
+    }
+    let body = std.meta.quote_record(mut b, s.target, inits)
+    std.meta.emit(b, [std.meta.ImplFn { name: "read", overflow: .Default, body }])
+}

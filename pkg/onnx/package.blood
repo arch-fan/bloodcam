@@ -1,0 +1,6 @@
+/// `onnx`: reads the file in which the authors of a network publish it.
+Package {
+    name: "onnx"
+    caps: []
+    deps: [Dep { name: "proto", source: .Blood }]
+}

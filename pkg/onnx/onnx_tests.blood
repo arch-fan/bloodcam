@@ -1,0 +1,139 @@
+namespace onnx
+
+/// Numbers with a name, as a file has them: `raw` writes the bytes of the numbers, and not a list of them.
+priv fn write_floats(name: str, dims: [i64], values: [f32], raw: bool) -> Vec<u8> {
+    let w = proto.Writer.new()
+    w.packed_int64(1, dims)
+    w.int64(2, FLOAT32)
+    if raw {
+        let bytes = std.bytes.Bytes.new()
+        for x in values { bytes.push_u32_le(x.to_bits()) }
+        w.bytes(9, bytes)
+    } else {
+        w.packed_float(4, values)
+    }
+    w.string(8, name)
+    w.finish()
+}
+
+priv fn write_ints(name: str, values: [i64]) -> Vec<u8> {
+    let bytes = std.bytes.Bytes.new()
+    for x in values { bytes.push_u64_le(x.to_u64()) }
+    let w = proto.Writer.new()
+    w.packed_int64(1, [values.len().to_i64()])
+    w.int64(2, INT64)
+    w.string(8, name)
+    w.bytes(9, bytes)
+    w.finish()
+}
+
+priv fn write_node(op: str, inputs: [str], output: str, attributes: [Vec<u8>]) -> Vec<u8> {
+    let w = proto.Writer.new()
+    for i in inputs { w.string(1, i) }
+    w.string(2, output)
+    w.string(4, op)
+    for a in attributes { w.message(5, a) }
+    w.finish()
+}
+
+/// A file with a convolution, a constant, two weights and a fact.
+priv fn write_model() -> Vec<u8> {
+    let strides = proto.Writer.new()
+    strides.string(1, "strides")
+    strides.packed_int64(8, [2, 3])
+    let alpha = proto.Writer.new()
+    alpha.string(1, "alpha")
+    alpha.float(2, 0.25)
+    let value = proto.Writer.new()
+    value.string(1, "value")
+    value.message(5, write_ints("", [1, -2, 9000000000]))
+    let graph = proto.Writer.new()
+    graph.message(1, write_node("Conv", ["x", "w", "b"], "y", [strides.finish(), alpha.finish()]))
+    graph.message(1, write_node("Constant", [], "shape", [value.finish()]))
+    graph.message(5, write_floats("w", [2, 3], [1.0, -2.0, 0.5, 4.0, 5.0, 6.0], true))
+    graph.message(5, write_floats("b", [2], [0.125, -8.0], false))
+    let fact = proto.Writer.new()
+    fact.string(1, "blocks")
+    fact.string(2, "8")
+    let w = proto.Writer.new()
+    w.int64(1, 8)
+    w.message(7, graph.finish())
+    w.message(14, fact.finish())
+    w.finish()
+}
+
+@derive(Attributes)
+priv struct Sample { strides: Vec<i64> = [1, 1], alpha: f32 = 0.5, group: i64 = 1, mode: str = "nearest" }
+
+test "a file gives its operations, its weights and its facts" {
+    let m = Model.read(write_model())?
+    assert [n.op.clone() for n in m.nodes] == ["Conv", "Constant"]
+    assert m.nodes[0].inputs == ["x", "w", "b"]
+    assert m.metadata.get("blocks")? == "8"
+    let .Some(w) = m.tensor("w") else { fail std.NotFound {} }
+    assert w.dims == [2, 3]
+    assert w.floats == [1.0, -2.0, 0.5, 4.0, 5.0, 6.0]
+    let .Some(b) = m.tensor("b") else { fail std.NotFound {} }
+    assert b.floats == [0.125, -8.0]
+    // What a Constant gives is found as a weight, also with numbers that do not fit in 32 bits.
+    let .Some(shape) = m.tensor("shape") else { fail std.NotFound {} }
+    assert shape.ints == [1, -2, 9000000000]
+    assert m.tensor("x") is .None
+}
+
+test "an attribute that the file leaves out is worth what ONNX says" {
+    let m = Model.read(write_model())?
+    let a = Attributes.read(Sample {}, m.nodes[0])
+    assert a.strides == [2, 3] && a.alpha == 0.25
+    assert a.group == 1 && a.mode == "nearest"
+}
+
+test "the maker of a value is the operation that gives it" {
+    let m = Model.read(write_model())?
+    assert m.maker("y") is .Some(n) && n.op == "Conv"
+    assert m.maker("w") is .None
+}
+
+test "a file that is cut anywhere is refused or read, and never stops the program" {
+    let whole = write_model()
+    let refused: u64 = 0
+    for n in 0..whole.len() {
+        if (try Model.read(whole.view_of()[0..n])) is .Err(e) {
+            assert e.doing == "reading the model"
+            refused += 1
+        }
+    }
+    // Only the cut between the graph and the fact leaves a whole model.
+    assert refused == whole.len() - 1
+}
+
+test "a file with a byte that is wrong never stops the program" (seed: u64) {
+    let bytes = write_model()
+    let r = std.rand.seeded(seed)
+    for _ in 0..200 {
+        let at = r.below(bytes.len())
+        let old = bytes[at]
+        bytes[at] = r.below(256).to_u8()
+        let _ = try Model.read(bytes)
+        bytes[at] = old
+    }
+    assert (try Model.read(bytes)).is_ok()
+}
+
+test "what is not a model says so" {
+    for text in ["", "<!doctype html><title>404</title>", "version https://git-lfs.github.com/spec/v1\n"] {
+        assert (try Model.read(std.bytes.of_str(text))) is .Err(_)
+    }
+}
+
+test "numbers of a type that is not known are refused with their name" {
+    let half = proto.Writer.new()
+    half.int64(2, 10)
+    half.string(8, "w16")
+    let graph = proto.Writer.new()
+    graph.message(5, half.finish())
+    let w = proto.Writer.new()
+    w.message(7, graph.finish())
+    let .Err(e) = try Model.read(w.finish()) else { fail std.NotFound {} }
+    assert e.doing == "reading w16"
+}
