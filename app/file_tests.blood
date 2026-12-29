@@ -4,6 +4,7 @@ namespace bloodcam
 priv fn all_choices(text: str) -> Choices {
     Choices {
         camera: .Some(text.clone())
+        camera_off: .Some(true)
         mode: .Some("1280x720@30")
         background: .Some(.Image)
         blur: .Some(73)

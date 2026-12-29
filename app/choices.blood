@@ -40,6 +40,8 @@ const LIMIT: u64 = 24
 pub struct Choices {
     @cli.Command(short: "c", help: "The camera, as a path or a part of its name")
     camera: Option<str> = .None
+    @cli.Command(help: "Leaves the camera off: the other programs get a dark picture")
+    camera_off: Option<bool> = .None
     @cli.Command(short: "m", help: "Its size and rate, such as 1280x720 or 1920x1080@30")
     mode: Option<str> = .None
     @cli.Command(short: "b", help: "What is put behind the person")

@@ -27,6 +27,9 @@ struct Engines {
     models: Vec<str>
 }
 
+/// The engine that has to run a model, and what the user has to know of that choice.
+struct Pick { engine: rvm.Engine, model: onnx.Model, note: str }
+
 /// The engines to choose from. The processor is only there when nothing else is.
 fn find_engines() -> Vec<rvm.Engine> needs { rvm.Native, std.sys.Fs } {
     let all = rvm.engines()
@@ -79,9 +82,8 @@ fn read_model(path: str) -> onnx.Model needs { std.sys.Fs } fails { Problem } {
     onnx.Model.read(bytes) catch { e => fail problem("${e.doing}: ${e.message}: use rvm_mobilenetv3_fp32.onnx") }
 }
 
-/// The scene for `eye` and a camera, on the engine that has to run it, and what the user has to know of
-/// that choice.
-fn Engines.open(mut e: Engines, camera: v4l2.Camera, eye: Eye) -> (Scene, str) needs { rvm.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Problem, rvm.Error, wgpu.Error } {
+/// The engine for `eye` and a camera, which does not have to be on.
+fn Engines.choose(mut e: Engines, camera: v4l2.Camera, eye: Eye) -> Pick needs { rvm.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Problem } {
     let path = pick_model(e.models, eye.model)?
     let model = read_model(path)?
     let left = [x.clone() for x in e.all if !e.trouble.failed.contains(x.id)]
@@ -101,10 +103,10 @@ fn Engines.open(mut e: Engines, camera: v4l2.Camera, eye: Eye) -> (Scene, str) n
             which = best(left, ms, camera.mode.fps(), wanted == FAST)
         }
     }
-    let engine = left[which]
+    let engine = left[which].clone()
     if engine.kind == .Software { note = "There is no GPU with a Vulkan driver, so the processor does its work, and it is slow." }
     e.trouble.now = engine.id.clone()
-    (Scene.open(engine, model, camera.mode, camera.row_bytes, camera.bytes, camera.colors, eye.framing)?, note)
+    Pick { engine: move engine, model: move model, note }
 }
 
 /// The time of a picture on each engine: the one in the file, or a new one.

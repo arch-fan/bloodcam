@@ -229,8 +229,8 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
     let p = Panel { choices, gallery: pictures.clone(), models: models.clone(), todo: Todo { look: true } }
     std.sync.Shared.with_mutex(board) { mut b =>
         b.watched = true
-        // It would be the last one of the window before.
-        b.fresh = false
+        // Any other one would be the last one of the window before.
+        b.fresh = b.still
     }
     ring(bells.camera)
     defer {
@@ -273,15 +273,21 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
                 let fresh = b.fresh
                 if fresh {
                     b.fresh = false
-                    p.picture_width = b.width
-                    p.picture_height = b.height
-                    std.mem.swap(mut p.pixels, mut b.preview)
+                    if !b.preview.is_empty() {
+                        p.picture_width = b.width
+                        p.picture_height = b.height
+                    }
+                    if b.still { p.pixels = b.preview.clone() } else { std.mem.swap(mut p.pixels, mut b.preview) }
                 }
                 (fresh, std.mem.replace(mut b.thumbnails, []))
             }
             // Without the lock, because the worker does not have to wait for this.
             let _ = r.with_window(ui.app.MAIN) { mut w =>
-                if fresh { p.picture = w.replace_image(p.picture, p.pixels, p.picture_width.to_u64(), p.picture_height.to_u64()) }
+                if fresh && !p.pixels.is_empty() { p.picture = w.replace_image(p.picture, p.pixels, p.picture_width.to_u64(), p.picture_height.to_u64()) }
+                if fresh && p.pixels.is_empty() && !p.picture.is_none() {
+                    w.release_image(p.picture)
+                    p.picture = ui.ImageId.none()
+                }
                 if icon is .Some(i) && p.icon.is_none() { p.icon = w.upload_image(i.pixels, i.w.to_u64(), i.h.to_u64()) }
                 for t in small { if p.receive(t) { p.thumbnails.insert(t.path.clone(), w.upload_image(t.pixels, THUMBNAIL_WIDTH.to_u64(), THUMBNAIL_HEIGHT.to_u64())) } }
             }
