@@ -21,7 +21,7 @@
   </developer>
   <screenshots>
     <screenshot type="default">
-      <caption>The picture of the camera, with the settings of the camera and the microphone</caption>
+      <caption>The picture that the others see, and the bar with the camera, the microphone, the background and the noise</caption>
       <image>https://raw.githubusercontent.com/arch-fan/bloodcam/main/assets/window.webp</image>
     </screenshot>
   </screenshots>

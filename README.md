@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <img src="assets/window.webp" alt="The window: the picture of the camera, and beside it a card for the camera and another for the microphone" width="860">
+  <img src="assets/window.webp" alt="The window: the picture that the others see, and under it a bar with the camera, the microphone, the background, the noise and the button that freezes. The options of the background are open over the picture" width="860">
 </p>
 
 It gives Meet, OBS and any other program a virtual camera and a virtual microphone. All the work is done on
@@ -25,7 +25,7 @@ your computer.
 - **Microphone.** Leave the noise around you out of the call. There are three levels, Light, Good and Best:
   each one sounds better and works more than the one before. It runs on the processor.
 - **Off and frozen.** Turn the camera or the microphone off, each one alone, and the call goes on with a dark
-  picture or with silence. Freeze the picture, and the others go on seeing the last one.
+  picture or with silence. Freeze the picture, also with the key F, and the others go on seeing the last one.
 - **At rest.** When you close the window and no program uses the camera, the real one is turned off, with its
   light, and the GPU is left free. When nobody listens, the microphone is not read. Both come back by
   themselves, so there is no need to quit Bloodcam to save battery.

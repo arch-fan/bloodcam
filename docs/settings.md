@@ -76,7 +76,7 @@ The [example of the README](../README.md#settings) installs the program and writ
 
 ## Pictures
 
-In the window, **Picture** and **+ Add** open the file chooser of your desktop. What you add is copied to
+In **Background**, **Picture** and **+ Add** open the file chooser of your desktop. What you add is copied to
 `~/.local/share/bloodcam/images`, so it stays when you move or delete the original. In file systems that
 can share blocks, such as btrfs and XFS, the copy takes no space. **Remove picture** deletes that copy, and
 never the original. The pictures of `images` are used from where they are, and cannot be removed there.
@@ -95,7 +95,7 @@ these are other ones if you have set `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_D
 | `~/.local/share/bloodcam` | The pictures that you add, and the models that you download |
 | `~/.cache/bloodcam` | How fast each engine is. It is made again if you delete it |
 
-In the package of Fedora, **Start with your session** writes `~/.config/autostart/bloodcam.desktop`.
+In the package of Fedora, **Start with your session**, in **Settings**, writes `~/.config/autostart/bloodcam.desktop`.
 
 ## The virtual camera on Fedora
 
@@ -108,7 +108,7 @@ A virtual camera needs the driver `v4l2loopback`, which Fedora does not have. Th
 4. It turns on `bloodcam-camera.service`, which adds the camera in each start of the computer.
 
 With Secure Boot, it also asks the computer to accept the key with which that driver is signed. It does so in the next
-start, on a blue screen, if you say yes there. The window has the steps.
+start, on a blue screen, if you say yes there. The steps are in **Camera**.
 
 What it says is in the journal: `journalctl -t bloodcam-camera`.
 
