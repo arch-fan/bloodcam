@@ -89,4 +89,4 @@ pub fn mark<Msg>(mut v: ui.View<Msg>, key: str, tone: Tone, now: bool = false) {
     v.decorative()
 }
 
-priv fn at(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
+fn at(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }

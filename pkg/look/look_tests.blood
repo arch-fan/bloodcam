@@ -62,7 +62,7 @@ test "the controls work with the keyboard" {
     press(mut p, mut w, mut sh, .Escape)
     assert !p.open
     press(mut p, mut w, mut sh, .Enter)
-    press(mut p, mut w, mut sh, .Tab)
+    w.input_with(mut p, .Focus { id: row_of(page.child("list"), 0) }, draw, on)
     press(mut p, mut w, mut sh, .Enter)
     assert !p.open && p.chosen == 0
 
@@ -84,4 +84,22 @@ test "the drop is round below and has a tip" {
     assert light(0.0, 0.02) is .Some(_) && light(0.1, 0.02) is .None
     assert light(0.3, 0.65) is .Some(_) && light(0.36, 0.65) is .None
     assert light(0.0, 0.99) is .Some(_) && light(0.2, 0.99) is .None
+}
+
+priv fn draw_tool(p: Page, mut v: ui.View<Msg>) {
+    v.row("bar", ui.Box {}) { mut v => tool(mut v, "tool", Tool { icon: .Camera, name: "Camera", word: if p.open { "On" } else { "Off" }, on: .Some(p.open), words: false }, ui.Size { w: 72.0, h: SHORT }, .Some(Msg.Toggle), .Some(Msg.Press)) }
+}
+
+test "a button of the bar says its name, whether it is on and how it is" {
+    let p = Page {}
+    let w = ui.Scene.open<Msg>(64, 320.0, 100.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(p, mut sh, ui.OutlineText {}, draw_tool)
+    let key = ui.key("bar").child("tool")
+    let action = key.child("main").child("action")
+    assert w.a11y.speak(action) == "Camera, switch, Off" && w.a11y.speak(key.child("more").child("action")) == "Camera: options, button"
+    w.input_with(mut p, .Focus { id: action }, draw_tool, on)
+    w.input_with(mut p, .Key { key: .Enter }, draw_tool, on)
+    let _ = w.step_with(p, mut sh, ui.OutlineText {}, draw_tool)
+    assert w.a11y.speak(action) == "Camera, switch, On, checked"
 }

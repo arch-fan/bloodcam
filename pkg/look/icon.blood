@@ -1,0 +1,66 @@
+/// The drawings of the window. They are not letters of a font, because each computer has another one.
+namespace look
+
+@derive(Copy, Eq)
+pub enum Icon { Camera, Microphone, Background, Noise, Freeze, Settings, Close }
+
+/// How wide and high is each one.
+const ICON: f32 = 20.0
+
+/// One of them. What is `off` is crossed out, for it to be seen also where there is no room for its words.
+pub fn icon<Msg>(mut v: ui.View<Msg>, key: str, what: Icon, ink: ui.Color, off: bool = false) {
+    v.canvas_static(key, ui.Size { w: ICON, h: ICON }) { mut c =>
+        sketch(mut c, what, ink)
+        if off {
+            // The dark one leaves a gap at both sides of the other one.
+            c.line(at(3.0, 2.0), at(18.0, 17.0), ui.canvas.StrokeStyle { width: 5.0, ink: RAISED })
+            c.line(at(2.5, 2.5), at(17.5, 17.5), ui.canvas.StrokeStyle { width: 1.8, ink, caps: ui.CAP_ROUND })
+        }
+    }
+    v.decorative()
+}
+
+priv fn sketch(mut c: ui.canvas.Ctx, what: Icon, ink: ui.Color) {
+    let thin = ui.canvas.StrokeStyle { width: 1.6, ink, caps: ui.CAP_ROUND }
+    match what {
+        .Camera => {
+            // A box with round corners: the edges, and what is between them.
+            for y in [6.5f32, 13.5] { c.line(at(3.5, y), at(10.5, y), ui.canvas.StrokeStyle { width: 5.0, ..thin }) }
+            c.line(at(1.0, 10.0), at(13.0, 10.0), ui.canvas.StrokeStyle { width: 7.0, ink })
+            c.tri_solid(at(13.0, 10.0), at(19.0, 5.5), at(19.0, 14.5), ink, 0)
+        }
+        .Microphone => {
+            c.line(at(10.0, 4.5), at(10.0, 9.5), ui.canvas.StrokeStyle { width: 6.0, ..thin })
+            c.arc(at(10.0, 9.5), 5.6, 0.0, 3.1416, thin)
+            c.line(at(10.0, 15.1), at(10.0, 18.2), thin)
+        }
+        // Somebody in front of something that can be another thing.
+        .Background => {
+            c.line(at(10.0, 6.99), at(10.0, 7.01), ui.canvas.StrokeStyle { width: 6.8, ..thin })
+            c.line(at(8.0, 14.6), at(12.0, 14.6), ui.canvas.StrokeStyle { width: 4.4, ..thin })
+            c.line(at(5.6, 16.0), at(14.4, 16.0), ui.canvas.StrokeStyle { width: 3.6, ..thin })
+            let dash = ui.canvas.StrokeStyle { width: 1.2, ink }
+            for i in 0..5 {
+                let from = 1.0 + i.to_f32() * 4.0
+                for side in [1.0f32, 19.0] {
+                    c.line(at(from, side), at(from + 2.0, side), dash)
+                    c.line(at(side, from), at(side, from + 2.0), dash)
+                }
+            }
+        }
+        .Noise => for (x, h) in [(2.0f32, 2.0f32), (6.0, 5.0), (10.0, 8.0), (14.0, 4.0), (18.0, 2.0)] { c.line(at(x, 10.0 - h), at(x, 10.0 + h), ui.canvas.StrokeStyle { width: 1.8, ..thin }) }
+        .Freeze => for i in 0..6 {
+            let turn = i.to_f32() * 1.0472
+            c.line(around(turn, 0.0), around(turn, 8.2), thin)
+            for side in [-0.42f32, 0.42] { c.line(around(turn, 5.0), around(turn + side, 7.6), thin) }
+        }
+        .Settings => {
+            c.arc(at(10.0, 10.0), 4.9, 0.0, 6.2832, ui.canvas.StrokeStyle { width: 2.8, ink })
+            for i in 0..8 { c.line(around(i.to_f32() * 0.7854, 5.8), around(i.to_f32() * 0.7854, 9.0), ui.canvas.StrokeStyle { width: 3.2, ink }) }
+        }
+        .Close => for (from, to) in [(5.0f32, 15.0f32), (15.0, 5.0)] { c.line(at(from, 5.0), at(to, 15.0), ui.canvas.StrokeStyle { width: 1.8, ..thin }) }
+    }
+}
+
+/// `far` from the middle of a drawing, `turn` radians from the top.
+priv fn around(turn: f32, far: f32) -> ui.canvas.Pt { at(10.0 + std.f32.sin(turn) * far, 10.0 - std.f32.cos(turn) * far) }

@@ -70,27 +70,34 @@ pub fn progress<Msg>(mut v: ui.View<Msg>, key: str, line: str, part: Option<f32>
             v.describe_live_polite()
             if part is .Some(x) { v.text("much", "${std.f32.floor(ui.clamp01(x) * 100.0).to_u64()} %", v.style(ui.Style { font: ui.Font.sized(12.0, STRONG), color: .Some(INK) })) }
         }
-        let .Some(x) = part else { return }
-        let done = std.f32.max(ui.clamp01(x), 0.001)
-        let rail = v.style(ui.Style { corners: .Capsule, bg: .Some(LINE), clip_children: true })
-        v.grid("rail", ui.Box { h: .Fixed { pt: 6.0 }, style: rail }, [.Fr { n: done }, .Fr { n: 1.0 - done + 0.001 }]) { mut v =>
-            v.rect("done", ui.Box { h: .Fixed { pt: 6.0 }, style: v.style(ui.Style { corners: .Capsule, gradient: .Some(ui.Gradient { from: ui.Color.from_rgb(0x9c1026, 1.0), to: RED }) }) })
-            v.spacer("rest", .Fill, .Fixed { pt: 6.0 })
-        }
-        v.describe_range(ui.clamp01(x) * 100.0, 0.0, 100.0)
+        if part is .Some(x) { rail(mut v, "rail", x) }
     }
 }
 
-/// Something that the user has to know, with what solves it when there is something.
-pub fn notice<Msg>(mut v: ui.View<Msg>, key: str, tone: Tone, text: str, move action: Option<(str, Msg)> = .None) {
+priv fn rail<Msg>(mut v: ui.View<Msg>, key: str, part: f32) {
+    let done = std.f32.max(ui.clamp01(part), 0.001)
+    let style = v.style(ui.Style { corners: .Capsule, bg: .Some(LINE), clip_children: true })
+    v.grid(key, ui.Box { h: .Fixed { pt: 6.0 }, style }, [.Fr { n: done }, .Fr { n: 1.0 - done + 0.001 }]) { mut v =>
+        v.rect("done", ui.Box { h: .Fixed { pt: 6.0 }, style: v.style(ui.Style { corners: .Capsule, gradient: .Some(ui.Gradient { from: ui.Color.from_rgb(0x9c1026, 1.0), to: RED }) }) })
+        v.spacer("rest", .Fill, .Fixed { pt: 6.0 })
+    }
+    v.describe_range(ui.clamp01(part) * 100.0, 0.0, 100.0)
+}
+
+/// Something that the user has to know, with what solves it when there is something. In a place that is `wide` that
+/// goes beside the words, and not under them. When it is about something that takes long, `part` is how much is done.
+pub fn notice<Msg>(mut v: ui.View<Msg>, key: str, tone: Tone, text: str, move action: Option<(str, Msg)> = .None, wide: bool = false, part: Option<f32> = .None) {
     let style = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(CARD, tone.color(), 0.07)), radius: ROUND, border_w: 1.0, border: .Some(ui.Color.over_srgb(CARD, tone.color(), 0.4)) })
-    v.row(key, ui.Box { gap: 10.0, pad: ui.Insets.all(10.0), style }) { mut v =>
+    let (under, beside): (Option<(str, Msg)>, Option<(str, Msg)>) = if wide { (.None, move action) } else { (move action, .None) }
+    v.row(key, ui.Box { gap: 10.0, pad: ui.Insets.all(10.0), align: if wide { .Center } else { .Start }, style }) { mut v =>
         mark(mut v, "mark", tone)
         v.col("words", ui.Box { gap: 10.0 }) { mut v =>
             v.text_box("text", text, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(12.0, TEXT), color: .Some(INK) }))
             v.describe_live_polite()
-            if move action is .Some((label, msg)) { button(mut v, "action", label, move msg) }
+            if part is .Some(x) { rail(mut v, "rail", x) }
+            if move under is .Some((label, msg)) { button(mut v, "action", label, move msg) }
         }
+        if move beside is .Some((label, msg)) { button(mut v, "action", label, move msg) }
     }
 }
 
@@ -134,6 +141,9 @@ pub fn segments<Msg>(mut v: ui.View<Msg>, key: str, words: [str], at: u64, width
         }
     }
 }
+
+/// The id of the word `i` of some [[segments]].
+pub fn word_of(segments: ui.Id, i: u64) -> ui.Id { segments.index(i).child("word") }
 
 /// How far the hand of a slider can go.
 @derive(Copy)

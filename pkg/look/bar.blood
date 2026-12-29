@@ -1,0 +1,138 @@
+/// The bar of a call: buttons that say how something is, and the panels that they open over what is above.
+namespace look
+
+/// How high is a button of the bar with its words, and without them.
+pub const TALL: f32 = 56.0
+pub const SHORT: f32 = 44.0
+/// How wide is the part that opens the panel.
+pub const MORE: f32 = 28.0
+
+/// Something of the bar, and how it is now.
+pub struct Tool {
+    icon: Icon
+    name: str
+    /// How it is, in one or two words, with its `tone`.
+    word: str = ""
+    tone: Tone = Tone.Calm
+    /// Whether it is on, for what can be turned on and off. What is off is crossed out.
+    on: Option<bool> = Option.None
+    /// Whether its panel is open.
+    open: bool = false
+    /// Whether there is room for the name and for the word.
+    words: bool = true
+}
+
+/// A button of the bar, as large as `size`. The whole of it does `press`, or it cannot be used when that is nothing. With
+/// `more` it has another part, that opens its panel.
+pub fn tool<Msg>(mut v: ui.View<Msg>, key: str, t: Tool, size: ui.Size, move press: Option<Msg>, move more: Option<Msg> = .None) {
+    let calm = ui.Style { radius: 8.0, border_w: 1.0, bg: .Some(RAISED), border: .Some(RIM) }
+    let style = v.style(if t.open { ui.Style { gradient: .Some(GLOW), border: .Some(RED), ..calm } } else { calm })
+    let used = press is .Some(_)
+    let ink = if !used { FAINT } else if t.on == .Some(false) { SOFT } else { INK }
+    v.row(key, ui.Box { align: .Center, style, ..ui.Box.fixed(size.w, size.h) }) { mut v =>
+        v.stack("main", ui.Box.fill()) { mut v =>
+            if move press is .Some(msg) {
+                v.button_box("action", t.name, .Fill, .Fill, v.style(unseen(v.scope_id())), move msg)
+                if t.on is .Some(on) { v.describe_switch(on) }
+                v.describe(if t.open && more is .None { ui.EXPANDED } else { 0 }, t.word)
+            }
+            v.row("face", ui.Box { gap: 8.0, align: .Center, justify: if t.words { .Start } else { .Center }, pad: if t.words { ui.Insets { left: 12.0, top: 0.0, right: 0.0, bottom: 0.0 } } else { ui.Insets.zero() }, ..ui.Box.fill() }) { mut v =>
+                if used { v.decorative() } else { v.describe(ui.DISABLED, t.name) }
+                v.stack("icon", ui.Box.fixed(ICON, ICON)) { mut v =>
+                    icon(mut v, "drawing", t.icon, ink, t.on == .Some(false))
+                    // Without words, only this says that it does not go well.
+                    if !t.words && (t.tone == .Care || t.tone == .Bad) {
+                        v.row("dot", ui.Box { justify: .End, ..ui.Box.fill() }) { mut v => v.rect("point", ui.Box { style: v.style(ui.Style { corners: .Circle, bg: .Some(t.tone.color()), border_w: 1.5, border: .Some(RAISED) }), ..ui.Box.fixed(9.0, 9.0) }) }
+                    }
+                }
+                if t.words {
+                    v.col("words", ui.Box { gap: 3.0 }) { mut v =>
+                        v.text("name", t.name, v.style(ui.Style { font: ui.Font.sized(13.0, STRONG), color: .Some(if used { INK } else { FAINT }) }))
+                        if t.word != "" { v.text("word", t.word, v.style(ui.Style { font: ui.Font.sized(11.5, TEXT), color: .Some(if used { t.tone.color() } else { FAINT }) })) }
+                    }
+                }
+            }
+        }
+        let .Some(msg) = more else { return }
+        v.rect("line", ui.Box { style: v.style(ui.Style { bg: .Some(RIM) }), ..ui.Box.fixed(1.0, size.h - 20.0) })
+        v.stack("more", ui.Box { w: .Fixed { pt: MORE }, h: .Fill }) { mut v =>
+            v.button_box("action", "${t.name}: options", .Fill, .Fill, v.style(unseen(v.scope_id())), move msg)
+            v.describe(if t.open { ui.EXPANDED } else { 0 }, "")
+            v.row("face", ui.Box { align: .Center, justify: .Center, ..ui.Box.fill() }) { mut v =>
+                v.decorative()
+                arrow(mut v, "arrow", !t.open)
+            }
+        }
+    }
+}
+
+/// The part of a button that is pressed, under what is seen of it: the "action" of `scope`. Its words are for the screen
+/// reader.
+priv fn unseen(scope: ui.Id) -> ui.Style {
+    let light = ui.Color.from_rgb(0xffffff, 0.012)
+    ui.Style { font: ui.Font.sized(0.0, 0), pad: ui.Insets.zero(), radius: 7.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(light), pressed_bg: .Some(light), focus_for: scope.child("action") }
+}
+
+/// Only a drawing that is pressed, over a picture. `label` is for who cannot see it.
+pub fn corner<Msg>(mut v: ui.View<Msg>, key: str, label: str, what: Icon, move msg: Msg) {
+    v.stack(key, ui.Box { style: v.style(ui.Style { corners: .Circle, bg: .Some(GROUND.with_alpha(0.7)), border_w: 1.0, border: .Some(RIM) }), ..ui.Box.fixed(32.0, 32.0) }) { mut v =>
+        v.button_box("action", label, .Fill, .Fill, v.style(ui.Style { corners: .Circle, ..unseen(v.scope_id()) }), move msg)
+        v.row("face", ui.Box { align: .Center, justify: .Center, ..ui.Box.fill() }) { mut v =>
+            v.decorative()
+            icon(mut v, "drawing", what, INK)
+        }
+    }
+}
+
+/// Where a panel goes, in the place that it covers.
+@derive(Copy)
+pub struct Place {
+    /// Its left side and its width, and the most that it can be high.
+    x: f32
+    w: f32
+    high: f32
+    /// What is left free under all of it, for the bar.
+    under: f32
+    /// Where is the middle of the button that opened it, if it can point to it.
+    tip: Option<f32> = Option.None
+}
+
+/// The id of what a [[panel]] has, which moves when it does not fit.
+pub fn body_of(panel: ui.Id) -> ui.Id { panel.child("over").child("place").child("body") }
+
+/// How far is a panel from the bar.
+priv const LIFT: f32 = 14.0
+
+/// A panel with its `title` that floats over what is above the bar. What is behind it cannot be used: a click there says
+/// `close`, and so does Escape. The bar goes on working.
+pub fn panel<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, title: str, p: Place, move close: Msg, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box.fill()) { mut v =>
+        v.stack("over", ui.Box { style: v.style(ui.Style { overlay: true, blocks_input: true }), ..ui.Box.fill() }) { mut v =>
+            v.rect("outside", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), ..ui.Box.fill() })
+            v.on_click(close.clone())
+            v.decorative()
+            v.col("place", ui.Box { justify: .End, pad: ui.Insets { left: p.x, top: 0.0, right: 0.0, bottom: LIFT }, ..ui.Box.fill() }) { mut v =>
+                let style = ui.Style { bg: .Some(CARD), radius: 8.0, border_w: 1.0, border: .Some(RIM), shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.5, overlay: true, blocks_input: true }
+                v.scroll("body", ui.Box { w: .Fixed { pt: p.w }, max_h: p.high - LIFT, gap: GAP, pad: ui.Insets.all(EDGE), style: v.style(style) }) { mut v =>
+                    v.describe_dialog()
+                    heading(mut v, "title", title)
+                    body(mut v)
+                }
+            }
+            if p.tip is .Some(x) {
+                v.col("tip", ui.Box { justify: .End, pad: ui.Insets { left: x - 8.0, top: 0.0, right: 0.0, bottom: LIFT - 8.0 }, ..ui.Box.fill() }) { mut v =>
+                    v.canvas_static("drawing", ui.Size { w: 16.0, h: 9.0 }) { mut c =>
+                        c.tri_solid(at(0.5, 0.0), at(15.5, 0.0), at(8.0, 8.0), CARD, 0)
+                        let edge = ui.canvas.StrokeStyle { width: 1.0, ink: RIM }
+                        c.line(at(0.5, 0.5), at(8.0, 8.0), edge)
+                        c.line(at(15.5, 0.5), at(8.0, 8.0), edge)
+                    }
+                    v.decorative()
+                }
+            }
+            // After those of what is inside, which close first what they have open.
+            v.key(ui.KeyIn.Escape, ui.Mods {}, move close)
+        }
+        v.spacer("bar", .Fill, .Fixed { pt: p.under })
+    }
+}

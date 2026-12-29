@@ -1,55 +1,76 @@
-/// A list to choose one of, that is closed until it is needed.
+/// To choose one of some things that have a name.
 namespace look
 
-/// How high is one of its rows, and how many are seen at once.
+/// How high is one of the rows, and how many are seen at once.
 priv const ROW: f32 = 32.0
 priv const SEEN: f32 = 6.5
 
-/// The id of what [[select]] opens, inside its own, for who has to move the page until it is in sight.
+/// The ids of what [[select]] opens and of what opens it, inside its own.
 pub const OPEN: str = "open"
+pub const CLOSED: str = "closed"
 
-/// What is chosen among `options`, or `none` when nothing is. When it is `open` its list goes under it and moves
-/// down what comes after, so it hides nothing and nothing cuts it.
+/// The id of the row `i` of a [[list]], inside its own.
+pub fn row_of(list: ui.Id, i: u64) -> ui.Id { list.child(OPEN).index(i).child("item") }
+
+/// All of them in sight.
+pub fn list<Msg>(mut v: ui.View<Msg>, key: str, options: [str], chosen: Option<u64>, pick: |u64| -> Msg) {
+    let style = v.style(ui.Style { bg: .Some(GROUND), radius: ROUND, border_w: 1.0, border: .Some(LINE), clip_children: true })
+    v.col(key, ui.Box { style }) { mut v => rows(mut v, options, chosen, pick) }
+}
+
+/// What is chosen among `options`, or `none` when nothing is. When it is `open` its list goes over it and moves up what
+/// comes before, so it hides nothing and nothing cuts it. It goes up because panels grow from the bar: what is under
+/// the pointer stays there.
 pub fn select<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, none: str, options: [str], chosen: Option<u64>, open: bool, move toggle: Msg, pick: |u64| -> Msg) {
     let shown = open && options.len() > 0
-    let owner = v.scope_id().child(key).child("closed").child("action")
+    let owner = v.scope_id().child(key).child(CLOSED).child("action")
     let style = v.style(ui.Style { focus_for: owner, bg: .Some(GROUND), radius: ROUND, border_w: 1.0, border: .Some(if shown { FAINT } else { RIM }), clip_children: true })
     v.col(key, ui.Box { style }) { mut v =>
-        // It is closed as it was opened, and with the key that leaves things.
-        if shown { v.key(ui.KeyIn.Escape, ui.Mods {}, toggle.clone()) }
-        v.stack("closed", ui.Box { h: .Fixed { pt: HIGH } }) { mut v =>
+        if shown {
+            // It is closed as it was opened, and with the key that leaves things.
+            v.key(ui.KeyIn.Escape, ui.Mods {}, toggle.clone())
+            rows(mut v, options, chosen, pick)
+            v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(LINE) }) })
+        }
+        v.stack(CLOSED, ui.Box { h: .Fixed { pt: HIGH } }) { mut v =>
             let some = chosen is .Some(i) && i < options.len()
             let style = v.style(ui.Style { font: ui.Font.sized(13.0, TEXT), pad: ui.Insets { left: 12.0, top: 0.0, right: 34.0, bottom: 0.0 }, text_trim: .Cap, radius: ROUND, bg: .Some(ui.Color.clear()), hover_bg: .Some(CARD), pressed_bg: .Some(CARD), color: .Some(if some { INK } else { SOFT }) })
             v.button_box("action", if chosen is .Some(i) && i < options.len() { options[i] } else { none }, .Fill, .Fill, style, move toggle)
             v.describe(if shown { ui.EXPANDED } else { 0 }, "")
             v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
                 v.decorative()
-                v.canvas_static("arrow", ui.Size { w: 12.0, h: 12.0 }) { mut c =>
-                    let ink = ui.canvas.StrokeStyle { width: 1.6, ink: SOFT, caps: ui.CAP_ROUND }
-                    let (far, near): (f32, f32) = if shown { (8.0, 4.0) } else { (4.0, 8.0) }
-                    c.line(at(2.0, far), at(6.0, near), ink)
-                    c.line(at(6.0, near), at(10.0, far), ink)
-                }
+                arrow(mut v, "arrow", !shown)
             }
         }
-        if !shown { return }
-        v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(LINE) }) })
-        let high = std.f32.min(options.len().to_f32(), SEEN) * ROW + 8.0
-        v.scroll(OPEN, ui.Box { h: .Fixed { pt: high }, pad: ui.Insets.all(4.0) }) { mut v =>
-            for i in 0..options.len() {
-                let here = chosen == .Some(i)
-                v.stack_ix(i, ui.Box { h: .Fixed { pt: ROW } }) { mut v =>
-                    let style = v.style(ui.Style { focus_for: v.scope_id().child("item"), font: ui.Font.sized(13.0, if here { STRONG } else { TEXT }), pad: ui.Insets { left: 26.0, top: 0.0, right: 8.0, bottom: 0.0 }, text_trim: .Cap, radius: ROUND - 2.0, bg: .Some(if here { RAISED } else { ui.Color.clear() }), hover_bg: .Some(LINE), pressed_bg: .Some(LINE), color: .Some(if here { INK } else { SOFT }), hover_color: .Some(INK) })
-                    v.button_box("item", options[i], .Fill, .Fill, style, pick(i))
-                    v.describe(if here { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
-                    if here {
-                        v.row("chosen", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
-                            v.decorative()
-                            v.rect("dot", ui.Box { style: v.style(ui.Style { corners: .Circle, bg: .Some(RED) }), ..ui.Box.fixed(7.0, 7.0) })
-                        }
+    }
+}
+
+priv fn rows<Msg>(mut v: ui.View<Msg>, options: [str], chosen: Option<u64>, pick: |u64| -> Msg) {
+    let high = std.f32.min(options.len().to_f32(), SEEN) * ROW + 8.0
+    v.scroll(OPEN, ui.Box { h: .Fixed { pt: high }, pad: ui.Insets.all(4.0) }) { mut v =>
+        for i in 0..options.len() {
+            let here = chosen == .Some(i)
+            v.stack_ix(i, ui.Box { h: .Fixed { pt: ROW } }) { mut v =>
+                let style = v.style(ui.Style { focus_for: v.scope_id().child("item"), font: ui.Font.sized(13.0, if here { STRONG } else { TEXT }), pad: ui.Insets { left: 26.0, top: 0.0, right: 8.0, bottom: 0.0 }, text_trim: .Cap, radius: ROUND - 2.0, bg: .Some(if here { RAISED } else { ui.Color.clear() }), hover_bg: .Some(LINE), pressed_bg: .Some(LINE), color: .Some(if here { INK } else { SOFT }), hover_color: .Some(INK) })
+                v.button_box("item", options[i], .Fill, .Fill, style, pick(i))
+                v.describe(if here { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                if here {
+                    v.row("chosen", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+                        v.decorative()
+                        v.rect("dot", ui.Box { style: v.style(ui.Style { corners: .Circle, bg: .Some(RED) }), ..ui.Box.fixed(7.0, 7.0) })
                     }
                 }
             }
         }
+    }
+}
+
+/// The sign of what opens: it goes `up` when it is going to open, and down when it is open.
+fn arrow<Msg>(mut v: ui.View<Msg>, key: str, up: bool) {
+    v.canvas_static(key, ui.Size { w: 12.0, h: 12.0 }) { mut c =>
+        let ink = ui.canvas.StrokeStyle { width: 1.6, ink: SOFT, caps: ui.CAP_ROUND }
+        let (side, middle): (f32, f32) = if up { (8.0, 4.0) } else { (4.0, 8.0) }
+        c.line(at(2.0, side), at(6.0, middle), ink)
+        c.line(at(6.0, middle), at(10.0, side), ink)
     }
 }
