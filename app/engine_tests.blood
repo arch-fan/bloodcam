@@ -67,3 +67,15 @@ test "the framings are those of the table of RVM" {
         assert ratio(f, 640, 480) <= 1.0
     }
 }
+
+test "the times that another version measured are measured again" {
+    let ours = Speed { about: "${OURS}0000:01:00.0, GeForce RTX 3060", ms: 2.5 }
+    let old = Speed { about: "0000:01:00.0, GeForce RTX 3060", ms: 2.9 }
+    let other = Speed { about: "bloodcam 0.1.0, 0000:01:00.0, GeForce RTX 3060", ms: 3.3 }
+    let all: Vec<Speed> = [old, ours, other]
+    let kept = known_speeds(std.json.encode(all))
+    assert kept.len() == 1
+    assert kept[0].about.starts_with(OURS) && kept[0].ms == 2.5
+    assert known_speeds("").len() == 0
+    assert known_speeds("[{").len() == 0
+}

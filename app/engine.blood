@@ -10,6 +10,12 @@ const FAST: str = "fast"
 @derive(std.Json)
 struct Speed { about: str, ms: f64 }
 
+/// How [[Speed.about]] starts for this version: another one has other kernels, which take another time.
+priv const OURS: str = "bloodcam $VERSION, "
+
+/// The times in `text` that this version measured. A file that cannot be read has none, and is made again.
+priv fn known_speeds(text: str) -> Vec<Speed> { [s.clone() for s in std.json.decode<Vec<Speed>>(text) ?? [] if s.about.starts_with(OURS)] }
+
 /// What has gone wrong with the engines since somebody chose one.
 struct Trouble {
     /// The one in use, and those that failed.
@@ -116,12 +122,11 @@ fn Engines.choose(mut e: Engines, camera: v4l2.Camera, eye: Eye, stop: || -> boo
 /// The time of a picture on each engine: the one in the file, or a new one. Those that are missing after `stop` says so
 /// are measured the next time.
 priv fn measure(engines: [rvm.Engine], speeds: str, model: onnx.Model, name: str, camera: v4l2.Camera, eye: Eye, stop: || -> bool) -> Vec<f64> needs { rvm.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
-    // A file that cannot be read is made again.
-    let known = std.json.decode<Vec<Speed>>(std.sys.Fs.read_text(speeds) ?? "[]") ?? []
+    let known = known_speeds(std.sys.Fs.read_text(speeds) ?? "")
     let before = known.len()
     let out: Vec<f64> = []
     for e in engines {
-        let about = "${e.id}, ${e.name}, ${e.driver}, $name, ${camera.mode.width}x${camera.mode.height}, ${word(eye.framing)}"
+        let about = "$OURS${e.id}, ${e.name}, ${e.driver}, $name, ${camera.mode.width}x${camera.mode.height}, ${word(eye.framing)}"
         if known.find({ s => s.about == about }) is .Some(s) {
             out.push(s.ms)
             continue

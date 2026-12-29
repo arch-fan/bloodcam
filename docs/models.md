@@ -35,10 +35,11 @@ one engine there is nothing to choose, and the window does not ask.
 | `"fast"` | The one that takes the least time |
 | an id, or a part of a name | That one, from the list of `bloodcam devices` |
 
-To choose, the program measures each engine for a moment, and measures again when the GPU or its driver
-change. The times are in `~/.cache/bloodcam/speeds.json`: delete it to measure everything again. If the
-engine that you chose is not there or fails, another one takes its place, and the window says so. The
-processor can also do the work of a GPU, but it is slow, so it is only used when there is nothing else.
+To choose, the program measures each engine for a moment, and measures again when the GPU, its driver or
+the version of Bloodcam changes. The times are in `~/.cache/bloodcam/speeds.json`: delete it to measure
+everything again. If the engine that you chose is not there or fails, another one takes its place, and
+the window says so. The processor can also do the work of a GPU, but it is slow, so it is only used when
+there is nothing else.
 
 On a laptop with a Core Ultra 5 125U limited to 22 W, and a camera of 1080p at 30 pictures a second:
 
