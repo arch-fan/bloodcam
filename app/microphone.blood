@@ -24,8 +24,7 @@ struct Heard {
 
 /// The frames that a network takes to come in while another one goes, for it not to be a click: 20 ms.
 const FADE: u64 = 960
-/// The longest that it sleeps when no other program listens, in milliseconds. It is how long it can take to
-/// see that the user quits.
+/// How long it waits for sound that should come, or to see that there is none any more, in milliseconds.
 const NAP: i32 = 500
 /// How long it waits to look for PipeWire again, in milliseconds.
 const AGAIN: i32 = 2000
@@ -82,7 +81,7 @@ priv fn Path.settle(mut p: Path) {
 /// Reads the networks that are asked for until nobody can ask. It is a thread of its own because it takes
 /// longer than a block of sound, and the one of the microphone goes before all other programs, so the kernel
 /// would end this one if it worked that long without a rest. Meanwhile the voice goes on as it was.
-priv fn read_filters(places: [str], asked: std.sync.Channel<Noise>, ready: std.sync.Channel<Filter>) needs { voice.Native, std.sys.Fs, std.sys.Stdio } {
+priv fn read_filters(places: [str], asked: std.sync.Channel<Noise>, ready: std.sync.Channel<Filter>, bell: i32) needs { voice.Native, std.sys.Fs, std.sys.Stdio, std.os.EpollSys } {
     loop {
         let noise = asked.recv() catch { std.sync.ChannelClosed { .. } => return }
         let f = Filter { noise }
@@ -95,6 +94,7 @@ priv fn read_filters(places: [str], asked: std.sync.Channel<Noise>, ready: std.s
             }
         }
         let _ = ready.send(f)
+        ring(bell)
     }
 }
 
@@ -107,14 +107,14 @@ priv struct Ear {
 }
 
 /// Runs the microphone until the user quits. What fails is said in `heard`, and it tries again after some
-/// time: PipeWire can start later, or again. `quit` is a descriptor that can be read once the user quits.
-fn listen(places: [str], quit: i32, wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, heard: view std.sync.Shared<std.sync.Mutex<Heard>>, bells: Bells) needs { pipewire.Native, voice.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.EpollSys } {
+/// time: PipeWire can start later, or again. `bell` is that of the microphone, to [[sleep]] on it.
+fn listen(places: [str], bell: i32, wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, heard: view std.sync.Shared<std.sync.Mutex<Heard>>, bells: Bells) needs { pipewire.Native, voice.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.EpollSys } {
     let asked = std.sync.Channel.unbounded<Noise>()
     defer asked.release()
     let ready = std.sync.Channel.unbounded<Filter>()
     defer ready.release()
     scope {
-        let reader = fork { read_filters(places, asked, ready) }
+        let reader = fork { read_filters(places, asked, ready, bells.microphone) }
         let ear = Ear {}
         while !std.sync.Shared.with_mutex(wishes, { mut w => w.quit }) {
             let text = try {
@@ -128,7 +128,8 @@ fn listen(places: [str], quit: i32, wishes: view std.sync.Shared<std.sync.Mutex<
                 ring(bells.window)
                 ear.now = now
             }
-            sleep(quit, AGAIN)
+            hush(bells.microphone)
+            sleep(bell, AGAIN)
         }
         asked.close()
         reader.join_ok()
@@ -138,29 +139,34 @@ fn listen(places: [str], quit: i32, wishes: view std.sync.Shared<std.sync.Mutex<
 /// Takes the sound through the filters until the user quits. This thread goes before those of other
 /// programs, so it never waits for a lock: what is taken is looked at again with the next block.
 priv fn Ear.work(mut e: Ear, asked: std.sync.Channel<Noise>, ready: std.sync.Channel<Filter>, wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, heard: view std.sync.Shared<std.sync.Mutex<Heard>>, bells: Bells) needs { pipewire.Native, voice.Native, std.sys.Clock, std.os.EpollSys } fails { pipewire.Error } {
-    let w = pipewire.Watch.open()?
+    let w = pipewire.Watch.open(bells.microphone)?
     defer w.close()
     let m = pipewire.Microphone.open(w, voice.HOP.to_u32())
     defer m.close()
     let block: Vec<f32> = []
     let (seen, late): (u64, u64) = (0, e.now.late)
-    let (left, wanted): (f32, Option<str>) = (1.0, .None)
+    let (left, wanted, off): (f32, Option<str>, bool) = (1.0, .None, false)
     let (since, busy): (u64, u64) = (std.sys.Clock.now(), 0)
     let (sources, told, stale): (Vec<pipewire.Source>, Heard, bool) = ([], Heard {}, true)
+    // Whether nothing is left to do until something changes.
+    let rest = false
     loop {
-        let some = m.next(mut block, NAP)?
+        let some = m.next(mut block, if rest { -1 } else { NAP })?
+        rest = false
         let start = std.sys.Clock.now()
         if some {
             e.path.hop(mut block, left)
             m.give(block)
             busy += std.sys.Clock.now() - start
         }
-        if std.sync.Shared.try_with_mutex(wishes, { mut w => (w.quit, w.version) }) is .Some((quit, version)) {
+        let now = std.sync.Shared.try_with_mutex(wishes) { mut w => (w.quit, w.version) }
+        if now is .Some((quit, version)) {
             if quit { return }
             if version != seen && std.sync.Shared.try_with_mutex(wishes, { mut w => w.choices.clone() }) is .Some(c) {
                 seen = version
                 left = left_of(c.limit ?? LIMIT)
                 wanted = c.microphone.clone()
+                off = c.microphone_off == .Some(true)
                 stale = true
                 if (c.noise ?? NOISE) != e.noise {
                     e.noise = c.noise ?? NOISE
@@ -177,11 +183,11 @@ priv fn Ear.work(mut e: Ear, asked: std.sync.Channel<Noise>, ready: std.sync.Cha
         }
 
         let whole = start - since >= 1_000_000_000
-        if !whole && !stale { continue }
+        if some && !whole && !stale { continue }
         stale = false
         if w.changed()? { sources = w.sources() }
         let from = pick_microphone(sources, wanted)
-        if from is .Some(name) { m.listen_to(name) }
+        if off { m.leave() } else if from is .Some(name) { m.listen_to(name) }
         if whole {
             // Rounded up, for the window not to hear of each small change.
             e.now.load = std.f64.ceil(busy.to_f64() / (start - since).to_f64() * 100.0) / 100.0
@@ -204,6 +210,8 @@ priv fn Ear.work(mut e: Ear, asked: std.sync.Channel<Noise>, ready: std.sync.Cha
             told = e.now.clone()
             ring(bells.window)
         }
+        let known = now is .Some((_, version)) && version == seen
+        rest = known && told == e.now && e.now.load == 0.0 && busy == 0 && e.path.filters.len() == 1
     }
 }
 

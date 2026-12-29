@@ -19,12 +19,13 @@ priv struct Found {
 }
 
 pub shareable extern service Native {
-    priv fn watch() -> u64 = "bloodcam_pipewire_watch"
+    priv fn watch(bell: i32) -> u64 = "bloodcam_pipewire_watch"
     priv fn changed(watch: u64) -> i32 = "bloodcam_pipewire_changed"
     priv fn source(watch: u64, i: u32, mut to: Found) -> bool = "bloodcam_pipewire_source"
     priv fn unwatch(watch: u64) = "bloodcam_pipewire_unwatch"
     priv fn open(watch: u64, block: u32) -> u64 = "bloodcam_pipewire_open"
     priv fn listen_to(microphone: u64, @ptr name: [u8], length: u64) = "bloodcam_pipewire_listen_to"
+    priv fn leave(microphone: u64) = "bloodcam_pipewire_leave"
     priv fn next(microphone: u64, @ptr mut to: [f32], millis: i32) -> i32 = "bloodcam_pipewire_next"
     priv fn give(microphone: u64, @ptr from: [f32]) = "bloodcam_pipewire_give"
     priv fn late(microphone: u64) -> u64 = "bloodcam_pipewire_late"
@@ -46,8 +47,9 @@ pub struct Source {
 /// The connection to PipeWire, and the list of the microphones while they come and go.
 pub linear struct Watch { priv raw: u64 }
 
-pub fn Watch.open() -> Watch needs { Native } fails { Error } {
-    let raw = Native.watch()
+/// `bell` is an eventfd that ends the wait of [[Microphone.next]], or -1. It is read here.
+pub fn Watch.open(bell: i32 = -1) -> Watch needs { Native } fails { Error } {
+    let raw = Native.watch(bell)
     if raw == 0 { fail Error { doing: "looking for microphones", message: "PipeWire is not running" } }
     Watch { raw }
 }
@@ -113,7 +115,12 @@ pub fn Microphone.open(w: Watch, block: u32) -> Microphone needs { Native } {
 /// away there is silence until it comes back. If it is not there yet, the one before goes on until it is.
 pub fn Microphone.listen_to(m: Microphone, name: str) needs { Native } { Native.listen_to(m.raw, std.bytes.of_str(name), name.len()) }
 
-/// Puts the next block in `out`. Waits up to `millis` for it, and answers whether there was one.
+/// Listens to nothing until the next [[Microphone.listen_to]]: the source is left free, and who listens to this
+/// one gets silence from this moment on. There are no more blocks.
+pub fn Microphone.leave(m: Microphone) needs { Native } { Native.leave(m.raw) }
+
+/// Puts the next block in `out`. Waits up to `millis` for it, or for ever if it is negative, and answers whether
+/// there was one. It also comes back when something else happens.
 pub fn Microphone.next(m: Microphone, mut out: Vec<f32>, millis: i32 = 1000) -> bool needs { Native } fails { Error } {
     if out.len() != m.block { out = Vec.filled(m.block, 0.0) }
     let n = Native.next(m.raw, mut out, millis)

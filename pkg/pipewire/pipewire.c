@@ -12,12 +12,15 @@
 #include <spa/param/audio/format-utils.h>
 #include <spa/utils/json.h>
 #include <stdatomic.h>
+#include <sys/eventfd.h>
 #include <sys/resource.h>
 #include <unistd.h>
 
 #define TEXT 256
 #define MOST 64
 #define NAME "bloodcam"
+/// The source that gives silence.
+#define SILENCE NAME "-silence"
 
 /// `Found` of Blood.
 typedef struct {
@@ -41,7 +44,8 @@ typedef struct {
     uint32_t board_id, boards;
     struct spa_hook core_hook, registry_hook, board_hook;
     uint32_t answers;
-    bool lost, changed;
+    /// `rung` is that the bell of the program rang and nobody has looked yet.
+    bool lost, changed, rung;
     uint32_t count;
     Source sources[MOST];
     char chosen[TEXT];
@@ -126,8 +130,13 @@ void bloodcam_pipewire_unwatch(uint64_t handle) {
     free(w);
 }
 
+static void on_ring(void *data, int fd, uint32_t mask) {
+    eventfd_read(fd, &(eventfd_t){ 0 });
+    ((Watch *)data)->rung = true;
+}
+
 /// Waits until it knows all that there is. Answers 0 if PipeWire is not there.
-uint64_t bloodcam_pipewire_watch(void) {
+uint64_t bloodcam_pipewire_watch(int32_t bell) {
     pw_init(NULL, NULL);
     Watch *w = calloc(1, sizeof(Watch));
     w->loop = pw_loop_new(NULL);
@@ -141,6 +150,7 @@ uint64_t bloodcam_pipewire_watch(void) {
         return 0;
     }
     pw_core_add_listener(w->core, &w->core_hook, &core_events, w);
+    if (bell >= 0) pw_loop_add_io(w->loop, bell, SPA_IO_IN, false, on_ring, w);
     w->registry = pw_core_get_registry(w->core, PW_VERSION_REGISTRY, 0);
     pw_registry_add_listener(w->registry, &w->registry_hook, &registry_events, w);
     // The sources and the board come before the first answer, and what the board says before the second.
@@ -177,6 +187,8 @@ bool bloodcam_pipewire_source(uint64_t handle, uint32_t i, Source *to) {
 /// The time without sound when the source changes, in nanoseconds. The session manager takes the old one away
 /// and puts the new one in some milliseconds, and often between two turns, which without this is a click.
 #define CHANGE 100000000
+/// The frames of a turn when all that is given is silence, which is not worth more work than that.
+#define IDLE 8192
 
 /// How loud sound is while it appears or goes, and its last sample, which is what fades when it stops.
 typedef struct { float gain, last; } Fade;
@@ -189,8 +201,8 @@ static float fade(Fade *f, bool sound, float sample) {
 
 typedef struct {
     Watch *watch;
-    struct pw_stream *capture, *source;
-    struct spa_hook capture_hook, source_hook;
+    struct pw_stream *capture, *source, *silence;
+    struct spa_hook capture_hook, source_hook, silence_hook;
     struct spa_source *bell;
     /// That of the system, or nothing if there is none.
     DBusConnection *bus;
@@ -198,6 +210,8 @@ typedef struct {
     /// The source to listen to, and the board that knows it.
     char from[TEXT];
     uint32_t told;
+    /// Whether it listens to nothing. What still comes is not kept.
+    atomic_bool left;
     /// Until when there is no sound because the source changes.
     _Atomic uint64_t quiet;
 
@@ -229,6 +243,10 @@ static uint64_t now(void) {
 static void hear(Microphone *m) {
     struct pw_buffer *b;
     while ((b = pw_stream_dequeue_buffer(m->capture))) {
+        if (atomic_load_explicit(&m->left, memory_order_acquire)) {
+            pw_stream_queue_buffer(m->capture, b);
+            continue;
+        }
         struct spa_data *d = &b->buffer->datas[0];
         const float *from = SPA_PTROFF(d->data, d->chunk->offset, float);
         uint32_t n = d->chunk->size / sizeof(float);
@@ -244,6 +262,14 @@ static void hear(Microphone *m) {
         }
         pw_stream_queue_buffer(m->capture, b);
     }
+}
+
+static void send(struct pw_stream *s, struct pw_buffer *b, uint32_t frames) {
+    struct spa_chunk *c = b->buffer->datas[0].chunk;
+    c->offset = 0;
+    c->stride = sizeof(float);
+    c->size = frames * sizeof(float);
+    pw_stream_queue_buffer(s, b);
 }
 
 static uint32_t common(uint32_t a, uint32_t b) { return b ? common(b, a % b) : a; }
@@ -264,6 +290,12 @@ static void process(void *data) {
     uint64_t heard = atomic_load_explicit(&m->heard, memory_order_relaxed);
     uint64_t done = atomic_load_explicit(&m->done, memory_order_acquire);
 
+    if (atomic_load_explicit(&m->left, memory_order_acquire)) {
+        for (uint32_t i = 0; i < n; i++) to[i] = fade(&m->out, false, 0);
+        send(m->source, b, n);
+        return;
+    }
+
     // A block is whole at the end of a turn and has to be ready at the start of the next one, so what
     // leaves is that far behind: this turn, the one before, and the longest that a frame can wait for
     // the rest of its block. While it is nearer, at the start or because the turns grew, there is silence.
@@ -281,10 +313,18 @@ static void process(void *data) {
     if (heard - m->at > behind + m->block) m->at += missing;
     if (missing) atomic_fetch_add_explicit(&m->late, missing, memory_order_relaxed);
     atomic_store_explicit(&m->delay, (uint32_t)(heard - m->at), memory_order_relaxed);
-    d->chunk->offset = 0;
-    d->chunk->stride = sizeof(float);
-    d->chunk->size = n * sizeof(float);
-    pw_stream_queue_buffer(m->source, b);
+    send(m->source, b, n);
+}
+
+/// One turn of the source that gives silence.
+static void be_silent(void *data) {
+    struct pw_stream *s = ((Microphone *)data)->silence;
+    struct pw_buffer *b = pw_stream_dequeue_buffer(s);
+    if (!b) return;
+    struct spa_data *d = &b->buffer->datas[0];
+    uint32_t n = SPA_MIN(b->requested, d->maxsize / sizeof(float));
+    memset(d->data, 0, n * sizeof(float));
+    send(s, b, n);
 }
 
 /// The capture is always the first one of a turn, and sets the source off.
@@ -362,6 +402,7 @@ static void on_bell(void *data, uint64_t count) {}
 
 static const struct pw_stream_events capture_events = { PW_VERSION_STREAM_EVENTS, .process = on_capture, .state_changed = on_capture_state };
 static const struct pw_stream_events source_events = { PW_VERSION_STREAM_EVENTS, .process = process, .state_changed = on_source_state };
+static const struct pw_stream_events silence_events = { PW_VERSION_STREAM_EVENTS, .process = be_silent };
 
 void bloodcam_pipewire_close(uint64_t handle) {
     Microphone *m = (Microphone *)handle;
@@ -370,6 +411,7 @@ void bloodcam_pipewire_close(uint64_t handle) {
     spa_hook_remove(&m->source_hook);
     pw_stream_destroy(m->capture);
     pw_stream_destroy(m->source);
+    if (m->silence) pw_stream_destroy(m->silence);
     pw_loop_destroy_source(m->watch->loop, m->bell);
     calm(0);
     if (m->bus) {
@@ -377,6 +419,23 @@ void bloodcam_pipewire_close(uint64_t handle) {
         dbus_connection_unref(m->bus);
     }
     free(m);
+}
+
+static void connect_stream(struct pw_stream *s, enum pw_direction direction, enum pw_stream_flags flags) {
+    uint8_t space[1024];
+    struct spa_pod_builder b = SPA_POD_BUILDER_INIT(space, sizeof(space));
+    const struct spa_pod *format = spa_format_audio_raw_build(&b, SPA_PARAM_EnumFormat,
+        &SPA_AUDIO_INFO_RAW_INIT(.format = SPA_AUDIO_FORMAT_F32, .rate = RATE, .channels = 1, .position = { SPA_AUDIO_CHANNEL_MONO }));
+    pw_stream_connect(s, direction, PW_ID_ANY, flags | PW_STREAM_FLAG_MAP_BUFFERS | PW_STREAM_FLAG_RT_PROCESS, &format, 1);
+}
+
+/// Asks for turns of `frames` at most. The graph takes the shortest that somebody asks for, as a power of two.
+static void set_turn(Microphone *m, uint32_t frames) {
+    char text[32];
+    snprintf(text, sizeof(text), "%u/%u", frames, RATE);
+    const struct spa_dict turn = SPA_DICT_INIT_ARRAY(((struct spa_dict_item[]){ SPA_DICT_ITEM_INIT(PW_KEY_NODE_LATENCY, text) }));
+    pw_stream_update_properties(m->capture, &turn);
+    pw_stream_update_properties(m->source, &turn);
 }
 
 /// Gives a source with our name. It has silence until `listen_to`.
@@ -393,9 +452,6 @@ uint64_t bloodcam_pipewire_open(uint64_t watch, uint32_t block) {
     struct pw_properties *both = pw_properties_new(PW_KEY_MEDIA_TYPE, "Audio", NULL);
     pw_properties_setf(both, PW_KEY_NODE_GROUP, NAME "-%d", getpid());
     pw_properties_setf(both, PW_KEY_NODE_LINK_GROUP, NAME "-%d", getpid());
-    // The graph takes the shortest turn that somebody asks for, as a power of two. This gives 256 frames,
-    // and without it, with who listens in no hurry, there are 1024 or 2048, and all are delay.
-    pw_properties_setf(both, PW_KEY_NODE_LATENCY, "%u/%u", block, RATE);
     struct pw_properties *in = pw_properties_copy(both), *out = both;
     pw_properties_set(in, PW_KEY_NODE_NAME, NAME "-input");
     // It does not wake the microphone: only who listens to the source does.
@@ -418,14 +474,9 @@ uint64_t bloodcam_pipewire_open(uint64_t watch, uint32_t block) {
     m->source = pw_stream_new(m->watch->core, "source", out);
     pw_stream_add_listener(m->capture, &m->capture_hook, &capture_events, m);
     pw_stream_add_listener(m->source, &m->source_hook, &source_events, m);
-
-    uint8_t space[1024];
-    struct spa_pod_builder b = SPA_POD_BUILDER_INIT(space, sizeof(space));
-    const struct spa_pod *format = spa_format_audio_raw_build(&b, SPA_PARAM_EnumFormat,
-        &SPA_AUDIO_INFO_RAW_INIT(.format = SPA_AUDIO_FORMAT_F32, .rate = RATE, .channels = 1, .position = { SPA_AUDIO_CHANNEL_MONO }));
-    enum pw_stream_flags flags = PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS | PW_STREAM_FLAG_RT_PROCESS;
-    pw_stream_connect(m->capture, PW_DIRECTION_INPUT, PW_ID_ANY, flags | PW_STREAM_FLAG_ASYNC, &format, 1);
-    pw_stream_connect(m->source, PW_DIRECTION_OUTPUT, PW_ID_ANY, flags | PW_STREAM_FLAG_TRIGGER, &format, 1);
+    set_turn(m, IDLE);
+    connect_stream(m->capture, PW_DIRECTION_INPUT, PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_ASYNC);
+    connect_stream(m->source, PW_DIRECTION_OUTPUT, PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_TRIGGER);
     return (uint64_t)m;
 }
 
@@ -435,6 +486,27 @@ void bloodcam_pipewire_listen_to(uint64_t handle, const char *name, uint64_t len
     if (strlen(m->from) == length && !memcmp(m->from, name, length)) return;
     snprintf(m->from, TEXT, "%.*s", (int)length, name);
     m->told = 0;
+    if (m->silence) pw_stream_destroy(m->silence);
+    m->silence = NULL;
+    // This gives 256 frames. Without it, with who listens in no hurry, there are 1024 or 2048, and all are delay.
+    set_turn(m, m->block);
+    // What is in the ring is of before.
+    atomic_store_explicit(&m->stale, true, memory_order_relaxed);
+    atomic_store_explicit(&m->left, false, memory_order_release);
+}
+
+/// Listens to nothing from now on. The session manager does not take a source away from who has one, it only
+/// gives another in its place, so there is one with silence. With the class Internal no program shows it.
+void bloodcam_pipewire_leave(uint64_t handle) {
+    Microphone *m = (Microphone *)handle;
+    if (atomic_exchange_explicit(&m->left, true, memory_order_release) || !*m->from) return;
+    snprintf(m->from, TEXT, "%s", SILENCE);
+    m->told = 0;
+    set_turn(m, IDLE);
+    m->silence = pw_stream_new(m->watch->core, "silence",
+        pw_properties_new(PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CLASS, "Audio/Source/Internal", PW_KEY_NODE_NAME, SILENCE, PW_KEY_NODE_DESCRIPTION, SILENCE, NULL));
+    pw_stream_add_listener(m->silence, &m->silence_hook, &silence_events, m);
+    connect_stream(m->silence, PW_DIRECTION_OUTPUT, 0);
 }
 
 /// The capture has a number in the graph only a moment after it is made, and the board can be a new one.
@@ -451,13 +523,14 @@ static bool is_whole(Microphone *m) {
     return atomic_load_explicit(&m->heard, memory_order_acquire) - atomic_load_explicit(&m->done, memory_order_relaxed) >= m->block;
 }
 
-/// Copies the next block to `to`, and waits up to `millis` for it. Answers whether there was one, or -1 if
-/// PipeWire is not there any more.
+/// Copies the next block to `to`, and waits up to `millis` for it or until something else happens. Answers
+/// whether there was one, or -1 if PipeWire is not there any more.
 int32_t bloodcam_pipewire_next(uint64_t handle, float *to, int32_t millis) {
     Microphone *m = (Microphone *)handle;
     tell(m);
     // Also when there is one, because all that PipeWire says is heard here.
-    pw_loop_iterate(m->watch->loop, is_whole(m) ? 0 : millis);
+    pw_loop_iterate(m->watch->loop, is_whole(m) || m->watch->rung ? 0 : millis);
+    m->watch->rung = false;
     if (m->watch->lost) return -1;
     if (!is_whole(m)) return 0;
     uint64_t done = atomic_load_explicit(&m->done, memory_order_relaxed);

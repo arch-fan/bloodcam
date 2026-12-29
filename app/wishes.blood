@@ -19,17 +19,18 @@ struct Wishes {
 }
 
 /// What wakes each thread that sleeps until something changes. They are descriptors to wait on, and who was
-/// woken calls [[hush]] before it looks. The microphone has none: it looks at each block of sound.
+/// woken calls [[hush]] before it looks.
 @derive(Copy)
 struct Bells {
     /// Of the main thread, with the window or without it. The workers ring it when their board changes.
     window: i32
     camera: i32
+    microphone: i32
     tray: i32
 }
 
 fn make_bells() -> Bells needs { std.os.EpollSys } fails { Problem } {
-    try { Bells { window: make_bell()?, camera: make_bell()?, tray: make_bell()? } } catch { std.os.Errno { .. } => fail problem("there are too many open files") }
+    try { Bells { window: make_bell()?, camera: make_bell()?, microphone: make_bell()?, tray: make_bell()? } } catch { std.os.Errno { .. } => fail problem("there are too many open files") }
 }
 
 priv fn make_bell() -> i32 needs { std.os.EpollSys } fails { std.os.Errno } { std.os.EpollSys.eventfd(0, std.os.EFD_NONBLOCK_CLOEXEC)? }
@@ -69,6 +70,6 @@ fn change(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, bells: Bells, ho
         w.version += 1
         w.version
     }
-    for bell in [bells.window, bells.camera, bells.tray] { ring(bell) }
+    for bell in [bells.window, bells.camera, bells.microphone, bells.tray] { ring(bell) }
     version
 }

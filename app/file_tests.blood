@@ -15,6 +15,7 @@ priv fn all_choices(text: str) -> Choices {
         model: .Some(text.clone())
         engine: .Some("fast")
         microphone: .Some(text.clone())
+        microphone_off: .Some(false)
         noise: .Some(.Best)
         limit: .Some(100)
     }
