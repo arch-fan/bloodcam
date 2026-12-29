@@ -9,7 +9,8 @@
 %undefine source_date_epoch_from_changelog
 
 Name:           bloodcam
-Version:        @VERSION@
+# `build` takes it from app/main.blood.
+Version:        %{app_version}
 Release:        1
 Summary:        Clean camera and microphone for your calls
 # The program and the models of the camera are GPL. DeepFilterNet3 is MIT or Apache, DPDFNet is Apache, the letters are

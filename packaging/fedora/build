@@ -24,8 +24,7 @@ fi
 
 version=$(sed -n 's/^const VERSION: str = "\(.*\)"$/\1/p' app/main.blood)
 top=/root/rpmbuild
-mkdir -p $top/SOURCES $top/SPECS
-sed "s/@VERSION@/$version/" packaging/fedora/bloodcam.spec >$top/SPECS/bloodcam.spec
+mkdir -p $top/SOURCES
 tar -czf $top/SOURCES/bloodcam.tar.gz .
 
 # High is large and few people choose it, so the window downloads it.
@@ -37,7 +36,7 @@ grep -hE '^[^ ]+ [0-9]+ [0-9a-f]{64} https://' packaging/fedora/sources app/mode
   done
 
 dnf -y -q install --setopt=install_weak_deps=False rpm-build rpmlint 'dnf5-command(builddep)'
-dnf -y -q builddep --setopt=install_weak_deps=False $top/SPECS/bloodcam.spec
-rpmbuild -bb $top/SPECS/bloodcam.spec
+dnf -y -q builddep --setopt=install_weak_deps=False --define "app_version $version" packaging/fedora/bloodcam.spec
+rpmbuild -bb --define "app_version $version" packaging/fedora/bloodcam.spec
 rpmlint --config packaging/fedora/rpmlint.toml $top/RPMS/*/*.rpm
 cp $top/RPMS/*/*.rpm /work
