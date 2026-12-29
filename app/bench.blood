@@ -8,11 +8,12 @@ const FRAMES: u64 = 120
 const READS: u64 = 20
 /// The hops of sound for each network of the voice, one each 10 ms.
 const HOPS: u64 = 300
-/// Some numbers of the hop 100 of [[babble]], one of each 40, when ONNX Runtime runs each network.
+/// Some numbers of the hop 110 of [[babble]], in the middle of a syllable, when ONNX Runtime runs each network: one of
+/// each 40.
 const CLEAN: [(Noise, [f32; 12]); 3] = [
-    (.Light, [0.006434, 0.105636, 0.073659, 0.031546, 0.001561, -0.034637, -0.069367, -0.107157, 0.002707, 0.103299, 0.075565, 0.028445])
-    (.Good, [0.003795, 0.105560, 0.077496, 0.034308, -0.004972, -0.029699, -0.073556, -0.104238, 0.001234, 0.105531, 0.078120, 0.035419])
-    (.Best, [0.000840, 0.035663, 0.023359, 0.005874, -0.002368, -0.005852, -0.021269, -0.034241, -0.002335, 0.033066, 0.025770, 0.009550])
+    (.Light, [0.014470, -0.022782, -0.057929, -0.085128, -0.076934, 0.088392, 0.057719, 0.031772, -0.002366, -0.036138, -0.084589, -0.139960])
+    (.Good, [0.062209, 0.036630, -0.001111, -0.021632, -0.049996, -0.068090, -0.005296, 0.066908, 0.043318, 0.024047, 0.000910, -0.029740])
+    (.Best, [0.058748, 0.034001, -0.001148, -0.022788, -0.051547, -0.067903, -0.003415, 0.066512, 0.043820, 0.026341, 0.000294, -0.029977])
 ]
 
 fn bench(c: Choices, steps: bool) needs { rvm.Native, pipewire.Native, voice.Native, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Problem } {
@@ -70,7 +71,7 @@ priv fn measure_voice(move v: voice.Voice, right: [f32]) needs { pipewire.Native
         v.hop(mut hop, 0.0)
         let took = std.sys.Clock.now() - start
         times.push(took)
-        if i == 99 { for k in 0..right.len() { off = std.f32.max(off, (hop[k * 40] - right[k]).abs()) } }
+        if i == 109 { for k in 0..right.len() { off = std.f32.max(off, (hop[k * 40] - right[k]).abs()) } }
         std.tasks.sleep(std.time.nanos(step.saturating_sub(took))) catch { std.tasks.Cancelled { .. } => return }
     }
     times.sort()
@@ -79,12 +80,15 @@ priv fn measure_voice(move v: voice.Voice, right: [f32]) needs { pipewire.Native
     say("  ${hundredths(middle)} ms for each 10 ms of sound, and no more than ${hundredths(slow)} ms in 99 of 100")
 }
 
-/// A second of something like a voice, which stops now and then, in some noise. It is always the same.
+/// A second of something like a voice in some noise: three syllables, and a pitch that goes up and down. With a pitch that
+/// stays, the networks half take it for noise. It is always the same.
 priv fn babble() -> Vec<f32> {
     let hiss = noise(48000)
     Vec.from_fn(48000) { i =>
+        let turn = 2.0 * std.f64.PI * i.to_f64() / 48000.0
+        let (loud, phase) = (std.f64.max(0.0, std.f64.sin(2.5 * turn)), 150.0 * turn + 10.0 * (1.0 - std.f64.cos(2.0 * turn)))
         let v = (hiss[i].to_f64() - 127.5) / 640.0
-        if i / 9600 % 2 == 0 { for k in 1..9 { v += std.f64.sin(2.0 * std.f64.PI * 150.0 * (k * i).to_f64() / 48000.0) / (k * 10).to_f64() } }
+        for k in 1..9 { v += loud * std.f64.sin(k.to_f64() * phase) / (k * 10).to_f64() }
         v.to_f32()
     }
 }
