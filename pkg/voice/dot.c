@@ -1,6 +1,6 @@
-/// A product with VPDPWSSD, the instruction that makes two products of 16 bits and adds them at once, or with VPDPBUSD, that
-/// makes four of 8 bits. It is C because Blood does not know them, and a program made for any processor with AVX2 has to ask
-/// for them when it starts.
+/// The products of `products.blood` for x86-64. It is C for two things that Blood does not know: to bring the weights near before
+/// they are needed, and the instructions VPDPWSSD, that makes two products of 16 bits and adds them at once, and VPDPBUSD,
+/// that makes four of 8 bits. A program made for any processor with AVX2 has to ask for those when it starts.
 ///
 /// In 16 bits the sums go around at 32 bits as those of Blood do, and the rest is the same arithmetic: so the same bits come
 /// out. In 8 bits no sum gets there: 4096 products of 255 by 128 are far from 2^31.
@@ -12,35 +12,50 @@
 
 #define INLINE __attribute__((target("avx2,fma"), always_inline)) static inline
 
-/// `sum` with the products of `x` and `w`; of 8 bits, those of `x` have no sign. The two ways to write each instruction are for
-/// processors that have it without the AVX-512 registers, `short_form`, and with them. They are not intrinsics because clang
-/// makes two instructions of those in some loops, which is what this file is here to avoid.
-INLINE __m256i add(bool short_form, bool bytes, __m256i sum, __m256i x, __m256i w) {
+/// What a processor makes the products with: AVX2 alone, or an instruction for them, that is written in one way for those that
+/// have it without the AVX-512 registers and in another one for those that have it with them.
+enum way { PLAIN,
+    SHORT,
+    LONG };
+
+/// `sum` with the products of `x` and `w`; of 8 bits, those of `x` have no sign. They are not intrinsics because clang makes
+/// two instructions of one in some loops.
+INLINE __m256i add(enum way way, bool bytes, __m256i sum, __m256i x, __m256i w) {
 #define ADD(INSTRUCTION) __asm__(INSTRUCTION " %2, %1, %0" : "+x"(sum) : "x"(x), "x"(w))
-    if (bytes && short_form) ADD("%{vex%} vpdpbusd");
+    if (way == PLAIN) return _mm256_add_epi32(sum, _mm256_madd_epi16(x, w));
+    if (bytes && way == SHORT) ADD("%{vex%} vpdpbusd");
     else if (bytes) ADD("vpdpbusd");
-    else if (short_form) ADD("%{vex%} vpdpwssd");
+    else if (way == SHORT) ADD("%{vex%} vpdpwssd");
     else ADD("vpdpwssd");
     return sum;
 }
 
-/// `rows` rows through `count` vectors of outputs of a tile, from `first` on. `lines` of the cache come near for each word,
-/// from `next` on. Without `of` there is one group.
-INLINE void some(bool short_form, bool bytes, const __m256 (*tile)[8], uint64_t words, const uint32_t *x, const uint64_t *of,
-    const float *scales, const float *lowest, float least, float *y, uint64_t every, int rows, int first, int count, const char *next, int lines) {
+/// How far ahead the weights come near, in bytes. A processor goes over them faster than it guesses where they go on: of
+/// 1 to 32 KB this was the best for the three kinds of core of a Core Ultra 5 125U, and an E-core took 40 % less than without.
+enum { AHEAD = 3072 };
+
+/// `rows` rows through `count` vectors of outputs of a tile, from `first` on. Without `of` there is one group.
+///
+/// The loops at the end are unrolled for the sums to stay in registers: if not, clang keeps them in memory.
+INLINE void some(enum way way, bool bytes, const __m256 (*tile)[8], uint64_t words, const uint32_t *x, const uint64_t *of,
+    const float *scales, const float *lowest, float least, float *y, uint64_t every, int rows, int first, int count) {
     const __m256i(*w)[8] = (const __m256i(*)[8])(tile + (bytes ? 3 : 2));
-    uint64_t group[4];
-    for (int k = 0; k < 4; k++) group[k] = of ? of[k] : k;
-    __m256i s[3][8] = { 0 };
+    __m256i s[3][8];
+#pragma clang loop unroll(full)
+    for (int r = 0; r < rows; r++)
+#pragma clang loop unroll(full)
+        for (int z = 0; z < count; z++) s[r][z] = _mm256_setzero_si256();
     for (uint64_t i = 0; i < words; i++) {
-        for (int k = 0; k < lines; k++) _mm_prefetch(next + (i * lines + k) * 64, _MM_HINT_T1);
+        for (int z = 0; z < count; z += 2) _mm_prefetch((const char *)&w[i][first + z] + AHEAD, _MM_HINT_T1);
         for (int z = 0; z < count; z++)
             for (int r = 0; r < rows; r++)
-                s[r][z] = add(short_form, bytes, s[r][z], _mm256_set1_epi32(x[group[of ? z / 2 : r] * words + i]), w[i][first + z]);
+                s[r][z] = add(way, bytes, s[r][z], _mm256_set1_epi32(x[(of ? of[z / 2] : r) * words + i]), w[i][first + z]);
     }
+#pragma clang loop unroll(full)
     for (int r = 0; r < rows; r++)
+#pragma clang loop unroll(full)
         for (int z = 0; z < count; z++) {
-            uint64_t g = group[of ? z / 2 : r];
+            uint64_t g = of ? of[z / 2] : r;
             __m256 sum = _mm256_mul_ps(_mm256_cvtepi32_ps(s[r][z]), _mm256_set1_ps(scales[g])), rest = tile[1][first + z];
             if (bytes) rest = _mm256_fmadd_ps(tile[2][first + z], _mm256_set1_ps(lowest[g]), rest);
             sum = _mm256_fmadd_ps(sum, tile[0][first + z], rest);
@@ -48,53 +63,47 @@ INLINE void some(bool short_form, bool bytes, const __m256 (*tile)[8], uint64_t 
         }
 }
 
-/// With one group, three rows go at once through half of the outputs: so each weight is taken from memory once for the three,
-/// and there are as many sums as an instruction needs to never wait for the one before.
-///
-/// While they go, the weights of the `next` tile come near: a processor does not guess where they are. A single row does it
-/// only when it is long, because a short one is soon back at the same tiles.
-INLINE void product(bool short_form, bool bytes, const __m256 (*tile)[8], uint64_t words, const uint32_t *x, uint64_t groups,
-    uint64_t rows, const uint64_t *of, const float *scales, const float *lowest, float least, const char *next, float *y, uint64_t every) {
-    uint64_t r = 0;
-    for (; groups == 1 && r + 3 <= rows; r += 3, x += 3 * words, scales += 3, lowest += 3, y += 3 * every) {
-        const char *half = next + r % 2 * words * 128;
-        some(short_form, bytes, tile, words, x, 0, scales, lowest, least, y, every, 3, 0, 4, half, 1);
-        some(short_form, bytes, tile, words, x, 0, scales, lowest, least, y, every, 3, 4, 4, half + words * 64, 1);
-    }
-    for (; r < rows; r++, x += groups * words, scales += groups, lowest += groups, y += every) {
-        if (groups > 1) some(short_form, bytes, tile, words, x, of, scales, lowest, least, y, every, 1, 0, 8, next, 0);
-        else some(short_form, bytes, tile, words, x, 0, scales, lowest, least, y, every, 1, 0, 8, next, words < 64 ? 0 : 4);
+/// With one group, three rows go at once through half of the outputs of a tile: so each weight is taken from memory once for
+/// the three, and there are as many sums as an instruction needs to never wait for the one before.
+INLINE void product(enum way way, bool bytes, const __m256 (*tile)[8], uint64_t tiles, uint64_t words, const uint32_t *x,
+    uint64_t groups, uint64_t rows, const uint64_t *of, const float *scales, const float *lowest, float least, float *y) {
+    uint64_t every = tiles * 64;
+    for (uint64_t t = 0; t < tiles; t++, tile += (bytes ? 3 : 2) + words, of += 4, y += 64) {
+        uint64_t r = 0;
+        for (; groups == 1 && r + 3 <= rows; r += 3)
+            for (int half = 0; half < 8; half += 4)
+                some(way, bytes, tile, words, x + r * words, 0, scales + r, lowest + r, least, y + r * every, every, 3, half, 4);
+        for (; r < rows && groups == 1; r++)
+            some(way, bytes, tile, words, x + r * words, 0, scales + r, lowest + r, least, y + r * every, every, 1, 0, 8);
+        for (; r < rows; r++)
+            some(way, bytes, tile, words, x + r * groups * words, of, scales + r * groups, lowest + r * groups, least, y + r * every, every, 1, 0, 8);
     }
 }
 
-/// These also ask whether the system keeps the registers of a program.
-bool bloodcam_voice_has_dot(void) {
-    return __builtin_cpu_supports("avxvnni") || (__builtin_cpu_supports("avx512vnni") && __builtin_cpu_supports("avx512vl"));
+/// The numbers that it can make products of: 0 is none, 1 of 16 bits, and 2 also of 8. This also asks whether the system keeps
+/// the registers of a program.
+int bloodcam_voice_level(void) {
+    return __builtin_cpu_supports("avxvnni") || (__builtin_cpu_supports("avx512vnni") && __builtin_cpu_supports("avx512vl")) ? 2 : 1;
 }
 
-/// `y = weights * x + bias` for the 64 outputs of a tile and each row of `x`, whose groups have `words` words of two numbers,
-/// or of four `bytes`. `of` says the group of each quarter of the outputs.
-///
-/// `seen` has the tile that came after each one the last time, by a number made from the address of that one; and at its end,
-/// the number of the one before. A wrong tile does nothing: what is brought near is not read.
-__attribute__((target("avx2,fma"))) void bloodcam_voice_tile(bool bytes, const void *tile, uint64_t words, const uint32_t *x,
-    uint64_t groups, uint64_t rows, const uint64_t *of, const float *scales, const float *lowest, float least, uint64_t *seen, float *y, uint64_t every) {
-    uint32_t number = (uint32_t)((uintptr_t)tile >> 6) * 2654435761u >> 20;
-    const char *next = (const char *)seen[number];
-    seen[seen[4096]] = (uintptr_t)tile;
-    seen[4096] = number;
-    bool short_form = __builtin_cpu_supports("avxvnni");
-    if (short_form && bytes) product(true, true, tile, words, x, groups, rows, of, scales, lowest, least, next, y, every);
-    else if (short_form) product(true, false, tile, words, x, groups, rows, of, scales, lowest, least, next, y, every);
-    else if (bytes) product(false, true, tile, words, x, groups, rows, of, scales, lowest, least, next, y, every);
-    else product(false, false, tile, words, x, groups, rows, of, scales, lowest, least, next, y, every);
+/// `y = weights * x + bias` for each row of `x`, whose groups have `words` words of two numbers, or of four `bytes`. The weights
+/// are in `tiles` of 64 outputs, one after the other, and `of` says the group of each quarter of the outputs of each one.
+__attribute__((target("avx2,fma"))) void bloodcam_voice_product(bool bytes, const void *tile, uint64_t tiles, uint64_t words, const uint32_t *x,
+    uint64_t groups, uint64_t rows, const uint64_t *of, const float *scales, const float *lowest, float least, float *y) {
+#define PRODUCT(WAY, BYTES) product(WAY, BYTES, tile, tiles, words, x, groups, rows, of, scales, lowest, least, y)
+    bool can_be_short = __builtin_cpu_supports("avxvnni");
+    if (bloodcam_voice_level() < 2) PRODUCT(PLAIN, false);
+    else if (can_be_short && bytes) PRODUCT(SHORT, true);
+    else if (can_be_short) PRODUCT(SHORT, false);
+    else if (bytes) PRODUCT(LONG, true);
+    else PRODUCT(LONG, false);
 }
 
 #else
 
-bool bloodcam_voice_has_dot(void) { return false; }
+int bloodcam_voice_level(void) { return 0; }
 
-void bloodcam_voice_tile(bool bytes, const void *tile, uint64_t words, const uint32_t *x, uint64_t groups, uint64_t rows, const uint64_t *of,
-    const float *scales, const float *lowest, float least, uint64_t *seen, float *y, uint64_t every) {}
+void bloodcam_voice_product(bool bytes, const void *tile, uint64_t tiles, uint64_t words, const uint32_t *x, uint64_t groups, uint64_t rows,
+    const uint64_t *of, const float *scales, const float *lowest, float least, float *y) {}
 
 #endif

@@ -16,7 +16,13 @@ const NUMBERS: f32 = 32654.0
 ///
 /// A row can be in groups: the outputs of a group come only from its own numbers, with its own weights.
 pub struct Products {
-    priv tiles: Vec<Tile>
+    /// The weights in tiles of 64 outputs, as many as there are registers to add them, one after the other: a processor goes over
+    /// memory faster when it is in the order in which it is used. Each one has what a whole weight is worth and what is added,
+    /// for each output, and then the weights for each two inputs. In 8 bits, before the weights is what an output gets when all
+    /// its numbers are 1.
+    priv parts: Vec<Part>
+    /// The group of each quarter of the outputs of each tile.
+    priv of: Vec<u64>
     priv groups: u64
     /// The numbers of a group, with the zeros that fill it.
     priv ins: u64
@@ -34,21 +40,9 @@ pub struct Whole {
     priv scales: Vec<f32>
     /// In 8 bits, the lowest number of each group of each row.
     priv lowest: Vec<f32>
-    /// What [[Native]] remembers, to have the weights of the next product near.
-    priv seen: Vec<u64>
 }
 
-pub fn Whole.new() -> Whole { Whole { pairs: Vec.filled(2048, 0), scales: Vec.filled(256, 0.0), lowest: Vec.filled(256, 0.0), seen: Vec.filled(4097, 0) } }
-
-/// The weights of 64 outputs: as many as there are registers to add them.
-struct Tile {
-    /// What a whole weight is worth and what is added, for each output; and the weights for each two inputs. In 8 bits, before
-    /// the weights is what an output gets when all its numbers are 1. They are together because they are used together, and come
-    /// from far.
-    parts: Vec<Part>
-    /// The group of each quarter of the outputs.
-    groups: [u64; 4]
-}
+pub fn Whole.new() -> Whole { Whole { pairs: Vec.filled(2048, 0), scales: Vec.filled(256, 0.0), lowest: Vec.filled(256, 0.0) } }
 
 /// 256 bytes, for 64 outputs. Blood aligns a vector to 16 bytes, and one that is in two lines of the cache takes twice as long.
 @align(64)
@@ -61,13 +55,14 @@ struct Part { of: [u8; 256] }
 /// outputs of a group up to a multiple of 16, and the whole row up to one of 64.
 pub fn Products.new(groups: u64, ins: u64, outs: u64, relu: bool, weight: (u64, u64, u64) -> f32, bias: (u64) -> f32) -> Products requires groups * up(ins, 16) <= 4096 {
     let (n, m) = (up(ins, 16), up(outs, 16))
-    let tiles: Vec<Tile> = []
-    for t in 0..up(groups * m, 64) / 64 {
+    let tiles = up(groups * m, 64) / 64
+    let parts: Vec<Part> = Vec.with_capacity(tiles * (2 + n / 2))
+    let of: Vec<u64> = Vec.filled(tiles * 4, 0)
+    for t in 0..tiles {
         let (steps, biases) = ([1.0f32; 64], [0.0f32; 64])
-        let of = [0u64; 4]
         for j in 0..64 {
             let (g, o) = ((t * 64 + j) / m, (t * 64 + j) % m)
-            if g < groups { of[j / 16] = g }
+            if g < groups { of[t * 4 + j / 16] = g }
             if g < groups && o < outs {
                 let (squares, most) = (0.0f32, 1.0e-30f32)
                 for i in 0..ins {
@@ -79,20 +74,21 @@ pub fn Products.new(groups: u64, ins: u64, outs: u64, relu: bool, weight: (u64, 
                 biases[j] = bias(g * outs + o)
             }
         }
-        let parts = Vec.from_fn(2 + n / 2) { part =>
-            if part < 2 { return bytes(if part == 0 { steps } else { biases }) }
-            let (pair, whole, of) = (part - 2, [0i16; 128], [0u8; 256])
+        parts.push(bytes(steps))
+        parts.push(bytes(biases))
+        for pair in 0..n / 2 {
+            let whole = [0i16; 128]
             for k in 0..128 {
                 let j = t * 64 + k / 2
                 let (g, o, i) = (j / m, j % m, pair / 8 * 16 + pair % 8 + k % 2 * 8)
                 if g < groups && o < outs && i < ins { whole[k] = (weight(g, o, i) / steps[k / 2]).round().to_i16() }
             }
-            for z in 0..8 { std.simd.i16x16.store(std.simd.i16x16.load_slice(whole, z * 16), mut of, z * 32) }
-            Part { of: of }
+            let part = Part { of: [0; 256] }
+            for z in 0..8 { std.simd.i16x16.store(std.simd.i16x16.load_slice(whole, z * 16), mut part.of, z * 32) }
+            parts.push(part)
         }
-        tiles.push(Tile { parts: parts, groups: of })
     }
-    Products { tiles: tiles, groups: groups, ins: n, least: if relu { 0.0 } else { std.f32.NEG_INFINITY }, small: false }
+    Products { parts: parts, of: of, groups: groups, ins: n, least: if relu { 0.0 } else { std.f32.NEG_INFINITY }, small: false }
 }
 
 priv fn up(x: u64, to: u64) -> u64 { (x + to - 1) / to * to }
@@ -104,11 +100,12 @@ priv fn bytes(x: [f32; 64]) -> Part {
 }
 
 /// All the rows of a batch are made whole first, and then go through the weights of a tile, so that those stay near.
-pub fn Products.run(l: Products, x: [f32], mut whole: Whole, mut y: [f32]) needs { Native } { l.run_on(Native.has_dot(), x, mut whole, mut y) }
+pub fn Products.run(l: Products, x: [f32], mut whole: Whole, mut y: [f32]) needs { Native } { l.run_on(Native.level() > 0, x, mut whole, mut y) }
 
-/// `dot` is whether the rows go through a tile in [[Native]] or here. The same bits come out.
-fn Products.run_on(l: Products, dot: bool, x: [f32], mut whole: Whole, mut y: [f32]) needs { Native } {
-    let (n, m) = (l.groups * l.ins, l.tiles.len() * 64)
+/// `native` is whether the products are made in [[Native]] or here. The same bits come out.
+fn Products.run_on(l: Products, native: bool, x: [f32], mut whole: Whole, mut y: [f32]) needs { Native } {
+    let (n, tiles) = (l.groups * l.ins, l.of.len() / 4)
+    let (m, each) = (tiles * 64, l.parts.len() / tiles)
     let (rows, most, words) = (x.len() / n, whole.pairs.len() / (n / 2), l.ins / (if l.small { 4 } else { 2 }))
     let first = 0u64
     while first < rows {
@@ -123,14 +120,14 @@ fn Products.run_on(l: Products, dot: bool, x: [f32], mut whole: Whole, mut y: [f
                 whole.scales[g] = round(x[at..at + l.ins], mut whole.pairs[g * words..g * words + words])
             }
         }
-        for t in 0..l.tiles.len() {
-            let to = first * m + t * 64
-            if dot || l.small {
-                Native.tile(l.small, l.tiles[t].parts, words, whole.pairs, l.groups, some, l.tiles[t].groups, whole.scales, whole.lowest, l.least, mut whole.seen, mut y[to..(first + some) * m], m)
-                continue
-            }
-            for r in 0..some {
-                l.tiles[t].run(whole.pairs[r * n / 2..r * n / 2 + n / 2], whole.scales[r * l.groups..r * l.groups + l.groups], l.least, mut y[to + r * m..to + r * m + 64])
+        if native || l.small {
+            Native.product(l.small, l.parts, tiles, words, whole.pairs, l.groups, some, l.of, whole.scales, whole.lowest, l.least, mut y[first * m..(first + some) * m])
+        } else {
+            for t in 0..tiles {
+                for r in 0..some {
+                    let to = (first + r) * m + t * 64
+                    run_tile(l.parts[t * each..t * each + each], l.of[t * 4..t * 4 + 4], whole.pairs[r * n / 2..r * n / 2 + n / 2], whole.scales[r * l.groups..r * l.groups + l.groups], l.least, mut y[to..to + 64])
+                }
             }
         }
         first += some
@@ -138,9 +135,9 @@ fn Products.run_on(l: Products, dot: bool, x: [f32], mut whole: Whole, mut y: [f
 }
 
 @inline(always)
-priv fn Tile.run(tile: Tile, pairs: [u32], scales: [f32], least: f32, mut y: [f32]) {
-    let (n, g) = (tile.parts.len() - 2, tile.groups)
-    let w = tile.parts[2..n + 2]
+priv fn run_tile(tile: [Part], g: [u64], pairs: [u32], scales: [f32], least: f32, mut y: [f32]) {
+    let n = tile.len() - 2
+    let w = tile[2..n + 2]
     if scales.len() == 1 {
         let all = pairs[0..n]
         finish(tile, add(w, all, all, all, all), [scales[0]; 4], least, mut y)
@@ -152,9 +149,9 @@ priv fn Tile.run(tile: Tile, pairs: [u32], scales: [f32], least: f32, mut y: [f3
 }
 
 @inline(always)
-priv fn finish(tile: Tile, sums: [simd<i32, 8>; 8], scales: [f32; 4], least: f32, mut y: [f32]) {
+priv fn finish(tile: [Part], sums: [simd<i32, 8>; 8], scales: [f32; 4], least: f32, mut y: [f32]) {
     for z in 0..8 {
-        let (step, bias) = (std.simd.f32x8.load(tile.parts[0].of, z * 32), std.simd.f32x8.load(tile.parts[1].of, z * 32))
+        let (step, bias) = (std.simd.f32x8.load(tile[0].of, z * 32), std.simd.f32x8.load(tile[1].of, z * 32))
         let all = std.simd.f32x8.fma(std.simd.i32x8.to_f32(sums[z]) * std.simd.f32x8.splat(scales[z / 2]), step, bias)
         store(std.simd.f32x8.max(std.simd.f32x8.splat(least), all), mut y, z)
     }
