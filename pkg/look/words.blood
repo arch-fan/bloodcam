@@ -26,6 +26,15 @@ pub fn field<Msg>(mut v: ui.View<Msg>, name: str, body: |mut ui.View<Msg>| -> ()
     }
 }
 
+/// How much is seen of what does nothing now. With less, the words that are not white would be hard to read.
+const FADED: f32 = 0.72
+
+/// Controls that are `on`, or that belong to something that is off. Those go on working, for the user to have them
+/// ready, and are faded because they change nothing now.
+pub fn ready<Msg>(mut v: ui.View<Msg>, key: str, on: bool, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { gap: GAP, style: v.style(ui.Style { opacity: if on { 1.0 } else { FADED } }) }) { mut v => body(mut v) }
+}
+
 /// The name of a control.
 pub fn label<Msg>(mut v: ui.View<Msg>, text: str) {
     v.text(text, text, v.style(ui.Style { font: ui.Font.sized(13.0, STRONG), color: .Some(INK) }))

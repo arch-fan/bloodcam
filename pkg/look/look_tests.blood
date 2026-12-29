@@ -12,6 +12,8 @@ test "all the letters can be read on what is behind them" {
     for ground in [GROUND, CARD, RAISED] { for ink in [FAINT, RED_INK] { assert contrast(ink, ground) >= 4.5 } }
     for ground in [BLOOD.from, BLOOD.to] { assert contrast(ON_RED, ground) >= 4.5 }
     for ground in [GLOW.from, GLOW.to] { assert contrast(INK, ground) >= 4.5 }
+    // Also those of what is off, which can be used.
+    for ground in [GROUND, CARD] { for ink in [INK, SOFT] { assert contrast(ui.Color.over_srgb(ground, ink, FADED), ground) >= 4.5 } }
 }
 
 @derive(Eq, Copy)

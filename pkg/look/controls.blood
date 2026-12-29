@@ -108,14 +108,17 @@ pub fn steps<Msg>(mut v: ui.View<Msg>, key: str, words: [str], at: u64, tone: To
     }
 }
 
+/// The color of what is chosen: what is red is what works now, and grey is what belongs to something that is off.
+pub fn accent(on: bool) -> ui.Color { if on { RED } else { FAINT } }
+
 /// Words to choose one of, side by side, in `width`. "Off" is to have nothing, so it has no color when it is the
-/// chosen one.
-pub fn segments<Msg>(mut v: ui.View<Msg>, key: str, words: [str], at: u64, width: f32, pick: |u64| -> Msg) {
+/// chosen one, and the others have it while they are `on`.
+pub fn segments<Msg>(mut v: ui.View<Msg>, key: str, words: [str], at: u64, width: f32, pick: |u64| -> Msg, on: bool = true) {
     let w = (width - 6.0) / words.len().to_f32()
     v.row(key, ui.Box { h: .Fixed { pt: HIGH }, pad: ui.Insets.all(3.0), style: v.style(ui.Style { bg: .Some(GROUND), radius: ROUND, border_w: 1.0, border: .Some(LINE) }) }) { mut v =>
         for i in 0..words.len() {
             let chosen = i == at
-            let bare = words[i] == "Off"
+            let bare = !on || words[i] == "Off"
             v.stack_ix(i, ui.Box { w: .Fixed { pt: w }, h: .Fill }) { mut v =>
                 let calm = ui.Style { font: ui.Font.aligned(13.0, if chosen { STRONG } else { TEXT }, .Center), pad: ui.Insets.zero(), radius: ROUND - 2.0, text_trim: .Cap, focus_for: v.scope_id().child("word") }
                 let style = if !chosen { ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(RAISED), pressed_bg: .Some(RAISED), color: .Some(SOFT), hover_color: .Some(INK), ..calm } } else if bare { ui.Style { bg: .Some(LINE), color: .Some(INK), ..calm } } else { ui.Style { gradient: .Some(GLOW), color: .Some(INK), ..calm } }
@@ -124,7 +127,7 @@ pub fn segments<Msg>(mut v: ui.View<Msg>, key: str, words: [str], at: u64, width
                 if chosen {
                     v.col("under", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets.xy(ROUND - 2.0, 0.0) }) { mut v =>
                         v.decorative()
-                        v.rect("line", ui.Box { h: .Fixed { pt: 2.0 }, style: v.style(ui.Style { bg: .Some(if bare { FAINT } else { RED }), radius: 1.0 }) })
+                        v.rect("line", ui.Box { h: .Fixed { pt: 2.0 }, style: v.style(ui.Style { bg: .Some(accent(!bare)), radius: 1.0 }) })
                     }
                 }
             }
@@ -136,8 +139,9 @@ pub fn segments<Msg>(mut v: ui.View<Msg>, key: str, words: [str], at: u64, width
 @derive(Copy)
 pub struct Reach { min: f32, max: f32 }
 
-/// Something between `min` and `max`, in steps of one. `label` is for who cannot see it.
-pub fn slider<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, label: str, value: f32, reach: Reach, width: f32, on_change: |f32| -> Msg) {
+/// Something between `min` and `max`, in steps of one. `label` is for who cannot see it. As in [[segments]], it
+/// has color while it is `on`.
+pub fn slider<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, label: str, value: f32, reach: Reach, width: f32, on_change: |f32| -> Msg, on: bool = true) {
     let spec = ui.kit.SliderSpec { min: reach.min, max: reach.max, step: 1.0, width }
     let knob: f32 = 16.0
     let part = ui.kit.slider_ratio(value, spec)
@@ -158,12 +162,12 @@ pub fn slider<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, label: str, value: 
         v.on_key(.End, ui.Mods {}, on_change(reach.max))
         v.row("rail", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
             v.decorative()
-            v.rect("done", ui.Box { h: .Fixed { pt: 4.0 }, w: .Fixed { pt: x + knob * 0.5 }, style: v.style(ui.Style { corners: .Capsule, gradient: .Some(ui.Gradient { from: ui.Color.from_rgb(0x5e0f1b, 1.0), to: RED }) }) })
+            v.rect("done", ui.Box { h: .Fixed { pt: 4.0 }, w: .Fixed { pt: x + knob * 0.5 }, style: v.style(ui.Style { corners: .Capsule, gradient: .Some(if on { ui.Gradient { from: ui.Color.from_rgb(0x5e0f1b, 1.0), to: RED } } else { ui.Gradient { from: RIM, to: FAINT } }) }) })
             v.rect("rest", ui.Box { h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { corners: .Capsule, bg: .Some(RIM) }) })
         }
         v.row("hand", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
             v.decorative()
-            v.rect("knob", ui.Box { style: v.style(ui.Style { corners: .Circle, bg: .Some(INK), border_w: 3.0, border: .Some(RED), focus_for: owner }), ..ui.Box.fixed(knob, knob) })
+            v.rect("knob", ui.Box { style: v.style(ui.Style { corners: .Circle, bg: .Some(INK), border_w: 3.0, border: .Some(accent(on)), focus_for: owner }), ..ui.Box.fixed(knob, knob) })
         }
     }
 }
