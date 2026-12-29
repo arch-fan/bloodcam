@@ -8,7 +8,7 @@ namespace bloodcam
 struct Wishes {
     choices: Choices
     /// Whether the others go on seeing the last picture. It is not one of the choices, because those are kept:
-    /// nobody expects an old picture the next day.
+    /// nobody expects an old picture the next day. See [[Wishes.kept]].
     frozen: bool = false
     /// One more at each [[change]].
     version: u64 = 1
@@ -26,6 +26,10 @@ struct Wishes {
 enum Flow { Live, Frozen, Off }
 
 fn Wishes.flow(w: Wishes) -> Flow { if w.choices.camera_off == .Some(true) { .Off } else if w.frozen { .Frozen } else { .Live } }
+
+/// The choices for the next start. While the picture is frozen the camera is kept as off, for the others not to see the
+/// user live if the program is killed and starts again.
+fn Wishes.kept(w: Wishes) -> Choices { Choices { camera_off: .Some(w.choices.camera_off == .Some(true) || (w.frozen && !w.quit)), ..w.choices.clone() } }
 
 /// What wakes each thread that sleeps until something changes. They are descriptors to wait on, and who was
 /// woken calls [[hush]] before it looks.

@@ -147,7 +147,7 @@ fn start(options: Choices, no_window: bool) needs { rvm.Native, v4l2.Native, pip
             show_icon(bus, all, bells)
             std.sync.Shared.release_mutex(move all)
         }
-        live(!no_window, choices, named, folder, models, wishes, board, heard, ask, bells) catch { p => trouble = .Some(p) }
+        live(!no_window, named, folder, models, wishes, board, heard, ask, bells) catch { p => trouble = .Some(p) }
         let _ = change(wishes, bells) { mut w => w.quit = true }
         microphone.join_ok()
         icon.join_ok()

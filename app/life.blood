@@ -8,14 +8,14 @@ priv const GRACE: u64 = 10_000_000_000
 /// Opens the window each time that it is asked for, and keeps what the user chooses, until the user quits.
 /// It also ends when the window is closed and there is no icon to open it again, unless it started without
 /// a window: then the user knows that it is there.
-fn live(at_once: bool, choices: Choices, named: [str], folder: str, models: Vec<str>, wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sync.Shared<std.sync.Mutex<Board>>, heard: view std.sync.Shared<std.sync.Mutex<Heard>>, ask: std.sync.Sink<Job>, bells: Bells) needs { rvm.Native, v4l2.Native, ui.WindowHost, std.os.EpollSys, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Clock, std.sys.Unix } fails { Problem } {
+fn live(at_once: bool, named: [str], folder: str, models: Vec<str>, wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sync.Shared<std.sync.Mutex<Board>>, heard: view std.sync.Shared<std.sync.Mutex<Heard>>, ask: std.sync.Sink<Job>, bells: Bells) needs { rvm.Native, v4l2.Native, ui.WindowHost, std.os.EpollSys, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Clock, std.sys.Unix } fails { Problem } {
     let watched = watch([bells.window])?
-    let (open, saved) = (at_once, choices.clone())
+    let (open, saved) = (at_once, std.sync.Shared.with_mutex(wishes) { mut w => w.kept() })
     // Until when the icon can take to come back.
     let limit: Option<u64> = .None
     loop {
         if open {
-            show(wishes, board, heard, ask, bells, find_pictures(named, folder), models) catch {
+            show(wishes, board, heard, ask, bells, find_pictures(named, folder), models, mut saved) catch {
                 p => {
                     if at_once { fail p }
                     std.sys.Stdio.eprintln(p.text)
@@ -31,8 +31,8 @@ fn live(at_once: bool, choices: Choices, named: [str], folder: str, models: Vec<
             now
         }
         // Here and not at the end, which can come without a warning when the session ends.
-        save(state_path(), saved, now.choices) catch { p => std.sys.Stdio.eprintln(p.text) }
-        saved = now.choices.clone()
+        save(state_path(), saved, now.kept()) catch { p => std.sys.Stdio.eprintln(p.text) }
+        saved = now.kept()
         if now.quit || (open && !now.open && !now.icon && at_once) { return }
         if now.icon || !at_once { limit = .None } else if limit is .None { limit = .Some(std.sys.Clock.now() + GRACE) }
         open = now.open || (limit is .Some(l) && std.sys.Clock.now() >= l)

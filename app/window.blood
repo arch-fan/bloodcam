@@ -249,12 +249,12 @@ priv const HIDDEN: u64 = 1_000_000_000
 priv const OPENING: u64 = 4
 
 /// Shows the window until it is closed, the user quits, or somebody asks for the window again: then the main
-/// thread opens another one. What is chosen in it goes to `wishes`, and what others change there comes back.
-fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sync.Shared<std.sync.Mutex<Board>>, heard: view std.sync.Shared<std.sync.Mutex<Heard>>, ask: std.sync.Sink<Job>, bells: Bells, pictures: Vec<Picture>, models: Vec<str>) needs { ui.WindowHost, rvm.Native, v4l2.Native, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Unix, std.os.EpollSys } fails { Problem } {
+/// thread opens another one. What is chosen in it goes to `wishes`, and what others change there comes back. `saved` is
+/// what the file has.
+fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sync.Shared<std.sync.Mutex<Board>>, heard: view std.sync.Shared<std.sync.Mutex<Heard>>, ask: std.sync.Sink<Job>, bells: Bells, pictures: Vec<Picture>, models: Vec<str>, mut saved: Choices) needs { ui.WindowHost, rvm.Native, v4l2.Native, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Unix, std.os.EpollSys } fails { Problem } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
     let (choices, known) = std.sync.Shared.with_mutex(wishes) { mut w => (w.choices.clone(), w.version) }
-    let saved = choices.clone()
     // What this window and the others had the last time that they told each other.
     let agreed = choices.clone()
     // Nobody rings for what was already on the boards.
@@ -389,8 +389,9 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
         }
         // Now, because the end of the session does not wait for the window to be closed.
         if changed {
-            save(state_path(), saved, p.choices) catch { Problem { text } => p.trouble = text }
-            saved = p.choices.clone()
+            let kept = std.sync.Shared.with_mutex(wishes) { mut w => w.kept() }
+            save(state_path(), saved, kept) catch { Problem { text } => p.trouble = text }
+            saved = kept
         }
     }
     match move chooser {

@@ -55,6 +55,29 @@ test "the window and the tray do not undo what the other one did in the same mom
     assert written(before.merge(all_choices("a"), all_choices("a"))) == written(before)
 }
 
+/// Whether the camera starts off when the program ends as it is in `w`.
+priv fn starts_off(w: Wishes, mut saved: Choices) -> Option<bool> needs { std.sys.Fs, std.sys.Env } fails { Problem } {
+    save("/s.toml", saved, w.kept())?
+    saved = w.kept()
+    load("/s.toml")?.choices.camera_off
+}
+
+test "the camera starts off when the program was killed with a frozen picture, and not after the user quits" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let (w, saved) = (Wishes { choices: Choices { blur: .Some(20) } }, Choices {})
+        assert starts_off(w, mut saved)? != .Some(true)
+        for ends in [false, true] {
+            w.frozen = true
+            assert starts_off(w, mut saved)? == .Some(true)
+            if ends { w.quit = true } else { w.frozen = false }
+            assert starts_off(w, mut saved)? == .Some(false)
+        }
+        // What the user turned off stays off.
+        w.choices.camera_off = .Some(true)
+        assert starts_off(w, mut saved)? == .Some(true)
+    }
+}
+
 test "every word that the command line takes is one that the file takes" {
     provide { std.sys.MemFs, std.sys.Env.Test } {
         for (key, words) in [("background", cli.Value.choices<Background>()), ("view", cli.Value.choices<View>()), ("framing", cli.Value.choices<Framing>()), ("noise", cli.Value.choices<Noise>())] {
