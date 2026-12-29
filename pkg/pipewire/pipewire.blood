@@ -32,6 +32,8 @@ pub shareable extern service Native {
     priv fn delay(microphone: u64) -> u32 = "bloodcam_pipewire_delay"
     priv fn close(microphone: u64) = "bloodcam_pipewire_close"
     priv fn hurry() = "bloodcam_pipewire_hurry"
+    priv fn show(@ptr path: [u8], path_length: u64, @ptr name: [u8], name_length: u64) -> u64 = "bloodcam_pipewire_show"
+    priv fn hide(camera: u64) = "bloodcam_pipewire_hide"
 }
 
 /// A microphone, or another thing that gives sound as one.
@@ -148,3 +150,13 @@ pub fn Microphone.close(move m: Microphone) needs { Native } {
 /// Puts this thread before those of other programs as [[Microphone.open]] does, to measure what it takes there.
 /// It gets there a moment later.
 pub fn hurry() needs { Native } { Native.hurry() }
+
+/// A virtual camera that the programs also find in PipeWire.
+@derive(Copy)
+pub struct Camera { priv raw: u64 }
+
+/// Shows the virtual camera at `path`, that somebody has to write to all the time until [[Camera.close]]. `camera.c`
+/// says why WirePlumber does not. Without PipeWire there is nobody to show it to, and nothing fails.
+pub fn Camera.open(path: str, name: str) -> Camera needs { Native } { Camera { raw: Native.show(std.bytes.of_str(path), path.len(), std.bytes.of_str(name), name.len()) } }
+
+pub fn Camera.close(c: Camera) needs { Native } { Native.hide(c.raw) }

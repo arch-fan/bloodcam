@@ -62,7 +62,7 @@ struct Eye {
 }
 
 /// All that the thread of the camera does needs these.
-priv bundle Machine = { rvm.Native, v4l2.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.EpollSys }
+priv bundle Machine = { rvm.Native, v4l2.Native, pipewire.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.EpollSys }
 
 /// The thread of the camera: what it knows between one [[Stage]] and the next, and whom it talks to.
 priv struct Worker {
@@ -509,6 +509,13 @@ priv fn Worker.attend(mut w: Worker, place: Place) -> End needs { Machine } fail
         w.black = false
         w.darken()?
     }
+    // After that picture, because before it the virtual camera is no camera for anybody.
+    let shown: Option<pipewire.Camera> = .None
+    if w.output is .Some(o) {
+        let name = if devices.find({ d => d.path == o.path() }) is .Some(d) { d.name } else { o.path() }
+        shown = .Some(pipewire.Camera.open(o.path(), name))
+    }
+    defer if shown is .Some(c) { c.close() }
     loop {
         loop {
             hush(w.bells.camera)
