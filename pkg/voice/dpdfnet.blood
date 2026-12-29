@@ -180,13 +180,13 @@ priv fn Block.new(m: onnx.Model, path: str, i: u64, bins: u64) -> Block fails { 
 }
 
 /// `x` is what the encoder found, between two rows of zeros.
-priv fn Path.run(mut p: Path, x: [f32], mut work: Work) {
+priv fn Path.run(mut p: Path, x: [f32], mut work: Work) needs { Native } {
     let n = p.x.len()
     copy(x[64..64 + n], mut p.x)
     for b in mut p.blocks { b.run(mut p.x, mut work) }
 }
 
-priv fn Block.run(mut b: Block, mut x: [f32], mut work: Work) {
+priv fn Block.run(mut b: Block, mut x: [f32], mut work: Work) needs { Native } {
     let (n, bins) = (x.len(), x.len() / 64)
     for way in 0..2 {
         b.from[way].run(x, mut work.whole, mut work.a[0..3 * n])
@@ -206,7 +206,7 @@ priv fn Block.run(mut b: Block, mut x: [f32], mut work: Work) {
 }
 
 /// `past` has the last five hops, and `y` gets what is voice in the oldest one.
-fn Dpdf.run(mut n: Dpdf, past: [Spectrum], mut work: Work, mut y: Spectrum) {
+fn Dpdf.run(mut n: Dpdf, past: [Spectrum], mut work: Work, mut y: Spectrum) needs { Native } {
     magnitudes(past[TAPS - 1], mut n.heard)
     decibels(mut n.heard)
     stand_out(mut n.heard, mut n.loud[0..HEARD], DUAL_KEPT)

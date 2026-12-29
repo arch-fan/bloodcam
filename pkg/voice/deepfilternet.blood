@@ -135,7 +135,7 @@ priv fn edges() -> Vec<u64> {
 }
 
 /// `past` has the last five hops, and `y` gets what is voice in the one in the middle.
-fn DeepFilterNet.run(mut n: DeepFilterNet, past: [Spectrum], mut work: Work, mut y: Spectrum) {
+fn DeepFilterNet.run(mut n: DeepFilterNet, past: [Spectrum], mut work: Work, mut y: Spectrum) needs { Native } {
     for b in 0..32 {
         let (from, to) = (n.edges[b], n.edges[b + 1])
         let (re, im) = (past[TAPS - 1].re[from..to], past[TAPS - 1].im[from..to])

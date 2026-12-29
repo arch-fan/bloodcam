@@ -71,7 +71,7 @@ fn Front.new(bins: u64, parts: u64, weight: (u64, u64) -> f32, bias: [f32]) -> F
 }
 
 /// `x` has the bins of this hop, one part after the other.
-fn Front.run(mut f: Front, x: [f32], mut work: Work, mut y: [f32]) {
+fn Front.run(mut f: Front, x: [f32], mut work: Work, mut y: [f32]) needs { Native } {
     let bins = y.len() / 64
     let (long, parts) = (bins + 2, x.len() / bins)
     clear(mut work.a[0..bins * f.row])
@@ -134,7 +134,7 @@ fn Encoder.new(bins: u64, move front: Front, move steps: Vec<Separable>) -> Enco
 /// Memory for the bins between two rows of zeros.
 priv fn rows(bins: u64) -> Vec<f32> { Vec.filled((bins + 2) * 64, 0.0) }
 
-fn Encoder.run(mut e: Encoder, x: [f32], mut work: Work) {
+fn Encoder.run(mut e: Encoder, x: [f32], mut work: Work) needs { Native } {
     let n = e.found[0].len()
     e.front.run(x, mut work, mut e.found[0][64..n - 64])
     for k in 0..e.steps.len() {
@@ -159,7 +159,7 @@ priv fn gated(w: [f32], bias: [f32], ins: u64, size: u64, order: [u64; 3]) -> Pr
     Products.new(1, ins, 3 * size, false, { _, o, i => w[(order[o / size] * size + o % size) * ins + i] }, { o => bias[order[o / size] * size + o % size] })
 }
 
-fn Gru.run(mut g: Gru, x: [f32], mut work: Work) {
+fn Gru.run(mut g: Gru, x: [f32], mut work: Work) needs { Native } {
     let (n, size) = (3 * g.h.len(), g.size)
     g.from.run(x, mut work.whole, mut work.a[0..n])
     g.own.run(g.h, mut work.whole, mut work.b[0..n])
@@ -176,7 +176,7 @@ struct Memory {
     x: Vec<f32>
 }
 
-fn Memory.run(mut m: Memory, x: [f32], mut work: Work) {
+fn Memory.run(mut m: Memory, x: [f32], mut work: Work) needs { Native } {
     m.start.run(x, mut work.whole, mut m.x)
     for g in mut m.grus {
         g.run(m.x, mut work)
@@ -201,7 +201,7 @@ struct GainsDecoder {
 }
 
 /// `found` is that of the encoder of the bands.
-fn GainsDecoder.run(mut d: GainsDecoder, x: [f32], found: [Vec<f32>], mut work: Work) {
+fn GainsDecoder.run(mut d: GainsDecoder, x: [f32], found: [Vec<f32>], mut work: Work) needs { Native } {
     d.memory.run(x, mut work)
     let to = d.rows[0].len() - 64
     if d.more is .Some(l) {
@@ -241,7 +241,7 @@ struct FilterDecoder {
 }
 
 /// `x` is what is known of the hop, and `found` the first thing that the encoder of the lowest bins found.
-fn FilterDecoder.run(mut d: FilterDecoder, x: [f32], found: [f32], mut work: Work) {
+fn FilterDecoder.run(mut d: FilterDecoder, x: [f32], found: [f32], mut work: Work) needs { Native } {
     d.memory.run(x, mut work)
     d.skip.run(x, mut work.whole, mut work.a[0..256])
     add_to(work.a[0..256], mut d.memory.x)
