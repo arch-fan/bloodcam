@@ -31,6 +31,8 @@ struct Board {
     watched: bool = false
     report: Report = Report {}
     devices: Vec<v4l2.Device> = []
+    /// The path of the virtual camera that the worker has open, or nothing.
+    writes: str = ""
     engines: Vec<rvm.Engine> = []
     /// RGBA, or nothing when the others have a black picture, and whether nobody has taken it yet.
     preview: Vec<u8> = []
@@ -464,8 +466,8 @@ priv fn Worker.work(mut w: Worker, mut s: Stage, place: Place, opened: Eye) -> E
 
 /// Looks again for the cameras that there are, and says so on the board.
 fn look_for_cameras(board: view std.sync.Shared<std.sync.Mutex<Board>>) -> Vec<v4l2.Device> needs { v4l2.Native, std.sys.Fs } {
-    let known = std.sync.Shared.with_mutex(board) { mut b => b.devices.clone() }
-    let now = v4l2.list(known)
+    let (known, writes) = std.sync.Shared.with_mutex(board) { mut b => (b.devices.clone(), b.writes.clone()) }
+    let now = mark_output(v4l2.list(known), writes)
     std.sync.Shared.with_mutex(board) { mut b => b.devices = now.clone() }
     now
 }
@@ -510,7 +512,11 @@ priv fn Worker.attend(mut w: Worker, place: Place) -> End needs { Machine } fail
     let device = pick_camera(devices, place.camera)?
     let (path, mode) = (devices[device].path.clone(), pick_mode(devices[device].modes, place.mode)?)
     w.others = false
-    if pick_output(devices, place.output) is .Some(to) { w.output = .Some(v4l2.Output.open(to, mode, v4l2.colors(path, mode)?)?) }
+    defer std.sync.Shared.with_mutex(w.board) { mut b => b.writes = "" }
+    if pick_output(devices, place.output) is .Some(to) {
+        std.sync.Shared.with_mutex(w.board) { mut b => b.writes = to.clone() }
+        w.output = .Some(v4l2.Output.open(to, mode, v4l2.colors(path, mode)?)?)
+    }
     defer if std.mem.replace(mut w.output, .None) is .Some(o) { o.close() }
     w.pace = (MISSED / mode.fps() * 1.0e9).to_u64()
     // What is frozen stays with another camera, if it has the same size.

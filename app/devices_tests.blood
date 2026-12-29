@@ -48,6 +48,15 @@ test "only a camera that is in use counts among those that cannot be opened" {
     assert cameras([odd.clone(), v4l2.Device { name: "Bloodcam", ..busy.clone() }]).is_empty()
 }
 
+test "the virtual camera that is open is no camera to choose, also with the name of another program" {
+    let all = some_devices()
+    all[1] = a_device("/dev/video1", "OBS Virtual Camera", false, [a_mode(.Nv12, 1920, 1080, 30)])
+    assert cameras(all) == [1, 2, 4]
+    let now = mark_output(all.clone(), "/dev/video1")
+    assert cameras(now) == [2, 4] && now[1].name == "OBS Virtual Camera"
+    assert mark_output(all.clone(), "") == all
+}
+
 test "no camera is not the same as one that cannot be used" {
     let ours = v4l2.Device { path: "/dev/video3", name: "Bloodcam", output: false, problem: v4l2.UNREADABLE }
     assert (try pick_camera([a_device("/dev/video1", "Dummy", true, []), ours], .None)) is .Err(Problem { text: "no camera is connected", .. })

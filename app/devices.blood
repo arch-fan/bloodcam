@@ -29,6 +29,17 @@ fn is_usable(m: v4l2.Mode) -> bool { m.width % 4 == 0 && m.height % 2 == 0 && m.
 /// While this program writes to it, it looks like any other camera.
 fn is_ours(d: v4l2.Device) -> bool { d.name.lower() == "bloodcam" }
 
+/// `all`, where the one at `writes` is the virtual camera that this program has open. It can have any name, and it looks
+/// like any other camera too.
+fn mark_output(move all: Vec<v4l2.Device>, writes: str) -> Vec<v4l2.Device> {
+    if all.find_index({ d => d.path == writes }) is .Some(i) {
+        all[i].output = true
+        all[i].modes = []
+        all[i].problem = ""
+    }
+    all
+}
+
 /// The real cameras that can be used, and after them those that other programs leave no room to look at.
 fn cameras(all: [v4l2.Device]) -> Vec<u64> {
     let found = [i for i in 0..all.len() if !all[i].output && !is_ours(all[i]) && all[i].modes.any { m => is_usable(m) }]
