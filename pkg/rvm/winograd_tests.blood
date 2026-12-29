@@ -75,7 +75,7 @@ test "Winograd gives what the convolution gives" (seed: u64) {
     forward(mut to)
     backward(mut back)
     let points = run_square(to.out, "d", picture, "z", 6)
-    for f in 0..36 { points[f] *= at_point(weights, 9, f).to_f64() }
+    for f in 0..36 { points[f] *= at_point(weights, 9, factors(f)).to_f64() }
     let result = run_square(back.out, "f", points, "r", 4)
     for y in 0..4 {
         for x in 0..4 {

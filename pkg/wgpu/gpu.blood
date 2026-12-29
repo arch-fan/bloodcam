@@ -266,16 +266,36 @@ priv fn Gpu.own(mut g: Gpu, made: Owned, doing: str) needs { Native } fails { Er
     g.check(doing)?
 }
 
-priv fn raw_buffer(mut g: Gpu, bytes: u64, usage: u64) -> u64 needs { Native } fails { Error } {
-    let raw = Native.create_buffer(g.device, BufferDesc { usage, size: bytes })
+priv fn raw_buffer(mut g: Gpu, bytes: u64, usage: u64, mapped: u32 = 0) -> u64 needs { Native } fails { Error } {
+    let raw = Native.create_buffer(g.device, BufferDesc { usage, size: bytes, mapped })
     g.own(.Buffer(raw), "making a buffer of ${bytes} bytes")?
     raw
 }
 
+priv const FOR_KERNELS: u64 = USAGE_STORAGE | USAGE_COPY_DST | USAGE_COPY_SRC
+
 /// A buffer for kernels only.
 pub fn Gpu.buffer(mut g: Gpu, bytes: u64) -> Buffer needs { Native } fails { Error } {
     let size = (bytes + 3) / 4 * 4
-    Buffer { raw: raw_buffer(mut g, size, USAGE_STORAGE | USAGE_COPY_DST | USAGE_COPY_SRC)?, size }
+    Buffer { raw: raw_buffer(mut g, size, FOR_KERNELS)?, size }
+}
+
+/// A buffer for kernels only, and the address where the CPU writes with [[put]] what it starts with, until [[Gpu.seal]].
+/// The rest is zeros.
+pub fn Gpu.draft(mut g: Gpu, bytes: u64) -> (Buffer, u64) needs { Native } fails { Error } {
+    let room = (bytes + 3) / 4 * 4
+    let raw = raw_buffer(mut g, room, FOR_KERNELS, 1)?
+    let at = Native.mapped(raw, size(0), size(room))
+    g.check("mapping a buffer")?
+    (Buffer { raw, size: room }, at)
+}
+
+/// Writes `data` at the address `to`. Several threads can do it at once.
+pub fn put(to: u64, data: [u8]) needs { Native } { let _ = Native.put_bytes(to, data, size(data.len())) }
+
+pub fn Gpu.seal(mut g: Gpu, b: Buffer) needs { Native } fails { Error } {
+    Native.unmap(b.raw)
+    g.check("filling a buffer")?
 }
 
 /// A buffer that the CPU writes or reads on every frame.

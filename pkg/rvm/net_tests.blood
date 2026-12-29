@@ -238,8 +238,7 @@ test "a workgroup fills what the GPU runs as one, and goes over the same pixels"
     for (together, rows) in [(4u64, 1u64), (8, 1), (16, 1), (32, 2), (64, 2)] {
         let p = plan(lower(model, 1280, 720, 0.5)?, .None, together)?
         assert p.rows == rows
-        let values: Vec<f32> = []
-        let layers = pack(p, model, mut values)?
+        let layers = place_weights(p, model)?.0
         for s in all_kernels(p, layers, true)? {
             let (across, down) = size_of(s)?
             assert across * down >= std.num.min(together, 32)
@@ -262,12 +261,29 @@ test "a workgroup fills what the GPU runs as one, and goes over the same pixels"
 test "the kernels of a network are the same as the last time" {
     let model = small(1280, 720)?
     let p = plan(lower(model, 1280, 720, 0.5)?)?
-    let values: Vec<f32> = []
-    let layers = pack(p, model, mut values)?
+    let layers = place_weights(p, model)?.0
     let all = ""
     for f16 in [true, false] {
         for s in all_kernels(p, layers, f16)? { all.push("${s.name} ${s.groups.x} ${s.groups.y} ${s.groups.z}\n${s.wgsl}") }
         all.push(write_matte(p, layers, f16)?)
     }
     assert std.enc.hex_str(std.hash.blake3(std.bytes.of_str(all)))[0..16] == "10cf05c15d5339dc"
+}
+
+test "the weights fill their places one after the other, and each convolution finds its own" {
+    let model = small(1280, 720)?
+    let p = plan(lower(model, 1280, 720, 0.5)?)?
+    let (layers, loads, cells) = place_weights(p, model)?
+    let end: u64 = 0
+    for l in loads {
+        // Up to three cells between two convolutions have nothing.
+        assert l.at >= end && l.at < end + 4
+        end = l.at + l.cells
+        assert pack(p, model, l, true).len() == l.cells * 8
+        assert pack(p, model, l, false).len() == l.cells * 16
+        let layer = layers.get(l.value)?
+        if l.point == 0 { assert l.at == layer.weights }
+        if l.point + 1 == points_of(l.way) && layer.bias is .Some(b) { assert b == end - slices(shape(p, l.value)) }
+    }
+    assert cells >= end && cells < end + 4
 }

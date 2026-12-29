@@ -17,10 +17,13 @@ priv const POINTS: [[f64; 3]; 6] = [
     [0.0, 0.0, 2.5]
 ]
 
-/// The window of 3x3 that starts at `from`, at the point `f` of the 36.
-priv fn at_point(weights: [f32], from: u64, f: u64) -> f32 {
+/// What each weight of a window of 3x3 is multiplied by at the point `f` of the 36.
+priv fn factors(f: u64) -> Vec<f64> { [POINTS[f / 6][k / 3] * POINTS[f % 6][k % 3] for k in 0..9] }
+
+/// The window of 3x3 that starts at `from`, at the point that `by` are the [[factors]] of.
+priv fn at_point(weights: [f32], from: u64, by: [f64]) -> f32 {
     let sum: f64 = 0.0
-    for k in 0..9 { sum += POINTS[f / 6][k / 3] * POINTS[f % 6][k % 3] * weights[from + k].to_f64() }
+    for k in 0..9 { sum += by[k] * weights[from + k].to_f64() }
     sum.to_f32()
 }
 
