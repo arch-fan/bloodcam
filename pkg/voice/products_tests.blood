@@ -99,22 +99,24 @@ test "the loudest product that there can be does not leave 32 bits" {
             for (dot, largest) in ways() {
                 let l = shrunk(Products.new(1, count, 1, false, { _, _, i => if i % 2 == 0 { 0.5 } else { -0.5 } }, { _ => 0.0 }), largest)
                 l.run_on(dot, x, mut whole, mut y)
-                assert (y[0] - sum).abs() < sum * 1.0e-3
+                // Joined, weights that are all the largest are 31.75, and 32 once they are whole.
+                assert (y[0] - sum).abs() < sum * if largest == 127.0 { 1.0e-2 } else { 1.0e-3 }
             }
         }
     }
 }
 
-test "the loudest four products that are joined do not leave 16 bits" {
-    // Each output has weights only for four numbers that are joined, and those numbers are the largest.
+test "the loudest eight products that are joined do not leave 16 bits" {
+    // Each output has weights only for eight numbers that are joined, and those numbers are the largest. Out of 16 bits half
+    // of the sum is lost, and by rounding, less than a hundredth.
     let x: Vec<f32> = Vec.from_fn(48) { i => if i < 32 { 1.0 } else { 0.0 } }
     provide { Native } {
         for (dot, largest) in ways() {
             for weight in [1.0f32, -1.0] {
-                let l = shrunk(Products.new(1, 48, 8, false, { _, o, i => if i / 16 * 4 + i % 8 / 4 * 2 + i % 2 == o { weight } else { 0.0 } }, { _ => 0.0 }), largest)
+                let l = shrunk(Products.new(1, 48, 4, false, { _, o, i => if i / 16 * 2 + i % 2 == o { weight } else { 0.0 } }, { _ => 0.0 }), largest)
                 let (whole, y): (Whole, Vec<f32>) = (Whole.new(), Vec.filled(64, 0.0))
                 l.run_on(dot, x, mut whole, mut y)
-                for o in 0..8 { assert (y[o] - 4.0 * weight).abs() < 1.0e-2 }
+                for o in 0..4 { assert (y[o] - 8.0 * weight).abs() < 8.0e-2 }
             }
         }
     }

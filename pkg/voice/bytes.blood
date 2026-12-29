@@ -6,8 +6,8 @@
 /// sound 60 decibels under a normal one comes out worse.
 ///
 /// The numbers of a row go from 0, which is the lowest of them, to 255, the highest; and the weights of an output, up to 127.
-/// Without that instruction the sum of four products has to fit in 16 bits: so the numbers go up to 127, and one output of
-/// each eight has smaller weights.
+/// Without that instruction the sum of eight products has to fit in 16 bits: so the numbers go up to 127, and the weights of
+/// two outputs of each three are a fifth smaller.
 namespace voice
 
 /// From 16 bits to 8, for numbers up to `largest`: that of [[Native]], or 127.
@@ -19,7 +19,7 @@ fn Products.shrink(mut l: Products, largest: f32) {
     l.largest = largest
 }
 
-/// With `joined`, the sum of four products fits in 16 bits: they are of two words that go together, as `add` in `dot.c` has them.
+/// With `joined`, the sum of eight products fits in 16 bits: they are of four words that go together, as `add` in `dot.c` has them.
 priv fn shrink_tile(tile: [Part], joined: bool, mut to: Vec<Part>) {
     let n = (tile.len() - 2) * 2
     let (steps, ones) = (floats(tile[0]), [0.0f32; 64])
@@ -29,8 +29,8 @@ priv fn shrink_tile(tile: [Part], joined: bool, mut to: Vec<Part>) {
         let most = 1.0f32
         for i in 0..n { most = std.num.max(most, whole_weight(tile, i, j).abs()) }
         less[j] = 127.0 / most
-        // Each weight can be half more once it is whole: 127 * (256 + 4 / 2) is under 2^15.
-        if joined { less[j] = std.num.min(less[j], 256.0 / heaviest(tile, j)) }
+        // Each weight can be half more once it is whole: 127 * (254 + 8 / 2) is under 2^15.
+        if joined { less[j] = std.num.min(less[j], 254.0 / heaviest(tile, j)) }
         steps[j] = steps[j] / less[j]
     }
     let words: Vec<Part> = []
@@ -52,14 +52,14 @@ priv fn shrink_tile(tile: [Part], joined: bool, mut to: Vec<Part>) {
     to.append_move(words)
 }
 
-/// The most that the weights of one sign add up to in four products of the output `j` that are joined.
+/// The most that the weights of one sign add up to in eight products of the output `j` that are joined.
 priv fn heaviest(tile: [Part], j: u64) -> f32 {
     let (n, most) = ((tile.len() - 2) * 2, 1.0f32)
-    for first in 0..n / 4 {
+    for first in 0..n / 8 {
         let (up, down) = (0.0f32, 0.0f32)
-        for k in 0..4 {
-            // Two inputs of a word, and the same two of the next one.
-            let w = whole_weight(tile, first / 4 * 16 + first % 4 / 2 * 4 + first % 2 + k / 2 * 2 + k % 2 * 8, j)
+        for k in 0..8 {
+            // Two inputs of a word, and the same two of the next three.
+            let w = whole_weight(tile, first / 2 * 16 + first % 2 + k / 2 * 2 + k % 2 * 8, j)
             if w > 0.0 { up += w } else { down -= w }
         }
         most = std.num.max(most, std.num.max(up, down))

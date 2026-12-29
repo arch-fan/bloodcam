@@ -24,12 +24,14 @@ enum way {
 /// `sum` with the products of the word `x` and the weights `w`; of 8 bits, those of `x` have no sign. The instructions are not
 /// intrinsics because clang makes two of one in some loops.
 ///
-/// Without them, the products of two words are joined in 16 bits, where they fit: see `shrink_tile` in `bytes.blood`. So the
-/// slow half, to widen them to 32 bits, is made once for both.
+/// Without them, the products of four words are joined in 16 bits, where they fit: see `shrink_tile` in `bytes.blood`. So the
+/// slow half, to widen them to 32 bits, is made once for the four.
 INLINE __m256i add(enum way way, bool bytes, __m256i sum, const uint32_t *x, const __m256i (*w)[8], int z) {
 #define ADD(INSTRUCTION) __asm__(INSTRUCTION " %2, %1, %0" : "+x"(sum) : "x"(_mm256_set1_epi32(*x)), "x"(w[0][z]))
     if (way == JOINED) {
-        __m256i joined = _mm256_add_epi16(_mm256_maddubs_epi16(_mm256_set1_epi32(x[0]), w[0][z]), _mm256_maddubs_epi16(_mm256_set1_epi32(x[1]), w[1][z]));
+        __m256i joined = _mm256_setzero_si256();
+#pragma clang loop unroll(full)
+        for (int k = 0; k < 4; k++) joined = _mm256_add_epi16(joined, _mm256_maddubs_epi16(_mm256_set1_epi32(x[k]), w[k][z]));
         return _mm256_add_epi32(sum, _mm256_madd_epi16(joined, _mm256_set1_epi16(1)));
     }
     if (bytes && way == SHORT) ADD("%{vex%} vpdpbusd");
@@ -54,8 +56,8 @@ INLINE void some(enum way way, bool bytes, const __m256 (*tile)[8], uint64_t wor
     for (int r = 0; r < rows; r++)
 #pragma clang loop unroll(full)
         for (int z = 0; z < count; z++) s[r][z] = _mm256_setzero_si256();
-    for (uint64_t i = 0; i < words; i += way == JOINED ? 2 : 1) {
-        for (int z = 0; z < (way == JOINED ? 2 * count : count); z += 2) _mm_prefetch((const char *)&w[i][first + z] + AHEAD, _MM_HINT_T1);
+    for (uint64_t i = 0; i < words; i += way == JOINED ? 4 : 1) {
+        for (int z = 0; z < (way == JOINED ? 4 * count : count); z += 2) _mm_prefetch((const char *)&w[i][first + z] + AHEAD, _MM_HINT_T1);
         for (int z = 0; z < count; z++)
             for (int r = 0; r < rows; r++) s[r][z] = add(way, bytes, s[r][z], x + (of ? of[z / 2] : r) * words + i, w + i, first + z);
     }
