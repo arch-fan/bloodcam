@@ -56,7 +56,7 @@ priv fn Voice.new(move network: Network) -> Voice {
 
 /// Puts the voice in `sound`, `delay` frames later, with the noise at `left` of what it was (0 to 1). It asks for no memory.
 pub fn Voice.hop(mut v: Voice, mut sound: [f32], left: f32) needs { Native } requires sound.len() == HOP {
-    let old = Native.enter()
+    let old = enter()
     v.sound.copy_within(0, HOP, HOP)
     take(sound, mut v.sound[HOP..2 * HOP])
     multiply(v.sound, v.window, mut v.x)
@@ -81,7 +81,7 @@ pub fn Voice.hop(mut v: Voice, mut sound: [f32], left: f32) needs { Native } req
     multiply(v.x[0..HOP], v.window[0..HOP], mut sound)
     add_to(v.rest, mut sound)
     multiply(v.x[HOP..2 * HOP], v.window[HOP..2 * HOP], mut v.rest)
-    Native.leave(old)
+    let _ = Native.set(old)
 }
 
 /// How many frames later the voice comes out: the hops that the network looks ahead, and one for the window.

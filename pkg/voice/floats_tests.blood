@@ -1,0 +1,13 @@
+namespace voice
+
+test "a number too small is zero between the two, and what it was after" {
+    provide { Native } {
+        let small: f32 = 1.0e-39
+        let before = small.black_box() * 0.5
+        let old = enter()
+        let (made, taken) = (1.0e-38f32.black_box() * 0.5, small.black_box() * 1.0e6)
+        let _ = Native.set(old)
+        assert before != 0.0 && small.black_box() * 0.5 == before
+        assert made == 0.0 && taken == 0.0
+    }
+}

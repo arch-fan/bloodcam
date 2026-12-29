@@ -1,8 +1,23 @@
 namespace voice
 
-/// How this thread takes the numbers too small to be written whole: `enter` makes them zero, and gives what `leave` needs to
-/// put it back as it was.
+/// How a thread counts, as libc keeps it: on x86-64 the last word is MXCSR, and on arm64 the first one is FPCR.
+@derive(Copy) @repr(C)
+priv struct Floats { words: [u32; 8] = [0; 8] }
+
 pub shareable extern service Native {
-    priv fn enter() -> u32 = "bloodcam_voice_enter"
-    priv fn leave(old: u32) = "bloodcam_voice_leave"
+    priv fn get(mut to: Floats) -> i32 = "fegetenv"
+    priv fn set(from: Floats) -> i32 = "fesetenv"
+}
+
+/// Makes the numbers under 1e-38 zero for the thread that calls, and gives how it was. A
+/// processor takes a hundred times longer with them, and other programs give them when a sound fades out.
+priv fn enter() -> Floats needs { Native } {
+    let old = Floats {}
+    let _ = Native.get(mut old)
+    let new = old
+    // Bits 15 and 6 are those that come out and those that come in, and on arm64 bit 24 is both. MXCSR is never 0, and
+    // arm64 does not write that word.
+    if old.words[7] != 0 { new.words[7] = old.words[7] | 0x8040 } else { new.words[0] = old.words[0] | 1 << 24 }
+    let _ = Native.set(new)
+    old
 }
