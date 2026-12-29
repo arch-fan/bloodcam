@@ -1,8 +1,6 @@
 /// Takes the noise out of a voice as it comes, a hop at a time.
 namespace voice
 
-pub const RATE: u32 = 48000
-
 /// The frames of a hop: ten milliseconds.
 pub const HOP: u64 = 480
 
