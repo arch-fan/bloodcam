@@ -1,21 +1,24 @@
 #!/usr/bin/env bash
-# Builds the rpm of this folder in dist/, in a container of Fedora with podman or docker.
+# Builds the rpm of this folder in dist/, in a container of Fedora with docker or podman.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-# The oldest one with support: what is built there runs in the later ones too.
-fedora=44
-
 if [ "${1:-}" != inside ]; then
+  docker=$(command -v docker || command -v podman)
+  # Its name says what is in it, so it is only made again when one of these files changes.
+  files=(packaging/fedora/{Containerfile,sources,*.spec} packaging/wgpu-native.patch app/models.blood package.lock workspace.blood)
+  image=bloodcam-rpm:$(cat "${files[@]}" | sha256sum | cut -c 1-16)
+  "$docker" image inspect "$image" >/dev/null 2>&1 ||
+    "$docker" build --tag "$image" --file packaging/fedora/Containerfile .
+
   work=$(mktemp -d)
   trap 'rm -rf "${work:?}"' EXIT
   git ls-files -z --cached --others --exclude-standard | tar --null --files-from=- -czf "$work/bloodcam.tar.gz"
-  "$(command -v podman || command -v docker)" run --rm --security-opt label=disable -v "$work:/work" \
-    "registry.fedoraproject.org/fedora:$fedora" bash -euc '
-      mkdir /repository
-      tar -xzf /work/bloodcam.tar.gz -C /repository
-      /repository/packaging/fedora/build inside
-      chown --reference=/work /work/*.rpm'
+  "$docker" run --rm --network none --security-opt label=disable -v "$work:/work" "$image" bash -euc '
+    mkdir /repository
+    tar -xzf /work/bloodcam.tar.gz -C /repository
+    /repository/packaging/fedora/build inside
+    chown --reference=/work /work/*.rpm'
   mkdir -p dist
   cp "$work"/*.rpm dist
   ls -l dist
@@ -24,19 +27,7 @@ fi
 
 version=$(sed -n 's/^const VERSION: str = "\(.*\)"$/\1/p' app/main.blood)
 top=/root/rpmbuild
-mkdir -p $top/SOURCES
 tar -czf $top/SOURCES/bloodcam.tar.gz .
-
-# High is large and few people choose it, so the window downloads it.
-grep -hE '^[^ ]+ [0-9]+ [0-9a-f]{64} https://' packaging/fedora/sources app/models.blood | grep -v resnet50 |
-  while read -r file _ sum url; do
-    to=$top/SOURCES/$(basename "$file")
-    curl --disable --fail --silent --show-error --location --retry 3 --output "$to" "$url"
-    echo "$sum  $to" | sha256sum --check --quiet
-  done
-
-dnf -y -q install --setopt=install_weak_deps=False rpm-build rpmlint 'dnf5-command(builddep)'
-dnf -y -q builddep --setopt=install_weak_deps=False --define "app_version $version" packaging/fedora/bloodcam.spec
 rpmbuild -bb --define "app_version $version" packaging/fedora/bloodcam.spec
 rpmlint --config packaging/fedora/rpmlint.toml $top/RPMS/*/*.rpm
 cp $top/RPMS/*/*.rpm /work
