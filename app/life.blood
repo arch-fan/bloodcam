@@ -17,6 +17,7 @@ fn live(at_once: bool, named: [str], folder: str, places: [str], wishes: view st
                 closed = true
             } catch {
                 p => {
+                    notify("Bloodcam cannot open its window", p.text)
                     if first { fail p }
                     std.sys.Stdio.eprintln(p.text)
                     if alone { return }

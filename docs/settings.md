@@ -54,9 +54,8 @@ If the program is killed, or your session ends, while the picture is frozen, the
 `state.toml.broken`.
 
 When nobody uses the camera, or its window is closed, minimized or in another workspace, it is closed after ten
-seconds. With X11 the program cannot know that its window is minimized, so there you have to close it. Then
-Bloodcam only waits: it wakes up less than once a second, does not use the GPU, and lets the sound card
-sleep. There is no need to quit it to save battery.
+seconds. Then Bloodcam only waits: it wakes up less than once a second, does not use the GPU, and lets the
+sound card sleep. There is no need to quit it to save battery.
 
 ## Home Manager
 

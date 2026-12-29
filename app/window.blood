@@ -286,6 +286,7 @@ priv const OPENING: u64 = 4
 /// thread opens another one. What is chosen in it goes to `wishes`, and what others change there comes back. `saved` is
 /// what the file has.
 fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sync.Shared<std.sync.Mutex<Board>>, heard: view std.sync.Shared<std.sync.Mutex<Heard>>, ask: std.sync.Sink<Job>, errands: view std.sync.Shared<std.sync.Mutex<Errands>>, send: std.sync.Sink<Errand>, bells: Bells, pictures: Vec<Picture>, places: [str], mut saved: Choices) needs { ui.WindowHost, rvm.Native, v4l2.Native, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Unix, std.os.EpollSys } fails { Problem } {
+    if (std.sys.Env.var("WAYLAND_DISPLAY") ?? "") == "" { fail problem("Bloodcam needs a desktop with Wayland, and this session has none. Log out, and choose one with Wayland when you log in.") }
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
     let (choices, known, lost) = std.sync.Shared.with_mutex(wishes) { mut w => (w.choices.clone(), w.version, std.mem.replace(mut w.lost, "")) }
@@ -448,7 +449,7 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
         .Some(c) => c.close()
         .None => {}
     }
-    if r.open_error_count() > 0 { fail problem("the window cannot open: there is no desktop to show it") }
+    if r.open_error_count() > 0 { fail problem("The window cannot open: the desktop or the driver of the GPU does not let it.") }
 }
 
 /// Moves the page until the open list is whole in sight. `ui` does not do it by itself. Answers whether the list

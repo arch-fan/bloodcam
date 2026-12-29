@@ -11,6 +11,7 @@ let
     wgpu-native
     wayland
     libxkbcommon
+    # Without its headers pkg/ui leaves out all of the window, although only Wayland is used.
     libxcb
     harfbuzz
     fontconfig

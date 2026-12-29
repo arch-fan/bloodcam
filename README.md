@@ -36,6 +36,8 @@ your computer.
 
 ## Install
 
+It needs a desktop with Wayland, as those of GNOME and KDE are now.
+
 ### Fedora
 
 For Fedora 44 and later, on a computer with an Intel or AMD processor:

@@ -45,8 +45,8 @@ BuildRequires:  pkgconfig(harfbuzz)
 BuildRequires:  pkgconfig(level-zero)
 BuildRequires:  pkgconfig(libpipewire-0.3)
 BuildRequires:  pkgconfig(wayland-client)
+# pkg/ui leaves out all of the window without the headers of X11, although only Wayland is used.
 BuildRequires:  pkgconfig(xcb)
-BuildRequires:  pkgconfig(xcb-randr)
 BuildRequires:  pkgconfig(xkbcommon)
 
 # The loader is opened by its name, so rpm does not see it. Mesa has a driver for almost every GPU, and one for the
