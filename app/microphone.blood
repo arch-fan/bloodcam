@@ -119,6 +119,11 @@ fn Ear.take(mut e: Ear, ready: std.sync.Channel<Filter>) -> bool {
     e.waiting -= 1
     // Of those that were asked for in a row only the last one counts.
     if f.noise != e.noise { return false }
+    // What cannot run does not take the place of what works.
+    if f.problem != "" && !e.path.filters[0].voice.is_empty() {
+        e.path.filters[0].problem = f.problem.clone()
+        return true
+    }
     e.path.filters.push(f)
     true
 }

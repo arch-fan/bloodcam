@@ -119,7 +119,7 @@ fn Panel.lack(p: Panel, part: Part) -> Option<State> {
     let (file, word): (str, str) = match part {
         // It works with any other one.
         .Camera => if p.models.all({ x => p.missing.any({ m => m.file == x }) }) { (p.missing_model(), "Not working") } else { return .None }
-        .Noise => (model_of(p.choices.noise ?? NOISE), "Not removed")
+        .Noise => (model_of(p.choices.noise ?? NOISE), p.removed())
         .Settings => (p.missing_model(), "")
         _ => return .None
     }
@@ -176,6 +176,9 @@ priv fn Panel.background_state(p: Panel) -> State {
     State { tone: .Care, word: "No picture", line: sentence(p.report.warning), action: .Some(("Choose a picture", Msg.Open { part: .Some(.Background) })) }
 }
 
+/// What takes the noise out while the one that was chosen cannot.
+priv fn Panel.removed(p: Panel) -> str { if p.heard.noise == .Off { "Not removed" } else { "Still ${NOISES[ui.Choice.index(p.heard.noise)]}" } }
+
 /// Whether the noise is taken out as the user wants.
 priv fn Panel.noise_state(p: Panel) -> State {
     let wanted = p.choices.noise ?? NOISE
@@ -183,7 +186,7 @@ priv fn Panel.noise_state(p: Panel) -> State {
     if p.lack(.Noise) is .Some(s) { return s }
     // Nobody hears it.
     if wanted == .Off || p.is_mute() || p.heard.from == "" { return calm }
-    if p.heard.problem != "" { return State { tone: .Care, word: "Not removed", line: sentence(p.heard.problem) } }
+    if p.heard.problem != "" { return State { tone: .Care, word: p.removed(), line: sentence(p.heard.problem) } }
     if !p.slow { return calm }
     let line = "This computer cannot keep up, so your voice has gaps."
     let (more, action): (str, Option<(str, Msg)>) = match wanted {

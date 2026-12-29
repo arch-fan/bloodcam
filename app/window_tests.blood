@@ -170,6 +170,10 @@ test "a model that is missing can be downloaded from the strip and from its pane
     on(mut p, .Noise { to: .Best })
     assert p.todo.errand == .Some(bring.clone())
     assert p.notice() is .Some(s) && s.tone == .Care && s.action == .Some(("Download 15 MB", Msg.Do { errand: bring.clone() }))
+    assert p.state(.Noise).word == "Not removed"
+    // The one of before goes on.
+    p.heard.noise = .Light
+    assert p.state(.Noise).word == "Still Light"
     p.errands.download = Download { file: best.clone(), got: 7_428_553, going: true }
     assert p.state(.Noise).word == "Downloading"
     assert p.notice() is .Some(s) && s.line == "Downloading the noise removal “Best”: 7 of 15 MB." && s.action == .Some(("Cancel", Msg.Stop)) && s.part is .Some(x) && x > 0.49 && x < 0.51
