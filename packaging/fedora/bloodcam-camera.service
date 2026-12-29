@@ -1,0 +1,17 @@
+# For the start of the computer. The window of Bloodcam turns it on when it adds the camera.
+[Unit]
+Description=Virtual camera of Bloodcam
+# akmods builds the driver again when there is a new version of Linux.
+After=akmods.service systemd-modules-load.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=/usr/sbin/modprobe v4l2loopback
+ExecStart=/usr/bin/v4l2loopback-ctl add --name Bloodcam --exclusive-caps=1 60
+# It is already there.
+SuccessExitStatus=17
+ExecStop=/usr/bin/v4l2loopback-ctl delete 60
+
+[Install]
+WantedBy=multi-user.target

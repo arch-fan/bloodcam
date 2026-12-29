@@ -1,0 +1,26 @@
+# The driver of the virtual camera of Bloodcam, from RPM Fusion: nothing else is taken from there. The window of
+# Bloodcam puts this file here when it adds the camera, and it goes away with Bloodcam.
+[bloodcam-camera]
+name=The virtual camera of Bloodcam, from RPM Fusion for Fedora $releasever
+metalink=https://mirrors.rpmfusion.org/metalink?repo=free-fedora-$releasever&arch=$basearch
+includepkgs=akmod-v4l2loopback,v4l2loopback
+gpgkey=file:///usr/share/distribution-gpg-keys/rpmfusion/RPM-GPG-KEY-rpmfusion-free-fedora-$releasever
+gpgcheck=1
+skip_if_unavailable=1
+
+[bloodcam-camera-updates]
+name=The virtual camera of Bloodcam, from RPM Fusion for Fedora $releasever, updates
+metalink=https://mirrors.rpmfusion.org/metalink?repo=free-fedora-updates-released-$releasever&arch=$basearch
+includepkgs=akmod-v4l2loopback,v4l2loopback
+gpgkey=file:///usr/share/distribution-gpg-keys/rpmfusion/RPM-GPG-KEY-rpmfusion-free-fedora-$releasever
+gpgcheck=1
+skip_if_unavailable=1
+
+# Only for a moment, for a computer that runs neither the first version of Linux of its Fedora nor the last one.
+[bloodcam-old-kernels]
+name=Older versions of what builds a driver, from the archive of Fedora $releasever
+baseurl=https://fedoraproject-updates-archive.fedoraproject.org/fedora/$releasever/$basearch/
+includepkgs=kernel-devel,kernel-devel-matched
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-$releasever-$basearch
+gpgcheck=1
+enabled=0

@@ -31,7 +31,7 @@ jobs:
         id: cache
         with:
           path: /home/runner/nix-cache
-          key: nix-${{ runner.arch }}-${{ hashFiles('flake.lock', 'package.lock', 'workspace.blood', 'nix/native.nix') }}
+          key: nix-${{ runner.arch }}-${{ hashFiles('flake.lock', 'package.lock', 'workspace.blood', 'nix/native.nix', 'packaging/wgpu-native.patch') }}
       - name: Make the folder of the cache before Nix does, as root
         run: mkdir -p /home/runner/nix-cache/nar
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
@@ -55,3 +55,13 @@ jobs:
         run: nix shell --inputs-from . nixpkgs#cocogitto --command cog check "$BASE..HEAD"
 
       - run: nix flake check --print-build-logs
+
+  # The package of Fedora, which also checks itself.
+  rpm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: packaging/fedora/build

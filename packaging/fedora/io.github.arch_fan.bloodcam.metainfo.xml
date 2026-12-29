@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.arch_fan.bloodcam</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <name>Bloodcam</name>
+  <summary>Clean camera and microphone for your calls</summary>
+  <description>
+    <p>Bloodcam gives your calls a virtual camera and a virtual microphone. They work in any program: Meet, Teams, Zoom, Discord or OBS.</p>
+    <ul>
+      <li>Behind you there is a blur, a color or a picture of yours.</li>
+      <li>The noise around you is left out.</li>
+      <li>All the work is done on your computer, and nothing is sent anywhere.</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">bloodcam.desktop</launchable>
+  <url type="homepage">https://github.com/arch-fan/bloodcam</url>
+  <url type="bugtracker">https://github.com/arch-fan/bloodcam/issues</url>
+  <developer id="io.github.arch_fan">
+    <name>arch-fan</name>
+  </developer>
+  <screenshots>
+    <screenshot type="default">
+      <caption>The picture of the camera, with the settings of the camera and the microphone</caption>
+      <image>https://raw.githubusercontent.com/arch-fan/bloodcam/main/assets/window.webp</image>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>

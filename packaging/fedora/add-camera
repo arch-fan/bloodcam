@@ -1,0 +1,85 @@
+#!/usr/bin/bash
+# Adds the virtual camera of Bloodcam to this computer, now and in each start. The window asks for it, and
+# Polkit runs it as root once it has the password. It takes no arguments, and nothing from who runs it.
+#
+# What it says is for app/virtual.blood, which has the sentences: `doing`, `restart CODE`, `failed` and `ready`.
+# What its programs say goes to the journal: `journalctl -t bloodcam-camera`.
+set -u
+[ $# -eq 0 ] || exit 2
+export PATH=/usr/sbin:/usr/bin LC_ALL=C HOME=/root
+cd /
+# The window can go away meanwhile, and this goes on to its end.
+trap '' PIPE
+exec 2> >(exec systemd-cat -t bloodcam-camera)
+
+unit=bloodcam-camera.service
+key=/etc/pki/akmods/certs/public_key.der
+linux=$(uname -r)
+
+say() { printf '%s\n' "$*" 2>/dev/null; }
+fail() {
+  say "failed $1"
+  exit 1
+}
+is_there() { grep -qx Bloodcam /sys/class/video4linux/*/name; }
+has_driver() { modinfo -k "$linux" v4l2loopback && command -v v4l2loopback-ctl; } >/dev/null
+
+# Only what is named, and never another version of Linux: the driver asks for the newest one, and then it can come
+# without the modules that the computer needs to start.
+packages() {
+  local out
+  if out=$(dnf -y "$@" --setopt=install_weak_deps=False -x kernel -x kernel-core -x 'kernel-modules*' 2>&1); then
+    printf '%s\n' "$out" >&2
+    return 0
+  fi
+  printf '%s\n' "$out" >&2
+  if grep -qiE 'curl error|could not resolve|failed to download|cannot download' <<<"$out"; then fail network; fi
+  return 1
+}
+
+[ ! -e /run/ostree-booted ] || fail system
+# If it is already running for another window, this one waits, and then finds all done.
+exec 9>/run/bloodcam-camera.lock
+flock 9
+
+if ! has_driver; then
+  say doing tools
+  # The driver is in RPM Fusion and not in Fedora. Only the driver is taken from there.
+  install -m 644 /usr/share/bloodcam/bloodcam-camera.repo /etc/yum.repos.d/
+  # The tools bring a new libzstd without its zstd, which then refuses to work: the next version of Linux would be
+  # installed without what it needs to start.
+  packages upgrade zstd libzstd || fail install
+  tools=(akmods mokutil "kernel-devel-$linux" "kernel-devel-matched-$linux")
+  # Fedora only keeps the first and the last version of what builds a driver. The others are in its archive.
+  packages install "${tools[@]}" || packages install --enablerepo=bloodcam-old-kernels "${tools[@]}" || fail install
+  # Before the driver is built, because it is signed with this.
+  kmodgenca -a >&2
+  say doing driver
+  packages install akmod-v4l2loopback || fail install
+  akmods --force --akmod v4l2loopback --kernels "$linux" >&2
+  has_driver || fail driver
+fi
+
+say doing camera
+if modprobe v4l2loopback; then
+  systemctl enable "$unit" >&2
+  systemctl restart "$unit"
+  is_there || fail camera
+  say ready
+  exit 0
+fi
+
+# Secure Boot only lets in a driver whose key the person has accepted, in front of the computer.
+mokutil --sb-state | grep -q 'SecureBoot enabled' || fail camera
+if [ -z "$(modinfo -k "$linux" -F signer v4l2loopback)" ]; then
+  kmodgenca -a >&2
+  akmods --force --rebuild --akmod v4l2loopback --kernels "$linux" >&2
+fi
+if [ ! -s "$key" ] || mokutil --test-key "$key" | grep -q 'already enrolled'; then fail camera; fi
+# Digits, because the keyboard of that screen is always the American one.
+code=$(shuf -i 10000000-99999999 -n 1)
+mokutil --revoke-import >&2
+mokutil --import "$key" --hash-file <(mokutil --generate-hash="$code") >&2 || fail camera
+# From the next start on, without this program.
+systemctl enable "$unit" >&2
+say "restart $code"

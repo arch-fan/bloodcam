@@ -50,6 +50,7 @@ rec {
   linters = [
     pkgs.actionlint
     pkgs.deadnix
+    pkgs.shellcheck
     pkgs.statix
     pkgs.typos
     pkgs.zizmor
@@ -78,6 +79,7 @@ rec {
         deadnix --fail
         actionlint .github/workflows/*.yml
         zizmor --quiet --offline .
+        shellcheck packaging/fedora/{build,add-camera}
         typos
 
         blood check

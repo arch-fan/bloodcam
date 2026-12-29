@@ -1,0 +1,6 @@
+# What rpmlint says of this package and is right as it is.
+Filters = [
+  "no-changelogname-tag",      # That is CHANGELOG.md.
+  "no-documentation",
+  "no-manual-page-for-binary",
+]

@@ -17,7 +17,7 @@ jobs:
   release:
     needs: check
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 45
     permissions:
       # To push the commit and the tag, and to publish the release.
       contents: write
@@ -44,6 +44,8 @@ jobs:
             echo "::error::There is no feat or fix since the last version."
             exit 1
           }
+          # With the new version in it, and before anything is published.
+          packaging/fedora/build
           cog changelog --at "$tag" > "$RUNNER_TEMP/notes.md"
           git push --atomic origin HEAD:main "$tag"
-          gh release create "$tag" --verify-tag --notes-file "$RUNNER_TEMP/notes.md"
+          gh release create "$tag" --verify-tag --notes-file "$RUNNER_TEMP/notes.md" dist/*.rpm
