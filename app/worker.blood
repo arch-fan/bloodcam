@@ -105,41 +105,85 @@ fn place_of(c: Choices) -> Place { Place { camera: c.camera.clone(), mode: c.mod
 
 fn eye_of(c: Choices) -> Eye { Eye { framing: c.framing ?? .Auto, model: c.model.clone(), engine: c.engine.clone() } }
 
-/// Goes on giving the others the last picture until `done`.
-priv fn go_on(output: v4l2.Output, frame: [u8], pace: u64, done: std.sync.WaitFlag) needs { v4l2.Native } {
-    while !done.wait_timeout(pace) {
+/// What goes on while an engine loads.
+priv struct Meanwhile {
+    wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>
+    board: view std.sync.Shared<std.sync.Mutex<Board>>
+    output: Option<v4l2.Output>
+    frame: Vec<u8>
+    pace: u64
+    place: Place
+    others: bool
+    /// Whether the camera is already on, and then it stays on while the picture is frozen.
+    on: bool
+}
+
+/// How often it looks at what the user wants while an engine loads, in nanoseconds.
+priv const GLANCE: u64 = 30_000_000
+
+/// Goes on giving the others the last picture until `done`. When nobody needs `camera` any more it says so in `over` and
+/// turns it off, and when it is the user who turned it off, the others get a black picture. It does not wait for the
+/// engine, which can take seconds to load and cannot be stopped.
+priv fn go_on(m: Meanwhile, camera: v4l2.Camera, done: std.sync.WaitFlag, over: std.sync.WaitFlag) needs { v4l2.Native } {
+    let (output, frame, black, age): (Option<v4l2.Output>, Vec<u8>, bool, u64) = (m.output.clone(), m.frame.clone(), false, 0)
+    while !done.wait_timeout(GLANCE) {
+        let (flow, moved) = std.sync.Shared.with_mutex(m.wishes) { mut x => (x.flow(), x.quit || place_of(x.choices) != m.place) }
+        let seen = m.others || std.sync.Shared.with_mutex(m.board) { mut b => b.watched }
+        if !over.is_set() && (moved || !seen || flow == .Off || (flow == .Frozen && !m.on)) {
+            // In this order, for who turns it on to see one of the two.
+            over.notify_all()
+            camera.stop()
+        }
+        let .Some(o) = output else { continue }
+        age += GLANCE
+        if flow == .Off && !black {
+            black = true
+            frame = o.black()
+            age = m.pace
+        }
+        if age < m.pace { continue }
+        age = 0
         // The thread of the camera finds the same error, and says it.
-        output.write(frame) catch { v4l2.Error { .. } => return }
+        o.write(frame) catch { v4l2.Error { .. } => output = .None }
     }
 }
 
-/// Loads an engine for `eye` and turns `camera` on. That takes seconds the first time, so the others go on with
-/// the last picture meanwhile. Answers nothing if the user has changed their mind before the camera was on.
-priv fn Worker.load(mut w: Worker, camera: v4l2.Camera, eye: Eye, place: Place) -> Option<(Scene, str)> needs { Machine } fails { Problem, rvm.Error, wgpu.Error, v4l2.Error } {
-    let done = std.sync.WaitFlag.new()
-    defer std.sync.WaitFlag.close(move done)
-    scope {
-        let (output, frame, pace) = (w.output.clone(), w.frame.clone(), w.pace)
-        let keeper = fork { if output is .Some(o) { go_on(o, frame, pace, done) } }
+/// Loads an engine for `eye` and turns `camera` on, if it is not `on`. That takes seconds the first time, and meanwhile
+/// the others go on. Answers nothing when nobody needs the camera any more, and then it is off.
+priv fn Worker.load(mut w: Worker, camera: v4l2.Camera, eye: Eye, place: Place, on: bool) -> Option<(Scene, str)> needs { Machine } fails { Problem, rvm.Error, wgpu.Error, v4l2.Error } {
+    let (done, over) = (std.sync.WaitFlag.new(), std.sync.WaitFlag.new())
+    defer {
+        std.sync.WaitFlag.close(move done)
+        std.sync.WaitFlag.close(move over)
+    }
+    let loaded = scope {
+        let m = Meanwhile { wishes: w.wishes, board: w.board, output: w.output.clone(), frame: w.frame.clone(), pace: w.pace, place: place.clone(), others: w.others, on }
+        let keeper = fork { go_on(m, camera, done, over) }
         defer {
             done.notify_all()
             keeper.join_ok()
         }
-        let pick = w.engines.choose(camera, eye)?
-        if w.flow() != .Live || w.is_over(place) is .Some(_) { return .None }
+        let .Some(pick) = w.engines.choose(camera, eye, { => over.is_set() })? else { return .None }
+        if over.is_set() { return .None }
         camera.start()?
-        let scene = Scene.open(pick.engine, pick.model, camera.mode, camera.row_bytes, camera.bytes, camera.colors, eye.framing)?
-        errdefer scene.close()
-        camera.skip()?
-        .Some((move scene, pick.note))
+        if over.is_set() { return .None }
+        (Scene.open(pick.engine, pick.model, camera.mode, camera.row_bytes, camera.bytes, camera.colors, eye.framing)?, pick.note)
     }
+    let (scene, note) = move loaded
+    errdefer scene.close()
+    if over.is_set() {
+        scene.close()
+        return .None
+    }
+    camera.skip()?
+    .Some((move scene, note))
 }
 
 /// Opens the camera at `path` in `mode`, and an engine for `eye`, as [[Worker.load]].
 priv fn Worker.open(mut w: Worker, path: str, mode: v4l2.Mode, eye: Eye, place: Place) -> Option<Stage> needs { Machine } fails { Problem, rvm.Error, wgpu.Error, v4l2.Error } {
     let camera = v4l2.Camera.open(path, mode)?
     errdefer camera.close()
-    let .Some((scene, note)) = w.load(camera, eye, place)? else {
+    let .Some((scene, note)) = w.load(camera, eye, place, false)? else {
         camera.close()
         return .None
     }
@@ -330,7 +374,11 @@ priv fn Worker.work(mut w: Worker, mut s: Stage, place: Place, opened: Eye) -> E
     loop {
         let (quit, version, flow) = std.sync.Shared.with_mutex(w.wishes) { mut x => (x.quit, x.version, x.flow()) }
         if quit { return .Quit }
-        if flow == .Off { return .Alone }
+        if flow == .Off {
+            // Before the rest is closed, which takes a moment.
+            w.darken()?
+            return .Alone
+        }
         if flow == .Frozen {
             if w.hold(mut s, place, started)? is .Some(end) { return end }
             // Nothing that happened meanwhile counts.
@@ -351,7 +399,7 @@ priv fn Worker.work(mut w: Worker, mut s: Stage, place: Place, opened: Eye) -> E
             if eye_of(c) != eye {
                 // Whoever chooses an engine that failed wants to try it again.
                 w.engines.trouble = Trouble {}
-                let .Some((scene, note)) = w.load(s.camera, eye_of(c), place)? else { continue }
+                let .Some((scene, note)) = w.load(s.camera, eye_of(c), place, true)? else { return .Alone }
                 eye = eye_of(c)
                 s.scene.close()
                 s.scene = move scene

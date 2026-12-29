@@ -174,17 +174,19 @@ fn Scene.run(mut s: Scene, preview: bool, times: Option<wgpu.Timer> = .None) nee
     s.gpu.wait()
 }
 
-/// The milliseconds that a frame takes. Of `n` it is the slowest of the fastest quarter, because other
-/// programs can only make them slower. Some come before, because a device that was idle starts slow.
-fn Scene.time(mut s: Scene, n: u64) -> f64 needs { rvm.Native, std.sys.Clock } fails { rvm.Error, wgpu.Error } {
+/// The milliseconds that a frame takes, or nothing if `stop` says so meanwhile. Of `n` it is the slowest of the fastest
+/// quarter, because other programs can only make them slower. Some come before, because a device that was idle starts
+/// slow.
+fn Scene.time(mut s: Scene, n: u64, stop: || -> bool) -> Option<f64> needs { rvm.Native, std.sys.Clock } fails { rvm.Error, wgpu.Error } {
     let each: Vec<u64> = []
     for i in 0..n + n / 4 {
+        if stop() { return .None }
         let start = std.sys.Clock.now()
         s.run(false)?
         if i >= n / 4 { each.push(std.sys.Clock.now() - start) }
     }
     each.sort()
-    each[n / 4].to_f64() / 1.0e6
+    .Some(each[n / 4].to_f64() / 1.0e6)
 }
 
 /// Leaves the devices.

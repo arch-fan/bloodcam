@@ -295,9 +295,14 @@ pub fn Camera.give_back(c: Camera, s: Shot) needs { Native } fails { Error } {
     let _ = Native.buffer_desc(c.fd, both_ways<BufferDesc>(15), mut b) catch { e => fail failed(c.path, "reading", e) }
 }
 
-pub fn Camera.close(c: Camera) needs { Native } {
+/// Turns the camera off. To have pictures again it has to be closed and opened.
+pub fn Camera.stop(c: Camera) needs { Native } {
     let kind = CAPTURE.to_i32()
     let _ = Native.stream(c.fd, write_only<i32>(19), mut kind) catch { std.os.Errno { .. } => 0 }
+}
+
+pub fn Camera.close(c: Camera) needs { Native } {
+    c.stop()
     for b in c.buffers { let _ = Native.munmap(b.at, std.ffi.CSize.from_u64(b.size)) }
     let _ = Native.close(c.fd)
 }

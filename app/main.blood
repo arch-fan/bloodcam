@@ -80,7 +80,10 @@ priv fn gather(options: Choices, folder: str) -> (Choices, Vec<str>) needs { std
     (choices, named)
 }
 
-fn start(options: Choices, no_window: bool) needs { rvm.Native, v4l2.Native, pipewire.Native, voice.Native, ui.WindowHost, std.tasks.Tasks, std.os.EpollSys, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Clock, std.sys.Unix } fails { Problem } {
+/// How long the camera can take to end when the user quits, in nanoseconds.
+priv const BYE: u64 = 500_000_000
+
+fn start(options: Choices, no_window: bool) needs { rvm.Native, v4l2.Native, pipewire.Native, voice.Native, ui.WindowHost, std.tasks.Tasks, std.os.EpollSys, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Unix } fails { Problem } {
     // For the thread of the icon. Without a bus it stays empty.
     let bus = std.sync.Channel.new<dbus.Bus>(1)
     defer std.sync.Channel.close_drain(move bus) { move b => b.close() }
@@ -116,6 +119,8 @@ fn start(options: Choices, no_window: bool) needs { rvm.Native, v4l2.Native, pip
     let ask = jobs.sink()
     defer ask.release()
     let trouble: Option<Problem> = .None
+    let ended = std.sync.WaitFlag.new()
+    defer std.sync.WaitFlag.close(move ended)
     scope {
         let librarian = fork {
             let mine = board.share()
@@ -126,6 +131,7 @@ fn start(options: Choices, no_window: bool) needs { rvm.Native, v4l2.Native, pip
             let (all, mine) = (wishes.share(), board.share())
             let asks = ask.share()
             serve(models, speeds, all, mine, asks, bells)
+            ended.notify_all()
             asks.release()
             std.sync.Shared.release_mutex(move mine)
             std.sync.Shared.release_mutex(move all)
@@ -143,9 +149,15 @@ fn start(options: Choices, no_window: bool) needs { rvm.Native, v4l2.Native, pip
         }
         live(!no_window, choices, named, folder, models, wishes, board, heard, ask, bells) catch { p => trouble = .Some(p) }
         let _ = change(wishes, bells) { mut w => w.quit = true }
-        camera.join_ok()
         microphone.join_ok()
         icon.join_ok()
+        // An engine that is loading cannot be stopped, and nobody has to wait for it: the camera is off, and what the user
+        // chose is saved.
+        if !ended.wait_timeout(BYE) {
+            if trouble is .Some(p) { std.sys.Stdio.eprintln(p.text) }
+            std.sys.Process.exit(if trouble is .None { 0 } else { 1 })
+        }
+        camera.join_ok()
         ask.close()
         librarian.join_ok()
     }
