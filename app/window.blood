@@ -446,6 +446,8 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
         if todo.close { r.request_quit() }
         if todo.list {
             p.devices = look_for_cameras(board)
+            // One that was not there when the camera started.
+            if p.report.live && p.report.output.is_none() && pick_output(p.devices, p.choices.output) is .Some(_) { let _ = change(wishes, bells) { mut w => w.cameras += 1 } }
             r.invalidate(ui.app.MAIN)
         }
         if todo.choose { p.choose(mut chooser) }
