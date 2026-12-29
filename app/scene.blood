@@ -57,6 +57,8 @@ struct Scene {
     priv sink: wgpu.Bound
     priv small: wgpu.Kernel
     priv small_group: wgpu.Group
+    /// A result that comes back from the CPU, and the group that makes the preview of it. Only while it is needed.
+    priv back: Option<(wgpu.HostBuffer, wgpu.Group)> = .None
     /// The kernels that write each kind of result, as they are asked for.
     priv sinks: Map<u64, wgpu.Kernel> = Map.new()
     priv shown: Option<Look> = .None
@@ -171,6 +173,20 @@ fn Scene.run(mut s: Scene, preview: bool, times: Option<wgpu.Timer> = .None) nee
         results.push(s.preview)
     }
     s.gpu.submit(move f, results)?
+    s.gpu.wait()
+}
+
+/// Makes the preview of `frame`, which is a result of before.
+fn Scene.look_back(mut s: Scene, frame: [u8]) needs { rvm.Native } fails { wgpu.Error } {
+    if s.back is .None {
+        let result = s.gpu.host_buffer(s.output.buffer.size, .ToGpu)?
+        s.back = .Some((result, s.gpu.bind(0, Preview { result: result.buffer, small: s.preview.buffer })?.group))
+    }
+    let .Some((result, group)) = s.back else { return }
+    s.gpu.fill(result, frame)?
+    let f = s.gpu.begin([result])
+    f.run(s.small, [group], (s.preview_width + 7) / 8, (s.preview_height + 7) / 8, 1)
+    s.gpu.submit(move f, [s.preview])?
     s.gpu.wait()
 }
 

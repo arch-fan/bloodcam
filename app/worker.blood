@@ -310,15 +310,17 @@ priv fn Worker.repeat(mut w: Worker) -> i32 needs { v4l2.Native, std.sys.Clock }
     ((w.given + w.pace).saturating_sub(std.sys.Clock.now()) / 1_000_000 + 1).to_i32()
 }
 
-/// Works on the picture that is on the GPU, and gives the others the result.
-priv fn Worker.give(mut w: Worker, mut s: Stage, preview: bool) needs { rvm.Native, v4l2.Native, std.sys.Clock } fails { rvm.Error, wgpu.Error, v4l2.Error } {
+/// Works on the picture that is on the GPU, and gives the others the result. Answers whether it did: not when the user
+/// has turned the camera off or has frozen the picture since it was taken.
+priv fn Worker.give(mut w: Worker, mut s: Stage, preview: bool) -> bool needs { rvm.Native, v4l2.Native, std.sys.Clock } fails { rvm.Error, wgpu.Error, v4l2.Error } {
     s.scene.run(preview)?
-    w.black = false
-    if w.output is .None { return }
+    if w.flow() != .Live { return false }
     let bytes = s.scene.output.buffer.size
     if w.frame.len() != bytes { w.frame = Vec.filled(bytes, 0) }
     s.scene.gpu.read(s.scene.output, mut w.frame)?
+    w.black = false
     w.rewrite()?
+    true
 }
 
 /// Gives the window what the others have. `still` is whether there will not be another one for now.
@@ -337,12 +339,12 @@ priv fn Worker.show(mut w: Worker, mut s: Stage, still: bool) needs { wgpu.Nativ
     ring(w.bells.window)
 }
 
-/// Leaves the last picture as it is while it is frozen, with the GPU at rest. `started` is whether there is one.
-/// Answers why the stage ends, or nothing when there have to be new ones.
-priv fn Worker.hold(mut w: Worker, mut s: Stage, place: Place, started: bool) -> Option<End> needs { Machine } fails { rvm.Error, wgpu.Error, v4l2.Error } {
-    if started {
-        // Once more, for the window to have the same one as the others, also if it opens later.
-        w.give(mut s, true)?
+/// Leaves the last picture as it is while it is frozen, with the GPU at rest. Answers why the stage ends, or nothing
+/// when there have to be new ones.
+priv fn Worker.hold(mut w: Worker, mut s: Stage, place: Place) -> Option<End> needs { Machine } fails { wgpu.Error, v4l2.Error } {
+    if !w.black {
+        // That of the others and not the last one of the camera, which can be newer. Also for a window that opens later.
+        s.scene.look_back(w.frame)?
         w.show(mut s, true)?
     }
     let end = std.sys.Clock.now() + PAUSE
@@ -380,7 +382,7 @@ priv fn Worker.work(mut w: Worker, mut s: Stage, place: Place, opened: Eye) -> E
             return .Alone
         }
         if flow == .Frozen {
-            if w.hold(mut s, place, started)? is .Some(end) { return end }
+            if w.hold(mut s, place)? is .Some(end) { return end }
             // Nothing that happened meanwhile counts.
             since = std.sys.Clock.now()
             last = since
@@ -429,7 +431,7 @@ priv fn Worker.work(mut w: Worker, mut s: Stage, place: Place, opened: Eye) -> E
             if std.sys.Clock.now() - last > PATIENCE { fail problem("the camera gives no picture that can be read") }
             continue
         }
-        w.give(mut s, preview)?
+        if !w.give(mut s, preview)? { continue }
         started = true
         if !report.live {
             report.live = true
