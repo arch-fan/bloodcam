@@ -486,6 +486,14 @@ priv fn Worker.complain(mut w: Worker, p: Problem) needs { std.sys.Stdio, std.os
     ring(w.bells.window)
 }
 
+/// Takes back what [[Worker.complain]] said.
+priv fn Worker.forgive(mut w: Worker) needs { std.os.EpollSys } {
+    if w.said == "" { return }
+    w.said = ""
+    std.sync.Shared.with_mutex(w.board) { mut b => b.report = Report {} }
+    ring(w.bells.window)
+}
+
 /// Waits for `millis` or until the user changes something, and the others go on with the last picture.
 priv fn Worker.rest(mut w: Worker, place: Place, millis: i32) needs { v4l2.Native, std.sys.Clock, std.os.EpollSys } fails { v4l2.Error } {
     let version = std.sync.Shared.with_mutex(w.wishes) { mut x => x.version }
@@ -538,12 +546,8 @@ priv fn Worker.attend(mut w: Worker, place: Place) -> End needs { Machine } fail
             let (seen, flow) = (w.is_seen(), w.flow())
             if seen && flow == .Live { break }
             if flow != .Frozen { w.darken()? }
-            if flow == .Off && w.said != "" {
-                // It does not matter now: the others get the black picture.
-                w.said = ""
-                std.sync.Shared.with_mutex(w.board) { mut b => b.report = Report {} }
-                ring(w.bells.window)
-            }
+            // It does not matter now: the others get the black picture.
+            if flow == .Off { w.forgive() }
             v4l2.wait(w.output, w.bells.camera, w.repeat()?)
         }
         // They are looked for once, because that takes longer than to open one of them.
@@ -551,8 +555,8 @@ priv fn Worker.attend(mut w: Worker, place: Place) -> End needs { Machine } fail
             w.engines.all = find_engines()
             std.sync.Shared.with_mutex(w.board) { mut b => b.engines = w.engines.all.clone() }
         }
+        let eye = std.sync.Shared.with_mutex(w.wishes) { mut x => eye_of(x) }
         let trouble = try {
-            let eye = std.sync.Shared.with_mutex(w.wishes) { mut x => eye_of(x) }
             let .Some(stage) = w.open(path, mode, eye, place)? else { continue }
             defer stage.close()
             let end = w.work(mut stage, place, eye)?
@@ -576,6 +580,8 @@ priv fn Worker.attend(mut w: Worker, place: Place) -> End needs { Machine } fail
         w.darken()?
         w.complain(trouble)
         w.rest(place, SOON)?
+        // The model that was missing has come, for example. To load it takes long, and nobody has to see the old problem meanwhile.
+        if std.sync.Shared.with_mutex(w.wishes, { mut x => eye_of(x) }) != eye { w.forgive() }
         // It can have been plugged in again with another number. Another camera never takes its place by itself:
         // nobody expects that one to be on.
         let name = devices[device].name
