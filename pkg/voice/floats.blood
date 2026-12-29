@@ -4,11 +4,6 @@ namespace voice
 @derive(Copy) @repr(C)
 priv struct Floats { words: [u32; 8] = [0; 8] }
 
-pub shareable extern service Native {
-    priv fn get(mut to: Floats) -> i32 = "fegetenv"
-    priv fn set(from: Floats) -> i32 = "fesetenv"
-}
-
 /// Makes the numbers under 1e-38 zero for the thread that calls, and gives how it was. A
 /// processor takes a hundred times longer with them, and other programs give them when a sound fades out.
 priv fn enter() -> Floats needs { Native } {

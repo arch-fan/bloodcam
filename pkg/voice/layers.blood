@@ -102,7 +102,7 @@ priv fn step(m: onnx.Model, along: str, mix: str, step: u64) -> Separable fails 
 
 /// `x` has the bins between two rows of zeros, and `y` has no such rows. It goes a few rows at a time, so that what the FIR
 /// give is still in the nearest memory when the mixer reads it.
-fn Separable.run(l: Separable, x: [f32], mut work: Work, mut y: [f32]) {
+fn Separable.run(l: Separable, x: [f32], mut work: Work, mut y: [f32]) needs { Native } {
     let (every, rows, first) = (l.firs.len(), y.len() / 64, 0u64)
     while first < rows {
         let some = std.num.min(24, rows - first)

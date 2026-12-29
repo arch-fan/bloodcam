@@ -5,7 +5,7 @@ What comes chosen is right for most people. This page is for those who want to k
 ## The microphone
 
 Each level of **Noise removal** is a network. They work at 48 kHz, on one core of the processor, with code
-of this project that uses AVX2 or NEON.
+of this project that uses AVX2 or NEON. With AVX-VNNI, or VNNI of AVX-512, they take a quarter less.
 
 | Level | Network | Delay | 10 ms of sound take | With ONNX Runtime |
 | --- | --- | --- | --- | --- |

@@ -48,7 +48,7 @@ What runs the model of the camera is an engine: one for each GPU, and one for th
 of engine is a package of its own and its case in that file.
 
 C is only where Blood cannot do it or would do it worse, and each file says why at the top: `pkg/wgpu/stream.c`,
-`pkg/npu/driver.c` and `pkg/pipewire/pipewire.c`.
+`pkg/npu/driver.c`, `pkg/pipewire/pipewire.c` and `pkg/voice/dot.c`.
 
 ## Release
 

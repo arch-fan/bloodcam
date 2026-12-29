@@ -3,5 +3,8 @@ Package {
     name: "voice"
     caps: []
     deps: [Dep { name: "onnx" }]
-    ffi: Ffi { symbols: ["fegetenv", "fesetenv"] }
+    ffi: Ffi {
+        symbols: ["fegetenv", "fesetenv", "bloodcam_voice_*"]
+        linux: Link { c_sources: ["dot.c"], c_flags: ["-O2"] }
+    }
 }

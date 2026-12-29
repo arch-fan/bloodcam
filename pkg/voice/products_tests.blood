@@ -2,7 +2,7 @@ namespace voice
 
 /// The largest difference between the rows that `l` gives and plain products, against the most that each product could be:
 /// the length of its weights by that of its numbers.
-priv fn product_error(groups: u64, ins: u64, outs: u64, rows: u64, relu: bool, loud: f32, seed: u64) -> f64 {
+priv fn product_error(dot: bool, groups: u64, ins: u64, outs: u64, rows: u64, relu: bool, loud: f32, seed: u64) -> f64 needs { Native } {
     let r = std.rand.seeded(seed)
     let weights = Vec.from_fn(groups * outs * ins) { _ => r.normal_f32() * r.range_f32(0.0, 0.3) }
     let bias = Vec.from_fn(groups * outs) { _ => r.normal_f32() * loud }
@@ -12,7 +12,7 @@ priv fn product_error(groups: u64, ins: u64, outs: u64, rows: u64, relu: bool, l
     let x = Vec.from_fn(rows * groups * n) { i => if i % n < ins { r.normal_f32() * loud } else { 0.0 } }
     let y: Vec<f32> = Vec.filled(rows * up(groups * m, 64), 0.0)
     let whole = Whole.new()
-    l.run(x, mut whole, mut y)
+    l.run_on(dot, x, mut whole, mut y)
     let most = 0.0f64
     for row in 0..rows {
         for g in 0..groups {
@@ -35,8 +35,33 @@ priv fn product_error(groups: u64, ins: u64, outs: u64, rows: u64, relu: bool, l
 
 test "products in 16 bits are plain products, for any shape and loudness" (seed: u64) {
     // Groups, numbers of a group, outputs of a group and rows: those of the networks, and some that fill nothing.
-    for (groups, ins, outs, rows) in [(1u64, 256u64, 256u64, 1u64), (8, 64, 32, 3), (32, 16, 16, 2), (1, 5, 70, 9), (1, 481, 32, 2), (2, 17, 3, 20)] {
-        for loud in [1.0f32, 1.0e-6, 30000.0] { assert product_error(groups, ins, outs, rows, seed % 2 == 0, loud, seed) < 2.0e-4 }
+    provide { Native } {
+        for (groups, ins, outs, rows) in [(1u64, 256u64, 256u64, 1u64), (8, 64, 32, 3), (32, 16, 16, 2), (1, 5, 70, 9), (1, 481, 32, 2), (2, 17, 3, 20)] {
+            for loud in [1.0f32, 1.0e-6, 30000.0] {
+                for dot in [false, Native.has_dot()] { assert product_error(dot, groups, ins, outs, rows, seed % 2 == 0, loud, seed) < 2.0e-4 }
+            }
+        }
+    }
+}
+
+test "the same bits come out with VPDPWSSD and without, and for a row alone and beside others" (seed: u64) {
+    provide { Native } {
+        for (groups, ins, outs, rows) in [(1u64, 256u64, 96u64, 40u64), (4, 32, 16, 5), (1, 16, 64, 1), (2, 48, 64, 7)] {
+            let r = std.rand.seeded(seed)
+            // Also weights and numbers that are all in one place: whole, they are the largest that there are.
+            let weights = Vec.from_fn(groups * outs * ins) { i => if i / ins % 3 != 0 { r.normal_f32() } else if i % ins == 1 { -1.0 } else { 0.0 } }
+            let l = Products.new(groups, ins, outs, false, { g, o, i => weights[(g * outs + o) * ins + i] }, { o => o.to_f32() })
+            let (n, m) = (groups * ins, up(groups * outs, 64))
+            let x = Vec.from_fn(rows * n) { i => if i / n % 3 != 0 { r.normal_f32() } else if i % ins == 1 { -1.0 } else { 0.0 } }
+            let (whole, plain, dot, alone): (Whole, Vec<f32>, Vec<f32>, Vec<f32>) = (Whole.new(), Vec.filled(rows * m, 0.0), Vec.filled(rows * m, 1.0), Vec.filled(m, 0.0))
+            l.run_on(false, x, mut whole, mut plain)
+            l.run_on(Native.has_dot(), x, mut whole, mut dot)
+            for i in 0..rows * m { assert plain[i].to_bits() == dot[i].to_bits() }
+            for row in 0..rows {
+                l.run_on(Native.has_dot(), x[row * n..row * n + n], mut whole, mut alone)
+                for o in 0..m { assert plain[row * m + o].to_bits() == alone[o].to_bits() }
+            }
+        }
     }
 }
 
@@ -47,16 +72,20 @@ test "the loudest product that there can be does not leave 32 bits" {
         let n = up(count, 16)
         let x: Vec<f32> = Vec.from_fn(n) { i => if i >= count { 0.0 } else if i % 2 == 0 { 3.0 } else { -3.0 } }
         let (whole, y): (Whole, Vec<f32>) = (Whole.new(), Vec.filled(64, 0.0))
-        l.run(x, mut whole, mut y)
         let sum = count.to_f32() * 1.5
-        assert (y[0] - sum).abs() < sum * 1.0e-3
+        provide { Native } {
+            for dot in [false, Native.has_dot()] {
+                l.run_on(dot, x, mut whole, mut y)
+                assert (y[0] - sum).abs() < sum * 1.0e-3
+            }
+        }
     }
 }
 
 test "a row of silence gives the biases" {
     let l = Products.new(1, 16, 64, false, { _, _, _ => 1.0 }, { o => o.to_f32() })
     let (x, whole, y): (Vec<f32>, Whole, Vec<f32>) = (Vec.filled(16, 0.0), Whole.new(), Vec.filled(64, 9.0))
-    l.run(x, mut whole, mut y)
+    provide { Native } { l.run(x, mut whole, mut y) }
     for o in 0..64 { assert y[o] == o.to_f32() }
 }
 
