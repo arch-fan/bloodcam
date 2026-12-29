@@ -1,0 +1,128 @@
+/// `blood run samples.main -- assets/fonts`, with the folder of the letters.
+namespace samples
+
+@derive(Copy, Eq)
+priv enum Msg { None, Switch { at: u64 }, Segment { to: u64 }, Slide { to: f32 }, Open { list: u64 }, Pick { to: u64 } }
+
+@derive(Copy)
+priv struct Page {
+    on: [bool; 2] = [true, false]
+    segment: u64 = 1
+    slide: f32 = 40.0
+    open: u64 = 0
+    pick: u64 = 0
+}
+
+priv const WIDE: f32 = 308.0
+priv const NAMES: [str; 8] = ["Integrated Camera", "Desk Webcam 4K", "Document Camera", "Virtual Camera", "A camera with a name that is too long to be seen whole", "Sixth", "Seventh", "Eighth"]
+
+pub fn main() {
+    provide { ui.WindowHost, std.sys.Host } {
+        let r = ui.app.Runner.open<ui.app.Main, Msg>()
+        defer r.close()
+        let args = std.os.args()
+        if args.len() > 0 { for (face, file) in look.FACES { r.font(face, "${args[0]}/$file") } }
+        let page = Page {}
+        while r.next(
+            mut page,
+            { _, mut sh => sh.window(ui.app.MAIN, "Samples", 1460.0, 780.0) },
+            { _, p, mut v => draw(p, mut v) },
+            { mut p, move msg, mut _cmds => on(mut p, msg) },
+        ) {}
+    }
+}
+
+priv fn on(mut p: Page, msg: Msg) {
+    match msg {
+        .None => {}
+        .Switch { at } => p.on[at] = !p.on[at]
+        .Segment { to } => p.segment = to
+        .Slide { to } => p.slide = to
+        .Open { list } => p.open = if p.open == list { 0 } else { list }
+        .Pick { to } => {
+            p.pick = to
+            p.open = 0
+        }
+    }
+}
+
+priv fn draw(p: Page, mut v: ui.View<Msg>) {
+    v.row("all", ui.Box { w: .Fill, h: .Fill, gap: 16.0, pad: ui.Insets.all(16.0), style: v.style(ui.Style { bg: .Some(look.GROUND) }) }) { mut v =>
+        column(mut v, "left") { mut v =>
+            look.card(mut v, "buttons") { mut v =>
+                look.heading(mut v, "name", "Buttons")
+                v.row("one", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    look.button(mut v, "main", "Create it", .None, look.Button { call: .Main })
+                    look.button(mut v, "plain", "Settings", .None)
+                    look.button(mut v, "quiet", "Remove picture", .None, look.Button { call: .Quiet })
+                }
+                v.row("off", ui.Box { gap: 8.0 }) { mut v => look.button(mut v, "off", "Creating…", .None, look.Button { off: true }) }
+                look.button(mut v, "wide", "Create the virtual camera", .None, look.Button { call: .Main, w: .Fill })
+            }
+            look.card(mut v, "switches") { mut v =>
+                for i in 0..2 {
+                    v.row_ix(i, ui.Box { align: .Center }) { mut v =>
+                        look.heading(mut v, "name", if i == 0 { "Camera" } else { "Microphone" })
+                        v.spacer("rest", .Fill, .Fill)
+                        look.switch(mut v, "on", if i == 0 { "Camera" } else { "Microphone" }, p.on[i], Msg.Switch { at: i })
+                    }
+                }
+            }
+            look.card(mut v, "words") { mut v =>
+                look.state(mut v, "calm", .Calm, "Starting", "One moment…")
+                look.state(mut v, "good", .Good, "Ready", "In your calls, choose the camera “Bloodcam”.")
+                look.state(mut v, "care", .Care, "Too slow", "This computer cannot keep up, so your voice has gaps. Choose Good.")
+                look.state(mut v, "bad", .Bad, "Not working", "Another program is using the camera. Close it and this one starts by itself.")
+            }
+        }
+        column(mut v, "middle") { mut v =>
+            look.card(mut v, "choices") { mut v =>
+                look.heading(mut v, "name", "Choices")
+                look.select(mut v, "list", "No camera", NAMES, .Some(p.pick), p.open == 1, Msg.Open { list: 1 }, { to => Msg.Pick { to } })
+                look.label(mut v, "Background")
+                look.segments(mut v, "four", ["Off", "Blur", "Color", "Picture"], p.segment, WIDE, { to => Msg.Segment { to } })
+                look.slider(mut v, "slider", "How strong", p.slide, look.Reach { min: 1.0, max: 100.0 }, WIDE, { to => Msg.Slide { to } })
+                look.label(mut v, "How much of you is seen")
+                look.segments(mut v, "three", ["Auto", "Portrait", "Full body"], std.num.min(p.segment, 2), WIDE, { to => Msg.Segment { to } })
+                look.hint(mut v, "hint", "Your head and shoulders, close to the camera.")
+                look.select(mut v, "empty", "No microphone", [], .None, false, .None, { _ => .None })
+            }
+        }
+        column(mut v, "pictures") { mut v =>
+            picture(mut v, "waiting") { mut v => look.empty(mut v, "empty", true, "Starting the camera…") }
+            picture(mut v, "off") { mut v => look.empty(mut v, "empty", false, "The camera is off", .Some(("Turn on", Msg.None))) }
+            picture(mut v, "frozen") { mut v =>
+                v.rect("photo", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: ui.Color.from_rgb(0xb9c6cc, 1.0), to: ui.Color.from_rgb(0xc99a72, 1.0), vertical: true }) }) })
+                look.foot(mut v, "foot", true) { mut v =>
+                    look.stamp(mut v, "stamp", "Frozen")
+                    v.spacer("rest", .Fill, .Fill)
+                    look.button(mut v, "go", "Unfreeze", .None)
+                }
+            }
+        }
+        column(mut v, "right") { mut v =>
+            look.card(mut v, "long") { mut v =>
+                look.heading(mut v, "name", "What takes long")
+                look.progress(mut v, "part", "Downloading the model: 34 of 81 MB", .Some(p.slide / 100.0))
+                look.progress(mut v, "unknown", "Looking for it", .None)
+                look.steps(mut v, "steps", ["Ask for the password", "Load the virtual camera", "Keep it when the computer starts"], 1)
+                look.steps(mut v, "broken", ["Ask for the password", "Load the virtual camera", "Keep it when the computer starts"], 1, .Bad)
+            }
+            look.card(mut v, "notices") { mut v =>
+                look.heading(mut v, "name", "Notices")
+                look.notice(mut v, "care", .Care, "Your calls need a virtual camera to see this picture.", .Some(("Create it", Msg.None)))
+                look.notice(mut v, "bad", .Bad, "The download stopped: there is no network.", .Some(("Try again", Msg.None)))
+                look.notice(mut v, "good", .Good, "The virtual camera is ready.")
+            }
+        }
+    }
+}
+
+priv fn picture(mut v: ui.View<Msg>, key: str, body: |mut ui.View<Msg>| -> ()) {
+    let style = v.style(ui.Style { bg: .Some(look.CARD), radius: 8.0, border_w: 1.0, border: .Some(look.LINE), clip_children: true })
+    v.stack(key, ui.Box { style, ..ui.Box.fixed(WIDE + 32.0, 240.0) }) { mut v => body(mut v) }
+}
+
+priv fn column(mut v: ui.View<Msg>, key: str, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { w: .Fixed { pt: WIDE + 32.0 }, gap: 12.0 }) { mut v => body(mut v) }
+}

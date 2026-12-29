@@ -54,6 +54,7 @@ buildBloodPackage {
   postInstall = ''
     mkdir -p $out/share/icons
     cp -r --no-preserve=mode ${../assets/hicolor} $out/share/icons/hicolor
+    install -Dm644 -t $out/share/bloodcam/fonts ${../assets/fonts}/*.ttf ${../assets/fonts}/*.txt
     wrapProgram $out/bin/bloodcam --prefix LD_LIBRARY_PATH : ${native.libraries} --set-default BLOODCAM_MODELS ${native.models}
   '';
   meta = {

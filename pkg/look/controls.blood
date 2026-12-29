@@ -1,0 +1,164 @@
+namespace look
+
+/// How high is what can be used.
+const HIGH: f32 = 34.0
+const ROUND: f32 = 5.0
+
+/// How much a button calls.
+@derive(Copy, Eq)
+pub enum Call {
+    /// The one that does what the user came for. One in a page, and not more.
+    Main
+    Plain
+    /// Only words, for what is seldom used, and those that ask whether it is for real.
+    Quiet
+    Sure
+}
+
+@derive(Copy)
+pub struct Button {
+    call: Call = Call.Plain
+    w: ui.Sizing = ui.Sizing.Hug
+    /// It is seen, and it cannot be pressed.
+    off: bool = false
+}
+
+pub fn button<Msg>(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg, b: Button = Button {}) {
+    let calm = ui.Style { font: ui.Font.aligned(13.0, STRONG, .Center), radius: ROUND, pad: ui.Insets.xy(14.0, 0.0), text_trim: .Cap, focus_for: v.scope_id().child(key) }
+    let style = match b.call {
+        .Main => ui.Style { gradient: .Some(BLOOD), border_w: 1.0, border: .Some(ui.Color.from_rgb(0xff7584, 0.55)), color: .Some(ON_RED), hover_opacity: .Some(0.92), ..calm }
+        .Plain => ui.Style { bg: .Some(RAISED), hover_bg: .Some(LINE), pressed_bg: .Some(CARD), border_w: 1.0, border: .Some(RIM), hover_border: .Some(FAINT), color: .Some(INK), ..calm }
+        .Quiet | .Sure => ui.Style { font: ui.Font.sized(12.0, if b.call == .Sure { STRONG } else { TEXT }), pad: ui.Insets.xy(4.0, 0.0), bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), color: .Some(if b.call == .Sure { Tone.Bad.color() } else { SOFT }), hover_color: .Some(INK), ..calm }
+    }
+    let h: f32 = match b.call { .Quiet | .Sure => 24.0, _ => HIGH }
+    if !b.off {
+        v.button_box(key, label, b.w, .Fixed { pt: h }, v.style(style), move msg)
+        return
+    }
+    v.row(key, ui.Box { w: b.w, h: .Fixed { pt: h }, align: .Center, style: v.style(ui.Style { radius: ROUND, border_w: 1.0, border: .Some(LINE) }) }) { mut v =>
+        v.text_box("label", label, b.w, .Fill, v.style(ui.Style { color: .Some(FAINT), ..calm }))
+    }
+    v.describe(ui.DISABLED, "")
+}
+
+/// What turns something on and off. `label` is for who cannot see what is beside it.
+pub fn switch<Msg>(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
+    v.stack(key, ui.Box.fixed(38.0, 22.0)) { mut v =>
+        let owner = v.scope_id().child("action")
+        // Its words are not seen: they are for the screen reader.
+        v.button_box("action", label, .Fill, .Fill, v.style(ui.Style { font: ui.Font.sized(0.0, 0), pad: ui.Insets.zero(), bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()) }), move msg)
+        v.describe_switch(on)
+        let track = ui.Style { corners: .Capsule, border_w: 1.0, inherit_hover: true, focus_for: owner }
+        let look = if on { ui.Style { gradient: .Some(BLOOD), border: .Some(ui.Color.from_rgb(0xff7584, 0.55)), ..track } } else { ui.Style { bg: .Some(GROUND), border: .Some(FAINT), hover_border: .Some(INK), ..track } }
+        v.row("track", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: if on { .End } else { .Start }, pad: ui.Insets.xy(4.0, 0.0), style: v.style(look) }) { mut v =>
+            v.decorative()
+            v.rect("knob", ui.Box { style: v.style(ui.Style { corners: .Circle, bg: .Some(if on { ON_RED } else { SOFT }) }), ..ui.Box.fixed(14.0, 14.0) })
+        }
+    }
+}
+
+/// How much of something that takes long is done. With `part` as nothing, it goes on and nobody knows how much is
+/// left. `line` says it in words.
+pub fn progress<Msg>(mut v: ui.View<Msg>, key: str, line: str, part: Option<f32>) {
+    v.col(key, ui.Box { gap: 6.0 }) { mut v =>
+        v.row("words", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.text_box("line", line, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(12.0, TEXT), color: .Some(SOFT) }))
+            v.describe_live_polite()
+            if part is .Some(x) { v.text("much", "${std.f32.floor(ui.clamp01(x) * 100.0).to_u64()} %", v.style(ui.Style { font: ui.Font.sized(12.0, STRONG), color: .Some(INK) })) }
+        }
+        let done = std.f32.max(ui.clamp01(part ?? 0.0), 0.001)
+        let rail = v.style(ui.Style { corners: .Capsule, bg: .Some(LINE), clip_children: true })
+        v.grid("rail", ui.Box { h: .Fixed { pt: 6.0 }, style: rail }, [.Fr { n: done }, .Fr { n: 1.0 - done + 0.001 }]) { mut v =>
+            v.rect("done", ui.Box { h: .Fixed { pt: 6.0 }, style: v.style(ui.Style { corners: .Capsule, gradient: .Some(ui.Gradient { from: ui.Color.from_rgb(0x9c1026, 1.0), to: RED }) }) })
+            v.spacer("rest", .Fill, .Fixed { pt: 6.0 })
+        }
+        if part is .Some(x) { v.describe_range(ui.clamp01(x) * 100.0, 0.0, 100.0) }
+    }
+}
+
+/// Something that the user has to know, with what solves it when there is something.
+pub fn notice<Msg>(mut v: ui.View<Msg>, key: str, tone: Tone, text: str, move action: Option<(str, Msg)> = .None) {
+    let style = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(CARD, tone.color(), 0.07)), radius: ROUND, border_w: 1.0, border: .Some(ui.Color.over_srgb(CARD, tone.color(), 0.4)) })
+    v.row(key, ui.Box { gap: 10.0, pad: ui.Insets.all(10.0), style }) { mut v =>
+        mark(mut v, "mark", tone)
+        v.col("words", ui.Box { gap: 10.0 }) { mut v =>
+            v.text_box("text", text, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(12.0, TEXT), color: .Some(INK) }))
+            v.describe_live_polite()
+            if move action is .Some((label, msg)) { button(mut v, "action", label, move msg) }
+        }
+    }
+}
+
+/// Things that are done one after another: those before `at` are done, and `at` is being done while `tone` is
+/// calm. When it did not go well, `tone` says it.
+pub fn steps<Msg>(mut v: ui.View<Msg>, key: str, words: [str], at: u64, tone: Tone = Tone.Calm) {
+    v.col(key, ui.Box { gap: 6.0 }) { mut v =>
+        for i in 0..words.len() {
+            v.row_ix(i, ui.Box { gap: 10.0 }) { mut v =>
+                mark(mut v, "mark", if i < at { Tone.Good } else if i == at { tone } else { Tone.Calm }, i == at && tone == .Calm)
+                v.text_box("word", words[i], .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(12.0, if i == at { STRONG } else { TEXT }), color: .Some(if i == at { INK } else if i < at { SOFT } else { FAINT }) }))
+                v.describe(0, if i < at { "Done" } else if i > at { "Not yet" } else if tone == .Bad { "Not done" } else { "Now" })
+            }
+        }
+    }
+}
+
+/// Words to choose one of, side by side, in `width`. "Off" is to have nothing, so it has no color when it is the
+/// chosen one.
+pub fn segments<Msg>(mut v: ui.View<Msg>, key: str, words: [str], at: u64, width: f32, pick: |u64| -> Msg) {
+    let w = (width - 6.0) / words.len().to_f32()
+    v.row(key, ui.Box { h: .Fixed { pt: HIGH }, pad: ui.Insets.all(3.0), style: v.style(ui.Style { bg: .Some(GROUND), radius: ROUND, border_w: 1.0, border: .Some(LINE) }) }) { mut v =>
+        for i in 0..words.len() {
+            let chosen = i == at
+            let bare = words[i] == "Off"
+            v.stack_ix(i, ui.Box { w: .Fixed { pt: w }, h: .Fill }) { mut v =>
+                let calm = ui.Style { font: ui.Font.aligned(13.0, if chosen { STRONG } else { TEXT }, .Center), pad: ui.Insets.zero(), radius: ROUND - 2.0, text_trim: .Cap, focus_for: v.scope_id().child("word") }
+                let style = if !chosen { ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(RAISED), pressed_bg: .Some(RAISED), color: .Some(SOFT), hover_color: .Some(INK), ..calm } } else if bare { ui.Style { bg: .Some(LINE), color: .Some(INK), ..calm } } else { ui.Style { gradient: .Some(GLOW), color: .Some(INK), ..calm } }
+                v.button_box("word", words[i], .Fill, .Fill, v.style(style), pick(i))
+                v.describe_radio(chosen)
+                if chosen {
+                    v.col("under", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets.xy(ROUND - 2.0, 0.0) }) { mut v =>
+                        v.decorative()
+                        v.rect("line", ui.Box { h: .Fixed { pt: 2.0 }, style: v.style(ui.Style { bg: .Some(if bare { FAINT } else { RED }), radius: 1.0 }) })
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// How far the hand of a slider can go.
+@derive(Copy)
+pub struct Reach { min: f32, max: f32 }
+
+/// Something between `min` and `max`, in steps of one. `label` is for who cannot see it.
+pub fn slider<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, label: str, value: f32, reach: Reach, width: f32, on_change: |f32| -> Msg) {
+    let spec = ui.kit.SliderSpec { min: reach.min, max: reach.max, step: 1.0, width }
+    let knob: f32 = 16.0
+    let part = ui.kit.slider_ratio(value, spec)
+    let x = (width - knob) * part
+    v.stack(key, ui.Box.fixed(width, 24.0)) { mut v =>
+        let owner = v.scope_id().child("action")
+        v.button_box("action", label, .Fill, .Fill, v.style(ui.Style { font: ui.Font.sized(0.0, 0), pad: ui.Insets.zero(), bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()) }), on_change(ui.kit.slider_step_by(value, 1, spec)))
+        v.describe_range(value, reach.min, reach.max, true, true)
+        v.on_drag { ev =>
+            if ev.kind is .Cancel || ev.rect.w <= knob { return .None }
+            let next = ui.kit.slider_from_ratio((ev.x - ev.rect.x - knob * 0.5) / (ev.rect.w - knob), spec)
+            if next == value { .None } else { .Some(on_change(next)) }
+        }
+        for (press, by) in [(ui.KeyIn.Left, -1i64), (ui.KeyIn.Down, -1), (ui.KeyIn.Right, 1), (ui.KeyIn.Up, 1), (ui.KeyIn.PageDown, -10), (ui.KeyIn.PageUp, 10)] {
+            v.on_key(press, ui.Mods {}, on_change(ui.kit.slider_step_by(value, by, spec)))
+        }
+        v.on_key(.Home, ui.Mods {}, on_change(reach.min))
+        v.on_key(.End, ui.Mods {}, on_change(reach.max))
+        v.row("rail", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            v.rect("done", ui.Box { h: .Fixed { pt: 4.0 }, w: .Fixed { pt: x + knob * 0.5 }, style: v.style(ui.Style { corners: .Capsule, gradient: .Some(ui.Gradient { from: ui.Color.from_rgb(0x5e0f1b, 1.0), to: RED }) }) })
+            v.rect("rest", ui.Box { h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { corners: .Capsule, bg: .Some(RIM) }) })
+        }
+        v.row("hand", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.decorative()
+            v.rect("knob", ui.Box { style: v.style(ui.Style { corners: .Circle, bg: .Some(INK), border_w: 3.0, border: .Some(RED), focus_for: owner }), ..ui.Box.fixed(knob, knob) })
+        }
+    }
+}

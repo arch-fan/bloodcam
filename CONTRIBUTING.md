@@ -32,6 +32,8 @@ Each one does one thing and can be read alone.
 | Package | |
 | --- | --- |
 | `app` | The program: its window, and a thread for each of the camera, the microphone, the tray and the pictures |
+| `pkg/look` | The colors, the letters and the controls of the window |
+| `pkg/samples` | All those controls in one page, to look at them: `blood run samples.main -- assets/fonts` |
 | `pkg/rvm` | Runs the model of the camera: plans the network, joins its steps, and writes a shader for each |
 | `pkg/wgpu` | Compute on the GPU, over `wgpu-native`. The bindings of a shader are derived from a struct |
 | `pkg/npu` | Runs a part of a model on an NPU of Intel, over Level Zero |

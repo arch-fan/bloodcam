@@ -6,6 +6,7 @@ Package {
     ffi: Ffi { symbols: [] }
     deps: [
         Dep { name: "dbus", caps: [.Env, .Net] }
+        Dep { name: "look", allow_ffi: true }
         // Only `rvm` uses it, but Blood does not link the C of a package that is not here.
         Dep { name: "npu", allow_ffi: true }
         Dep { name: "onnx" }

@@ -1,0 +1,85 @@
+namespace look
+
+priv fn shine(c: ui.Color) -> f32 { 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b + 0.05 }
+
+/// How far two colors are from each other, as WCAG measures it: 4.5 is the least for letters.
+priv fn contrast(a: ui.Color, b: ui.Color) -> f32 { std.f32.max(shine(a), shine(b)) / std.f32.min(shine(a), shine(b)) }
+
+test "all the letters can be read on what is behind them" {
+    for ground in [GROUND, CARD, RAISED, LINE] {
+        for ink in [INK, SOFT, Tone.Good.color(), Tone.Care.color(), Tone.Bad.color()] { assert contrast(ink, ground) >= 4.5 }
+    }
+    for ground in [GROUND, CARD, RAISED] { for ink in [FAINT, RED_INK] { assert contrast(ink, ground) >= 4.5 } }
+    for ground in [BLOOD.from, BLOOD.to] { assert contrast(ON_RED, ground) >= 4.5 }
+    for ground in [GLOW.from, GLOW.to] { assert contrast(INK, ground) >= 4.5 }
+}
+
+@derive(Eq, Copy)
+priv enum Msg { Toggle, Pick { to: u64 }, Slide { to: f32 }, Press }
+
+@derive(Copy)
+priv struct Page { open: bool = false, chosen: u64 = 1, value: f32 = 98.0, presses: u64 = 0 }
+
+priv fn draw(p: Page, mut v: ui.View<Msg>) {
+    v.col("page", ui.Box {}) { mut v =>
+        select(mut v, "list", "None", ["One", "Two", "Three"], .Some(p.chosen), p.open, Msg.Toggle, { to => Msg.Pick { to } })
+        slider(mut v, "slider", "How much", p.value, Reach { min: 1.0, max: 100.0 }, 200.0, { to => Msg.Slide { to } })
+        button(mut v, "off", "Off", Msg.Press, Button { off: true })
+        button(mut v, "on", "On", Msg.Press)
+    }
+}
+
+priv fn on(mut p: Page, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Toggle => p.open = !p.open
+        .Pick { to } => {
+            p.chosen = to
+            p.open = false
+        }
+        .Slide { to } => p.value = to
+        .Press => p.presses += 1
+    }
+    cmds
+}
+
+priv fn press(mut p: Page, mut w: ui.Scene<Msg>, mut sh: ui.Window, key: ui.KeyIn) {
+    w.input_with(mut p, .Key { key }, draw, on)
+    let _ = w.step_with(p, mut sh, ui.OutlineText {}, draw)
+}
+
+test "the controls work with the keyboard" {
+    let p = Page {}
+    let w = ui.Scene.open<Msg>(64, 320.0, 400.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(p, mut sh, ui.OutlineText {}, draw)
+    let page = ui.key("page")
+
+    w.input_with(mut p, .Focus { id: page.child("list").child("closed").child("action") }, draw, on)
+    press(mut p, mut w, mut sh, .Enter)
+    assert p.open
+    press(mut p, mut w, mut sh, .Escape)
+    assert !p.open
+    press(mut p, mut w, mut sh, .Enter)
+    press(mut p, mut w, mut sh, .Tab)
+    press(mut p, mut w, mut sh, .Enter)
+    assert !p.open && p.chosen == 0
+
+    w.input_with(mut p, .Focus { id: page.child("slider").child("action") }, draw, on)
+    for _ in 0..5 { press(mut p, mut w, mut sh, .Right) }
+    assert p.value == 100.0
+    press(mut p, mut w, mut sh, .PageDown)
+    assert p.value == 90.0
+    press(mut p, mut w, mut sh, .Home)
+    assert p.value == 1.0
+
+    // After the slider comes the button that is on: the other one cannot be reached.
+    press(mut p, mut w, mut sh, .Tab)
+    press(mut p, mut w, mut sh, .Enter)
+    assert p.presses == 1 && w.focused() == page.child("on")
+}
+
+test "the drop is round below and has a tip" {
+    assert light(0.0, 0.02) is .Some(_) && light(0.1, 0.02) is .None
+    assert light(0.3, 0.65) is .Some(_) && light(0.36, 0.65) is .None
+    assert light(0.0, 0.99) is .Some(_) && light(0.2, 0.99) is .None
+}

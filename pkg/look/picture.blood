@@ -1,0 +1,34 @@
+/// The place of the picture of the camera: what there is when there is no picture, and what goes over it.
+namespace look
+
+/// What fills the place of the picture while there is none: the drop, under it what happens, and what solves it
+/// when there is something. The drop is `lit` when a picture is going to come.
+pub fn empty<Msg>(mut v: ui.View<Msg>, key: str, lit: bool, text: str, move action: Option<(str, Msg)> = .None) {
+    v.col(key, ui.Box { w: .Fill, h: .Fill, gap: 16.0, align: .Center, justify: .Center }) { mut v =>
+        drop(mut v, "drop", 112.0, lit)
+        v.text("text", text, v.style(ui.Style { font: ui.Font.sized(13.0, TEXT), color: .Some(SOFT) }))
+        v.describe_live_polite()
+        if move action is .Some((label, msg)) { button(mut v, "action", label, move msg, Button { call: .Main }) }
+    }
+}
+
+/// What goes over the picture, at its foot: `body` is a row. With `shade` there is a shadow behind, so that words
+/// can be read over any picture. It is for a `View.stack`, after the picture.
+pub fn foot<Msg>(mut v: ui.View<Msg>, key: str, shade: bool, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+        let shadow = ui.Gradient { from: GROUND.with_alpha(0.0), to: GROUND.with_alpha(if shade { 0.85 } else { 0.0 }), vertical: true }
+        v.col("shadow", ui.Box { h: .Fixed { pt: 74.0 }, justify: .End, pad: ui.Insets { left: 14.0, top: 0.0, right: 14.0, bottom: 14.0 }, style: v.style(ui.Style { gradient: .Some(shadow) }) }) { mut v =>
+            v.row("row", ui.Box { gap: 12.0, align: .Center }) { mut v => body(mut v) }
+        }
+    }
+}
+
+/// A word over the picture, that says that it is not as always.
+pub fn stamp<Msg>(mut v: ui.View<Msg>, key: str, word: str) {
+    // As the headings of the page: a red block with dark letters.
+    let style = ui.Style { font: ui.Font.aligned(15.0, HEAD, .Center), text_trim: .Cap, color: .Some(ON_RED) }
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 26.0 }, align: .Center, pad: ui.Insets.xy(9.0, 0.0), style: v.style(ui.Style { gradient: .Some(BLOOD), radius: 2.0 }) }) { mut v =>
+        v.text("word", word, v.style(style))
+        v.describe_live_polite()
+    }
+}

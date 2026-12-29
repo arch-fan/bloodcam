@@ -113,3 +113,9 @@ names that their authors gave them:
 | `voice/dpdfnet2_48khz_hr.onnx`, `voice/dpdfnet8_48khz_hr.onnx` | [DPDFNet](https://huggingface.co/Ceva-IP/DPDFNet/tree/main/onnx) |
 
 You only need those that you use. Any other `.onnx` of RVM in that folder is also in the list of the window.
+
+## The letters and the icon
+
+The window has its own. The program looks for them from the folder where it is: `../share/bloodcam/fonts`, for
+what is in `assets/fonts`, and `../share/icons/hicolor`, for what is in `assets/hicolor`. Nix puts them there.
+Without them, the window has the letters of your desktop and no icon.

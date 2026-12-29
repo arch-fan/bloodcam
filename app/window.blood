@@ -58,6 +58,8 @@ struct Panel {
     icon: ui.ImageId = ui.ImageId.none()
     page: Page = .Daily
     menu: Menu = .None
+    /// Whether the list has just been opened, and nobody knows whether all of it is in sight.
+    reveal: bool = false
     width: f32 = WIDTH
     height: f32 = HEIGHT
     picture: ui.ImageId = ui.ImageId.none()
@@ -149,6 +151,7 @@ priv fn on(mut p: Panel, move msg: Msg) {
         .Ring | .Answered | .Resized { .. } => return
         .Open { menu } => {
             if menu != before { p.menu = menu }
+            p.reveal = p.menu != .None
             p.todo.list = p.menu == .Camera
             return
         }
@@ -255,13 +258,16 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
         ring(bells.camera)
     }
     let chooser: Option<portal.Chooser> = .None
-    let icon = find_icon()
+    let share = "${std.path.parent(std.sys.Fs.resolve("/proc/self/exe") ?? "") ?? ""}/../share"
+    let icon = read_icon("$share/icons/hicolor/48x48/apps/bloodcam.png")
+    // One that is not there is as if nobody had said it, and the system has others.
+    for (face, file) in look.FACES { r.font(face, "$share/bloodcam/fonts/$file") }
     // The last time that the window was on a screen, and whether the camera knows that it is.
     let (shown_at, watched) = (std.sys.Clock.now(), true)
     while r.next(
         mut p,
         { _, mut sh =>
-            sh.window_with(ui.app.MAIN, "bloodcam", ui.app.WindowSpec { kind: .Standard { initial_size: ui.Size { w: WIDTH, h: HEIGHT }, min: .Some(SMALLEST) } })
+            sh.window_with(ui.app.MAIN, "Bloodcam", ui.app.WindowSpec { kind: .Standard { initial_size: ui.Size { w: WIDTH, h: HEIGHT }, min: .Some(SMALLEST) } })
             sh.on_change { w => Msg.Resized { width: w.w, height: w.h } }
             sh.fd(bells.window, .Ring)
             if chooser is .Some(c) { sh.fd(c.fd(), .Answered) }
@@ -339,6 +345,11 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
             std.sys.Fs.remove(gone.path) catch { e => p.trouble = "${name_of(gone.path)} cannot be removed: ${e.kind.message()}" }
             if p.thumbnails.remove(gone.path) is .Some(id) { let _ = r.with_window(ui.app.MAIN) { mut w => w.release_image(id) } }
         }
+        if p.reveal {
+            p.reveal = !reveal(mut r, p)
+            // Now, and not when something else happens.
+            if p.reveal { r.wake_now() }
+        }
         // One each time, so that the background does not wait for the whole gallery.
         if !p.reading && p.page == .Daily && p.choices.background == .Some(.Image) {
             if p.gallery.find({ x => !p.thumbnails.contains(x.path) }) is .Some(next) {
@@ -367,11 +378,27 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
     if r.open_error_count() > 0 { fail problem("the window cannot open: there is no desktop to show it") }
 }
 
-/// The icon of the program, from where it is installed. Without it the window has only the name.
-priv fn find_icon() -> Option<image.Image> needs { std.sys.Fs } {
-    let place = std.path.parent(std.sys.Fs.resolve("/proc/self/exe") ?? "") ?? ""
-    let bytes = std.sys.Fs.read("$place/../share/icons/hicolor/48x48/apps/bloodcam.png") ?? []
-    if (try image.decode(bytes, image.Caps {})) is .Ok(picture) { .Some(picture) } else { .None }
+/// Moves the page until the open list is whole in sight. `ui` does not do it by itself. Answers whether the list
+/// has been drawn already, because before that nobody knows where it is.
+priv fn reveal(mut r: ui.app.Runner<ui.app.Main, Msg>, p: Panel) -> bool {
+    let .Some((page, list)) = p.open_list() else { return true }
+    let .Some(slot) = r.find_slot(ui.app.MAIN) else { return true }
+    let taken = r.take_slot(slot)
+    let .Some(w) = move taken else { return true }
+    defer r.restore_slot(slot, move w)
+    let .Some(seen) = w.session.scene.rect_of(page) else { return false }
+    let .Some(at) = w.session.scene.rect_of(list) else { return false }
+    let hidden = at.y + at.h + look.EDGE - (seen.y + seen.h)
+    if hidden > 0.0 {
+        let _ = w.session.scene.eph.scroll_by(page, hidden, 10_000.0, w.session.scene.now_ns)
+        w.session.invalidate()
+    }
+    true
+}
+
+/// The icon of the program. Without it the window has only the name.
+priv fn read_icon(path: str) -> Option<image.Image> needs { std.sys.Fs } {
+    if (try image.decode(std.sys.Fs.read(path) ?? [], image.Caps {})) is .Ok(picture) { .Some(picture) } else { .None }
 }
 
 /// Takes what the microphone says. It is slow when more than one part in a hundred of the last 5 s came too

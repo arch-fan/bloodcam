@@ -1,0 +1,62 @@
+/// The colors and the letters. They are those of blood-lang.org: almost black, with one red that goes from
+/// light to dark, and the letters of a terminal.
+namespace look
+
+/// Behind all, a card on it, and what is raised over a card.
+pub const GROUND: ui.Color = ui.Color.from_rgb(0x0a0a0a, 1.0)
+pub const CARD: ui.Color = ui.Color.from_rgb(0x121212, 1.0)
+pub const RAISED: ui.Color = ui.Color.from_rgb(0x1c1c1c, 1.0)
+/// The edge of a card, and that of what can be used.
+pub const LINE: ui.Color = ui.Color.from_rgb(0x262626, 1.0)
+pub const RIM: ui.Color = ui.Color.from_rgb(0x3d3d3d, 1.0)
+/// Letters: those that matter, those of a sentence, and those that nobody has to read. All of them can be
+/// read on a card, with a contrast of 4.5 or more.
+pub const INK: ui.Color = ui.Color.from_rgb(0xf2f2f2, 1.0)
+pub const SOFT: ui.Color = ui.Color.from_rgb(0xa8a8a8, 1.0)
+pub const FAINT: ui.Color = ui.Color.from_rgb(0x858585, 1.0)
+/// The red of the drop, and the one that can be read as letters.
+pub const RED: ui.Color = ui.Color.from_rgb(0xef1635, 1.0)
+pub const RED_INK: ui.Color = ui.Color.from_rgb(0xf4475f, 1.0)
+
+/// How something goes. None of them is the red of the program, which says nothing: it is only its color. Each
+/// one has its own [[mark]] too, for those who do not tell a color from another.
+@derive(Copy, Eq)
+pub enum Tone {
+    /// Nothing to say yet, or it is off.
+    Calm
+    Good
+    Care
+    Bad
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Tone.color(t: Tone) -> ui.Color {
+    match t {
+        .Calm => SOFT
+        .Good => ui.Color.from_rgb(0x7ccd8e, 1.0)
+        .Care => ui.Color.from_rgb(0xe8c25a, 1.0)
+        .Bad => ui.Color.from_rgb(0xff9a52, 1.0)
+    }
+}
+
+/// From light to dark, for the few things where it has to be seen at once: what is on, and the button that does
+/// what the user came for. `INK` cannot be read on it: [[ON_RED]] can.
+pub const BLOOD: ui.Gradient = ui.Gradient { from: ui.Color.from_rgb(0xff3f58, 1.0), to: ui.Color.from_rgb(0xee1736, 1.0), vertical: true }
+pub const ON_RED: ui.Color = ui.Color.from_rgb(0x0a0a0a, 1.0)
+/// The same light on something dark: what is chosen among others.
+pub const GLOW: ui.Gradient = ui.Gradient { from: ui.Color.from_rgb(0x1c1c1c, 1.0), to: ui.Color.from_rgb(0x4a1019, 1.0), vertical: true }
+
+/// The letters. Where they are not installed the system has others, and all goes on.
+pub const TEXT: u8 = ui.FACE_USER
+pub const STRONG: u8 = ui.FACE_USER + 1
+pub const HEAD: u8 = ui.FACE_USER + 2
+/// Only the letters of "Bloodcam".
+pub const NAME: u8 = ui.FACE_USER + 3
+
+/// Each face with its file.
+pub const FACES: [(u8, str); 4] = [
+    (TEXT, "OpenMonoKinky-SemiCondensed.ttf")
+    (STRONG, "OpenMonoKinky-SemiCondensedMedium.ttf")
+    (HEAD, "OpenMonoKinky-CondensedSemiBold.ttf")
+    (NAME, "Anton-Bloodcam.ttf")
+]

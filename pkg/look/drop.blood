@@ -1,0 +1,45 @@
+/// The drop made of dots, for where there is no picture.
+namespace look
+
+/// How many rows of dots it has. With more they would not fit in a canvas.
+priv const ROWS: f32 = 18.0
+
+/// How wide is the drop, when it is one high.
+priv const SLIM: f32 = 0.7
+
+/// How much light a dot has, from 0 to 1, or nothing when it is out of the drop. `x` goes from the middle and `y`
+/// from the tip, in heights of the drop.
+@budget(max_heap_allocs: 0)
+fn light(x: f32, y: f32) -> Option<f32> {
+    let (belly, r) = (0.65f32, 0.35f32)
+    let dy = y - belly
+    let round = x * x + dy * dy <= r * r
+    // From the tip the sides go straight until they touch the belly.
+    let slope = y > 0.0 && y < belly - r * 0.5 && std.f32.abs(x) < y * 0.64
+    if !round && !slope { return .None }
+    // As if it was a ball, with the lamp above and to the left, and a little light that comes back from below.
+    let (lx, ly) = (x + r * 0.35, dy + r * 0.4)
+    let lit = 1.0 - (lx * lx + ly * ly) / (r * r * 1.9)
+    let back = if round && x > 0.0 && dy > 0.0 { (x * x + dy * dy) / (r * r) * 0.45 } else { 0.0 }
+    .Some(ui.clamp01(std.f32.max(lit, back)))
+}
+
+/// A drop `high` points high: red when something is going to come, and grey when it is off.
+pub fn drop<Msg>(mut v: ui.View<Msg>, key: str, high: f32, lit: bool) {
+    let step = high / ROWS
+    v.canvas_static(key, ui.Size { w: high * SLIM, h: high }) { mut c =>
+        for row in 0..ROWS.to_u64() {
+            // Each row is half a step beside the one before.
+            let side = if row % 2 == 0 { 0.0f32 } else { 0.5 }
+            let y = (row.to_f32() + 0.5) * step
+            for i in 0..13 {
+                let x = (i.to_f32() - 6.0 + side) * step
+                let .Some(much) = light(x / high, y / high) else { continue }
+                let ink = if lit { ui.Color.mix_srgb(ui.Color.from_rgb(0x6e0d1c, 1.0), ui.Color.from_rgb(0xff4a62, 1.0), much) } else { ui.Color.mix_srgb(LINE, FAINT, much) }
+                let at = high * SLIM * 0.5 + x
+                c.line(ui.canvas.Pt.new(at, y - 0.01), ui.canvas.Pt.new(at, y + 0.01), ui.canvas.StrokeStyle { width: step * (0.28 + 0.6 * much), ink, caps: ui.CAP_ROUND })
+            }
+        }
+    }
+    v.decorative()
+}

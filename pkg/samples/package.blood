@@ -1,0 +1,11 @@
+/// `samples`: all the controls of `look` in one page, to look at them while they are changed. The program does not
+/// have it.
+Package {
+    name: "samples"
+    entry: "samples.main"
+    deps: [
+        Dep { name: "look", allow_ffi: true }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+}

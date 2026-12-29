@@ -121,5 +121,9 @@ repository:
 | [DeepFilterNet3](https://github.com/Rikorose/DeepFilterNet), for the noise | Hendrik Schröter | MIT or Apache 2.0 |
 | [DPDFNet](https://github.com/ceva-ip/DPDFNet), for the noise | Ceva | Apache 2.0 |
 
+The letters of the window are [OpenMono](https://github.com/anomalyco/openmono), by Anomaly and others, and
+[Anton](https://github.com/googlefonts/AntonFont), by its authors. A part of each is in
+[`assets/fonts`](assets/fonts), under the SIL Open Font License 1.1.
+
 The photo with which `bloodcam bench` checks the camera models is of the astronaut Eileen Collins, by NASA, in
 the public domain.

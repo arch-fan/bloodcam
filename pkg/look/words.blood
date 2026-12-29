@@ -1,0 +1,83 @@
+/// What is only read: a card, its name, how it goes, and the words around a control.
+namespace look
+
+/// How far the edge of a card is from what it has, and how far its things are from each other.
+pub const EDGE: f32 = 16.0
+pub const GAP: f32 = 12.0
+/// How far are those that go together: the name of a control, the control, and what is said of it.
+pub const NEAR: f32 = 8.0
+
+pub fn card<Msg>(mut v: ui.View<Msg>, key: str, body: |mut ui.View<Msg>| -> ()) {
+    let style = v.style(ui.Style { bg: .Some(CARD), radius: 8.0, border_w: 1.0, border: .Some(LINE) })
+    v.col(key, ui.Box { gap: GAP, pad: ui.Insets.all(EDGE), style }) { mut v => body(mut v) }
+}
+
+/// What a card or a page is called.
+pub fn heading<Msg>(mut v: ui.View<Msg>, key: str, text: str, size: f32 = 16.0) {
+    v.text(key, text, v.style(ui.Style { font: ui.Font.sized(size, HEAD), color: .Some(INK) }))
+    v.describe_heading()
+}
+
+/// A control with its name over it, and what is said of it under it.
+pub fn field<Msg>(mut v: ui.View<Msg>, name: str, body: |mut ui.View<Msg>| -> ()) {
+    v.col(name, ui.Box { gap: NEAR }) { mut v =>
+        label(mut v, name)
+        body(mut v)
+    }
+}
+
+/// The name of a control.
+pub fn label<Msg>(mut v: ui.View<Msg>, text: str) {
+    v.text(text, text, v.style(ui.Style { font: ui.Font.sized(13.0, STRONG), color: .Some(INK) }))
+}
+
+/// A quiet sentence under a control, that says what it is for.
+pub fn hint<Msg>(mut v: ui.View<Msg>, key: str, text: str, color: ui.Color = SOFT) {
+    v.text_box(key, text, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(12.0, TEXT), color: .Some(color) }))
+}
+
+/// How something goes, in one word and in one sentence.
+pub fn state<Msg>(mut v: ui.View<Msg>, key: str, tone: Tone, word: str, line: str) {
+    v.col(key, ui.Box { gap: 4.0 }) { mut v =>
+        v.row("now", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            mark(mut v, "mark", tone)
+            v.text("word", word, v.style(ui.Style { font: ui.Font.sized(13.0, STRONG), color: .Some(tone.color()) }))
+        }
+        hint(mut v, "line", line)
+        v.describe_live_polite()
+    }
+}
+
+/// The drawing of a tone, that says the same without its color: a ring, a tick, a triangle and a cross. `now` is
+/// for what is being done.
+pub fn mark<Msg>(mut v: ui.View<Msg>, key: str, tone: Tone, now: bool = false) {
+    let ink = if now { RED_INK } else { tone.color() }
+    v.canvas_static(key, ui.Size { w: 14.0, h: 16.0 }) { mut c =>
+        let thin = ui.canvas.StrokeStyle { width: 1.6, ink, caps: ui.CAP_ROUND }
+        match tone {
+            .Calm => {
+                c.arc(at(7.0, 8.0), 4.6, 0.0, 6.2832, thin)
+                if now { c.line(at(7.0, 7.99), at(7.0, 8.01), ui.canvas.StrokeStyle { width: 4.5, ..thin }) }
+            }
+            .Good => {
+                c.line(at(2.4, 8.6), at(5.6, 11.8), ui.canvas.StrokeStyle { width: 2.0, ..thin })
+                c.line(at(5.6, 11.8), at(11.8, 4.6), ui.canvas.StrokeStyle { width: 2.0, ..thin })
+            }
+            .Care => {
+                c.tri_solid(at(7.0, 1.6), at(13.8, 13.8), at(0.2, 13.8), ink, 0)
+                let dark = ui.canvas.StrokeStyle { width: 1.7, ink: GROUND, caps: ui.CAP_ROUND }
+                c.line(at(7.0, 6.2), at(7.0, 9.4), dark)
+                c.line(at(7.0, 11.79), at(7.0, 11.81), dark)
+            }
+            .Bad => {
+                c.line(at(7.0, 7.99), at(7.0, 8.01), ui.canvas.StrokeStyle { width: 13.0, ..thin })
+                let dark = ui.canvas.StrokeStyle { width: 1.8, ink: GROUND, caps: ui.CAP_ROUND }
+                c.line(at(4.8, 5.8), at(9.2, 10.2), dark)
+                c.line(at(9.2, 5.8), at(4.8, 10.2), dark)
+            }
+        }
+    }
+    v.decorative()
+}
+
+priv fn at(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
