@@ -84,9 +84,47 @@ never the original. The pictures of `images` are used from where they are, and c
 
 PNG, JPEG, WebP, GIF and BMP can be read, up to 67 megapixels.
 
-## The virtual camera at each boot
+## Folders
 
-On NixOS the module of the README does it. On other systems, write these two files:
+The program follows the [XDG Base Directory](https://specifications.freedesktop.org/basedir-spec/latest/) standard, so
+these are other ones if you have set `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_DATA_HOME` or `XDG_CACHE_HOME`:
+
+| Folder | |
+| --- | --- |
+| `~/.config/bloodcam` | The settings |
+| `~/.local/state/bloodcam` | What you chose in the window |
+| `~/.local/share/bloodcam` | The pictures that you add, and the models that you download |
+| `~/.cache/bloodcam` | How fast each engine is. It is made again if you delete it |
+
+In the package of Fedora, **Start with your session** writes `~/.config/autostart/bloodcam.desktop`.
+
+## The virtual camera on Fedora
+
+A virtual camera needs the driver `v4l2loopback`, which Fedora does not have. The button **Add the virtual camera** runs
+[a program](../packaging/fedora/add-camera) as root, that does this:
+
+1. It adds the repository of [RPM Fusion](https://rpmfusion.org), only for the two packages of that driver.
+2. It installs them, with what Fedora needs to build a driver: about 160 MB to download, and 500 MB on the disk.
+3. It builds the driver. Fedora builds it again by itself for each new version of Linux.
+4. It turns on `bloodcam-camera.service`, which adds the camera in each start of the computer.
+
+With Secure Boot, it also asks the computer to accept the key with which that driver is signed. It does so in the next
+start, on a blue screen, if you say yes there. The window has the steps.
+
+What it says is in the journal: `journalctl -t bloodcam-camera`.
+
+When you remove Bloodcam, the repository goes away with it, and the camera too, at the latest when the computer starts
+again. The driver stays, because other programs can use it. This takes it away, with what built it:
+
+```sh
+sudo dnf remove v4l2loopback akmods kernel-devel kernel-devel-matched
+```
+
+It does not work on Silverblue and the other editions of Fedora whose system cannot be changed.
+
+## The virtual camera on other systems
+
+On NixOS the module of the README adds it in each start. On systems that are not Fedora either, write these two files:
 
 ```sh
 # /etc/modules-load.d/v4l2loopback.conf
@@ -107,8 +145,12 @@ sudo v4l2loopback-ctl add -n Bloodcam -x 1 60
 
 ## The models
 
-Nix downloads them. If you build the program without Nix, put them in `~/.local/share/bloodcam`, with the
-names that their authors gave them:
+The package of Nix has them all, and that of Fedora all but High, which is large. When you choose one that is not there,
+the window downloads it from its author to `~/.local/share/bloodcam`, and checks that it is the right one. It uses
+`curl`.
+
+They are looked for in the folder that `BLOODCAM_MODELS` says, in that one, and in `bloodcam` of each folder of
+`XDG_DATA_DIRS`. You can also put them there by yourself:
 
 | File | From |
 | --- | --- |
@@ -116,10 +158,10 @@ names that their authors gave them:
 | `voice/deepfilternet3/enc.onnx`, `erb_dec.onnx`, `df_dec.onnx` | `DeepFilterNet3_onnx.tar.gz` of [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet/tree/main/models) |
 | `voice/dpdfnet2_48khz_hr.onnx`, `voice/dpdfnet8_48khz_hr.onnx` | [DPDFNet](https://huggingface.co/Ceva-IP/DPDFNet/tree/main/onnx) |
 
-You only need those that you use. Any other `.onnx` of RVM in that folder is also in the list of the window.
+Any other `.onnx` of RVM in that folder is also in the list of the window.
 
 ## The letters and the icon
 
 The window has its own. The program looks for them from the folder where it is: `../share/bloodcam/fonts`, for
-what is in `assets/fonts`, and `../share/icons/hicolor`, for what is in `assets/hicolor`. Nix puts them there.
-Without them, the window has the letters of your desktop and no icon.
+what is in `assets/fonts`, and `../share/icons/hicolor`, for what is in `assets/hicolor`. The packages put them
+there. Without them, the window has the letters of your desktop and no icon.

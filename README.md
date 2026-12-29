@@ -36,6 +36,20 @@ your computer.
 
 ## Install
 
+### Fedora
+
+For Fedora 44 and later, on a computer with an Intel or AMD processor:
+
+1. Download the `.rpm` of the [last release](https://github.com/arch-fan/bloodcam/releases/latest) and open it, so that
+   your desktop installs it.
+2. Open **Bloodcam** from the menu. The microphone already works.
+3. Press **Add the virtual camera** and write your password. It takes some minutes, and it is only done once.
+
+If your computer has Secure Boot, the window then says how to accept the driver of the camera, with one restart.
+[What the button does](docs/settings.md#the-virtual-camera-on-fedora).
+
+### Nix
+
 With [Nix](https://nixos.org/download/) and its flakes:
 
 ```sh
@@ -43,12 +57,9 @@ nix run github:arch-fan/bloodcam           # try it
 nix profile add github:arch-fan/bloodcam   # install it, with its entry in the menu of the desktop
 ```
 
-The first time takes some minutes, because Nix has to build it. The models come with it. If you build it
-without Nix, [this is where to put them](docs/settings.md#the-models).
+The first time takes some minutes, because Nix has to build it. The models come with it.
 
-## The virtual camera
-
-The microphone needs nothing, but only root can make a virtual camera. On NixOS, a module makes it at each
+The microphone needs nothing more, but only root can make a virtual camera. On NixOS, a module makes it at each
 boot. Add `github:arch-fan/bloodcam` to the inputs of your flake, as `bloodcam`, and then:
 
 ```nix
@@ -58,9 +69,10 @@ boot. Add `github:arch-fan/bloodcam` to the inputs of your flake, as `bloodcam`,
 }
 ```
 
-On other systems, install [`v4l2loopback`](https://github.com/umlaeute/v4l2loopback). This command makes the
-camera until the next boot, and with [two files](docs/settings.md#the-virtual-camera-at-each-boot) it is there at
-each one:
+### Other systems
+
+Install [`v4l2loopback`](https://github.com/umlaeute/v4l2loopback). This command makes the camera until the next boot, and
+with [two files](docs/settings.md#the-virtual-camera-on-other-systems) it is there at each one:
 
 ```sh
 sudo modprobe v4l2loopback video_nr=60 card_label=Bloodcam exclusive_caps=1
@@ -100,8 +112,9 @@ What you choose in the window is kept. If you prefer to write it, there is a
 
 ## If something does not work
 
-The program is new. It has been run on NixOS, on a laptop with an Intel GPU. AMD GPUs, arm64, other
-distributions and the trays of KDE and GNOME are not tried yet: see [all the limits](docs/models.md#limits).
+The program is new. It has been run on NixOS, on a laptop with an Intel GPU, and on Fedora in a virtual machine. AMD
+GPUs, arm64, other distributions and the trays of KDE and GNOME are not tried yet: see
+[all the limits](docs/models.md#limits).
 
 Open an [issue](https://github.com/arch-fan/bloodcam/issues) with what `bloodcam bench` prints. It says which
 processor, kernel, GPU and drivers you have, and nothing else of you.
