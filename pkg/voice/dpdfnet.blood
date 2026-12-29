@@ -195,7 +195,7 @@ priv fn Block.run(mut b: Block, mut x: [f32], mut work: Work) {
             let bin = if way == 0 { k } else { bins - 1 - k }
             b.own[way].run(work.h, mut work.whole, mut work.b[0..192])
             gates(mut work.a[bin * 192..bin * 192 + 192], work.b[0..192], mut work.h)
-            for i in 0..64 { work.both[bin * 128 + way * 64 + i] = work.h[i] }
+            copy(work.h, mut work.both[bin * 128 + way * 64..bin * 128 + way * 64 + 64])
         }
     }
     b.join.run(work.both[0..2 * n], mut work.whole, mut work.a[0..n])
