@@ -36,7 +36,7 @@ in
         RemainAfterExit = true;
       };
       # 17: the device is already there.
-      script = "${tools.bin}/bin/v4l2loopback-ctl add --name bloodcam --exclusive-caps=1 ${toString cfg.device} || [ $? -eq 17 ]";
+      script = "${tools.bin}/bin/v4l2loopback-ctl add --name Bloodcam --exclusive-caps=1 ${toString cfg.device} || [ $? -eq 17 ]";
     };
   };
 }
