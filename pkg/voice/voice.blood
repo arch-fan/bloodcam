@@ -35,11 +35,12 @@ pub fn Voice.deep_filter(encoder: onnx.Model, gains: onnx.Model, filter: onnx.Mo
     Voice.new(Network.DeepFilter(DeepFilterNet.new(encoder, gains, filter)?))
 }
 
-/// DPDFNet2 or DPDFNet8 for sounds of 48 kHz, from its file. Only DPDFNet8, which has more blocks, is as good in 8 bits.
+/// DPDFNet2 or DPDFNet8 for sounds of 48 kHz, from its file. DPDFNet8, which has more blocks, is as good in 8 bits, and
+/// DPDFNet2 only with its memory in them.
 pub fn Voice.dual_path(model: onnx.Model) -> Voice needs { Native } fails { Error } {
     let n = Dpdf.new(model)?
     let largest = Native.largest()
-    if n.over_bands.blocks.len() > 2 && largest > 0.0 { n.shrink(largest) }
+    if largest > 0.0 { if n.over_bands.blocks.len() > 2 { n.shrink(largest) } else { n.shrink_memory(largest) } }
     Voice.new(Network.DualPath(n))
 }
 

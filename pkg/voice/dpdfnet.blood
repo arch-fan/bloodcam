@@ -227,6 +227,13 @@ fn Dpdf.shrink(mut n: Dpdf, largest: f32) {
     n.filter.shrink(largest)
 }
 
+/// Leaves in 8 bits only the layers that remember the voice, which have most of the weights of DPDFNet2.
+fn Dpdf.shrink_memory(mut n: Dpdf, largest: f32) {
+    n.memory.shrink(largest)
+    n.gains.memory.shrink(largest)
+    n.filter.memory.shrink(largest)
+}
+
 /// `past` has the last five hops, and `y` gets what is voice in the oldest one.
 fn Dpdf.run(mut n: Dpdf, past: [Spectrum], mut work: Work, mut y: Spectrum) needs { Native } {
     magnitudes(past[TAPS - 1], mut n.heard)

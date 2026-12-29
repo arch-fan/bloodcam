@@ -5,13 +5,13 @@ What comes chosen is right for most people. This page is for those who want to k
 ## The microphone
 
 Each level of **Noise removal** is a network. They work at 48 kHz, on one core of the processor, with code
-of this project that uses AVX2 or NEON. They count with 16 bits, and with AVX2 Best does it with 8.
-Good and Best take less where the processor has AVX-VNNI, or the VNNI of AVX-512.
+of this project that uses AVX2 or NEON. They count with 16 bits, and with AVX2 Best does it with 8, and so does the
+part of Good that remembers the voice. Good and Best take less where the processor has AVX-VNNI, or the VNNI of AVX-512.
 
 | Level | Network | Delay | 10 ms of sound take | With ONNX Runtime |
 | --- | --- | --- | --- | --- |
 | Light | DeepFilterNet3 | 30 ms | 0.28 / 0.35 ms | 0.68 / 1.34 ms |
-| Good | DPDFNet2 | 50 ms | 0.66 / 1.08 ms | 1.74 / 3.83 ms |
+| Good | DPDFNet2 | 50 ms | 0.52 / 0.94 ms | 1.74 / 3.83 ms |
 | Best | DPDFNet8 | 50 ms | 0.99 / 1.88 ms | 4.39 / 9.58 ms |
 
 The two times are those of a performance core and of an efficiency core of a Core Ultra 5 125U, which has

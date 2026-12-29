@@ -1,6 +1,6 @@
 /// Products in 8 bits: they take half the memory of those of 16. An instruction of some processors makes them with half the
-/// work, and without it they take three quarters. DeepFilterNet3 and DPDFNet2 lose too much with them when somebody
-/// speaks low.
+/// work, and without it they take three quarters. DeepFilterNet3 loses too much with them when somebody speaks low, and so
+/// does DPDFNet2, but for the layers of its memory.
 ///
 /// From DPDFNet8 a voice comes out as good. A steady buzz that it half takes for noise comes out a decibel quieter, and a
 /// sound 60 decibels under a normal one comes out worse.
