@@ -145,8 +145,8 @@ test "an option goes before what was left, and that before the settings" {
 test "who has chosen nothing gets the camera that is right for almost everybody" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
         std.sys.Env.Test.set("HOME", "/home/new")
-        let (c, _) = gather(Choices {}, gallery_folder())?
-        assert written(c) == ""
+        let (c, _, lost) = gather(Choices {}, gallery_folder())?
+        assert written(c) == "" && lost == ""
         assert place_of(c) == Place { camera: .None, mode: .None, output: .None }
         assert eye_of(c) == Eye { framing: .Auto, model: .None, engine: .None }
         assert model_name(pick_model(["/a/rvm_resnet50_fp32.onnx", "/a/rvm_mobilenetv3_fp32.onnx"], c.model)?) == "mobilenetv3"
@@ -165,5 +165,18 @@ test "a picture of the settings is looked for from their file, or from the home 
         let s = load("/etc/b/config.toml")?
         assert s.choices.image == .Some("/etc/b/beach.png")
         assert s.images == ["/home/a/Pictures", "/nix/store/x", "/etc/b/more"]
+    }
+}
+
+test "with a file that is broken in one part the two start off, the next time too, and the window says why" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        for text in ["microphone_off = true\nblur = \"many\"\n", "microphone_off = true\nblur = ", "microphone_off = true\ncolor = \"red\"\n"] {
+            write_file(state_path(), text)?
+            let (c, _, lost) = gather(Choices {}, gallery_folder())?
+            assert c.camera_off == .Some(true) && c.microphone_off == .Some(true) && lost != ""
+            assert std.sys.Fs.read_text("${state_path()}.broken")? == text
+            let (next, _, nothing) = gather(Choices {}, gallery_folder())?
+            assert next.camera_off == .Some(true) && next.microphone_off == .Some(true) && nothing == ""
+        }
     }
 }

@@ -16,6 +16,8 @@ struct Wishes {
     /// window comes to the front.
     open: bool = false
     quit: bool = false
+    /// Why what was chosen the last time is not used, until a window says it, or nothing.
+    lost: str = ""
     /// Whether a desktop shows the icon. Only the tray says it. Without the icon nobody could find the
     /// program once its window is closed.
     icon: bool = false

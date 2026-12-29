@@ -44,26 +44,31 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
 }
 
 /// What was chosen in the window the last time. Without what it says the program can go on, so a file that
-/// cannot be read is put aside.
-priv fn recall() -> Choices needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+/// cannot be read is put aside. Nobody knows then what the user had turned off, so both start off, and the second
+/// answer is what the window has to say of it.
+priv fn recall() -> (Choices, str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let path = state_path()
     try {
         let left = load(path)?.choices
         let _ = look_of(left)?
-        left
+        (left, "")
     } catch {
         Problem { text } => {
             std.sys.Stdio.eprintln("$text. What was chosen the last time is not used, and that file is now $path.broken")
             std.sys.Fs.rename(path, "$path.broken") catch { e => std.sys.Stdio.eprintln("$path: ${e.kind.message()}") }
-            Choices {}
+            let off = Choices { camera_off: .Some(true), microphone_off: .Some(true) }
+            // Also for the next start.
+            save(path, Choices {}, off) catch { p => std.sys.Stdio.eprintln(p.text) }
+            (off, "What you had chosen could not be read, so the camera and the microphone start off.")
         }
     }
 }
 
 /// What the user chose, and the pictures or folders of them that are named there. The options go before
-/// what was chosen in the window, and that before the settings.
-priv fn gather(options: Choices, folder: str) -> (Choices, Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Problem } {
-    let (settings, left) = (load(settings_path())?, recall())
+/// what was chosen in the window, and that before the settings. The last answer is that of [[recall]].
+priv fn gather(options: Choices, folder: str) -> (Choices, Vec<str>, str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Problem } {
+    let settings = load(settings_path())?
+    let (left, lost) = recall()
     let asked = options.clone()
     if options.image is .Some(path) {
         asked.image = .Some(std.sys.Fs.resolve(path) ?? path.clone())
@@ -77,7 +82,7 @@ priv fn gather(options: Choices, folder: str) -> (Choices, Vec<str>) needs { std
     let choices = asked.over(left.over(settings.choices))
     if choices.image is .None && pictures.len() > 0 { choices.image = .Some(pictures[0].path.clone()) }
     let _ = look_of(choices)?
-    (choices, named)
+    (choices, named, lost)
 }
 
 /// How long the camera can take to end when the user quits, in nanoseconds.
@@ -103,12 +108,12 @@ fn start(options: Choices, no_window: bool) needs { rvm.Native, v4l2.Native, pip
     }
     bus.close()
     let folder = gallery_folder()
-    let (choices, named) = gather(options, folder)?
+    let (choices, named, lost) = gather(options, folder)?
     let (places, models, speeds) = (find_places(), find_models(), speeds_path())
 
     let bells = make_bells()?
     let bell = watch([bells.microphone])?
-    let wishes = std.sync.Shared.new_mutex(Wishes { choices: choices.clone() })
+    let wishes = std.sync.Shared.new_mutex(Wishes { choices: choices.clone(), lost: lost.clone() })
     defer std.sync.Shared.release_mutex(move wishes)
     let board = std.sync.Shared.new_mutex(Board {})
     defer std.sync.Shared.release_mutex(move board)

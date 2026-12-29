@@ -254,11 +254,11 @@ priv const OPENING: u64 = 4
 fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sync.Shared<std.sync.Mutex<Board>>, heard: view std.sync.Shared<std.sync.Mutex<Heard>>, ask: std.sync.Sink<Job>, bells: Bells, pictures: Vec<Picture>, models: Vec<str>, mut saved: Choices) needs { ui.WindowHost, rvm.Native, v4l2.Native, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Unix, std.os.EpollSys } fails { Problem } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
-    let (choices, known) = std.sync.Shared.with_mutex(wishes) { mut w => (w.choices.clone(), w.version) }
+    let (choices, known, lost) = std.sync.Shared.with_mutex(wishes) { mut w => (w.choices.clone(), w.version, std.mem.replace(mut w.lost, "")) }
     // What this window and the others had the last time that they told each other.
     let agreed = choices.clone()
     // Nobody rings for what was already on the boards.
-    let p = Panel { choices, gallery: pictures.clone(), models: models.clone(), todo: Todo { look: true } }
+    let p = Panel { choices, gallery: pictures.clone(), models: models.clone(), trouble: lost, todo: Todo { look: true } }
     std.sync.Shared.with_mutex(board) { mut b =>
         b.watched = true
         // Any other one would be the last one of the window before.
