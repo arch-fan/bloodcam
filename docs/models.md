@@ -17,8 +17,8 @@ of AVX-512: there Best counts with 8 bits, and Good with 16.
 The two times are those of a performance core and of an efficiency core of a Core Ultra 5 125U, which has
 AVX-VNNI, with one hop each 10 ms as in a call. PipeWire adds some delay of its own: **Settings** in the window says how much it is in all.
 
-The noise goes down 24 decibels and not to nothing, because a little of it sounds more natural than
-silence. That is `limit`.
+The noise goes down 30 decibels, to 3 % of what it was, and not to nothing, because a little of it sounds
+more natural than silence. That is `limit`.
 
 ## The camera
 

@@ -27,7 +27,7 @@ They have the same names in `config.toml` and on the command line: `noise = "goo
 | `microphone` | that of the desktop | A part of its name |
 | `microphone_off` | `false` | `true` leaves the microphone off: the other programs get silence |
 | `noise` | `"light"` | `"off"`, `"light"`, `"good"` or `"best"`. `off` gives the microphone as it is |
-| `limit` | `24` | How many decibels the noise goes down. `100` leaves nothing of it |
+| `limit` | `30` | How many decibels the noise goes down. `100` leaves nothing of it |
 | `output` | the one called Bloodcam, or the first free one | The virtual camera, as `"/dev/video60"` |
 | `model`, `engine`, `framing`, `view` | | See [Models, engines and limits](models.md) |
 

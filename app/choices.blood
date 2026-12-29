@@ -33,7 +33,7 @@ pub enum Noise {
 const NOISE: Noise = .Light
 /// How many decibels the noise goes down when nobody has chosen. What is left of it hides the mistakes of the
 /// model.
-const LIMIT: u64 = 24
+const LIMIT: u64 = 30
 
 /// Every option can be left out: then it is what the file says, and then what this program says.
 @derive(cli.Command, config.Config, Layer)
