@@ -1,0 +1,240 @@
+/// DPDFNet for sounds of 48 kHz: it hears how loud each bin is and the 96 lowest bins, goes several times along the bins and
+/// along time, and gives a gain for each bin and then a filter over five hops for the lowest. The size of the model, 2 or 8,
+/// is how many times: the file says it.
+namespace voice
+
+/// How much of a running mean stays from the hop before.
+const DUAL_KEPT: f32 = 0.98
+
+/// The bins that go in to the network, all but the last one.
+const HEARD: u64 = 480
+
+struct Dpdf {
+    loud: Vec<f32>
+    size: Vec<f32>
+    /// What goes in to the network.
+    heard: Vec<f32>
+    bands: Encoder
+    low: Encoder
+    over_bands: Path
+    over_low: Path
+    join_bands: Products
+    join_low: Products
+    joined: Vec<f32>
+    memory: Memory
+    end: Products
+    known: Vec<f32>
+    gains: GainsDecoder
+    filter: FilterDecoder
+    /// The last five hops after their gains, and the filters of the last three: the oldest first.
+    voiced: Vec<Spectrum>
+    filters: Vec<Vec<f32>>
+}
+
+fn Dpdf.new(m: onnx.Model) -> Dpdf fails { Error } {
+    let first = giving(m, "/model/enc/erb_conv0/erb_conv0.1/Conv_output_0", 9, 64)?
+    let bands = Encoder.new(HEARD, Front.new(HEARD, 1, { o, i => first.of[o * 9 + i] }, first.bias), [
+        step(m, "/model/enc/erb_conv1/erb_conv1.0/Conv_output_0", "/model/enc/erb_conv1/erb_conv1.1/Conv_output_0", 3)?,
+        step(m, "/model/enc/erb_conv2/erb_conv2.0/Conv_output_0", "/model/enc/erb_conv2/erb_conv2.1/Conv_output_0", 2)?,
+        step(m, "/model/enc/erb_conv3/erb_conv3.0/Conv_output_0", "/model/enc/erb_conv3/erb_conv3.1/Conv_output_0", 2)?,
+    ])
+    let two = halves(m, "model.enc.df_conv0.1", 32 * 9)?
+    let low = Encoder.new(LOW, two_fronts(two, giving(m, "/model/enc/df_conv0/df_conv0.2/Conv_output_0", 64, 64)?), [
+        step(m, "/model/enc/df_conv1/df_conv1.0/Conv_output_0", "/model/enc/df_conv1/df_conv1.1/Conv_output_0", 2)?,
+    ])
+    Dpdf {
+        loud: facts(m, "erb_norm_init", BINS)?,
+        size: facts(m, "spec_norm_init", LOW)?,
+        heard: Vec.filled(HEARD, 0.0),
+        bands: bands,
+        low: low,
+        over_bands: Path.new(m, "dprnn_erb", 40)?,
+        over_low: Path.new(m, "dprnn_df", 48)?,
+        join_bands: grouped(named(m, "model.enc.erb_fc_emb.0", 80, 512)?, 32, 80, 16, true),
+        join_low: grouped(named(m, "model.enc.df_fc_emb.0", 96, 512)?, 32, 96, 16, true),
+        joined: Vec.filled(1024, 0.0),
+        memory: Memory {
+            start: grouped(named(m, "model.enc.emb_gru.linear_in.0", 64, 256)?, 16, 64, 16, true),
+            grus: [cell(m, "model.enc.emb_gru.gru.0.grucell", 256, 1)?],
+            x: Vec.filled(256, 0.0),
+        },
+        end: grouped(named(m, "model.enc.emb_gru.linear_out.0", 16, 512)?, 16, 16, 32, true),
+        known: Vec.filled(512, 0.0),
+        gains: dual_gains(m)?,
+        filter: dual_filter(m)?,
+        voiced: Vec.from_fn(TAPS) { _ => Spectrum.empty() },
+        filters: Vec.from_fn(3) { _ => Vec.filled(LOW * 2 * TAPS, 0.0) },
+    }
+}
+
+priv fn dual_gains(m: onnx.Model) -> GainsDecoder fails { Error } {
+    let last = giving(m, "/model/erb_dec/conv0_out/conv0_out.0/Conv_output_0", 192, 1)?
+    let short: Vec<Weights> = []
+    for k in [3u64, 2, 1, 0] { short.push(giving(m, "/model/erb_dec/conv${k}p/conv${k}p.0/Conv_output_0", 1, 64)?) }
+    GainsDecoder {
+        memory: Memory {
+            start: grouped(named(m, "model.erb_dec.emb_gru.linear_in.0", 32, 256)?, 16, 32, 16, true),
+            grus: [cell(m, "model.erb_dec.emb_gru.gru.0.grucell", 256, 1)?, cell(m, "model.erb_dec.emb_gru.gru.1.grucell", 256, 1)?],
+            x: Vec.filled(256, 0.0),
+        },
+        end: grouped(named(m, "model.erb_dec.emb_gru.linear_out.0", 16, 512)?, 16, 16, 32, true),
+        more: .Some(grouped(named(m, "model.erb_dec.erb_fc_emb.0", 16, 2560)?, 32, 16, 80, true)),
+        short: short,
+        wider: [phases(m, "convt3", 2)?, phases(m, "convt2", 2)?, phases(m, "convt1", 3)?],
+        rows: [rows(40), rows(80), rows(160), rows(HEARD)],
+        last: Weights { of: by_bin(last.of), bias: last.bias },
+        gains: Vec.filled(HEARD, 0.0),
+    }
+}
+
+priv fn dual_filter(m: onnx.Model) -> FilterDecoder fails { Error } {
+    FilterDecoder {
+        memory: Memory {
+            start: grouped(named(m, "model.df_dec.df_gru.linear_in.0", 64, 256)?, 8, 64, 32, true),
+            grus: [cell(m, "model.df_dec.df_gru.gru.0.grucell", 256, 1)?, cell(m, "model.df_dec.df_gru.gru.1.grucell", 256, 1)?],
+            x: Vec.filled(256, 0.0),
+        },
+        skip: grouped(named(m, "model.df_dec.df_skip", 32, 256)?, 16, 32, 16, false),
+        end: grouped(named(m, "model.df_dec.df_out.0", 16, 960)?, 16, 16, 60, false),
+        path: path(halves(m, "model.df_dec.df_convp.1", 5 * 32 * 5)?, giving(m, "/model/df_dec/df_convp/df_convp.2/Conv_output_0", 10, 10)?),
+        later: Vec.filled(LOW * 64, 0.0),
+        by: Vec.filled(LOW * 2 * TAPS, 0.0),
+    }
+}
+
+/// The two halves of a convolution in two groups, that the file has apart, each of `count` numbers.
+priv fn halves(m: onnx.Model, name: str, count: u64) -> Vec<f32> fails { Error } {
+    let all = numbers(m, "$name.convs.0.weight", count)?
+    for w in numbers(m, "$name.convs.1.weight", count)? { all.push(w) }
+    all
+}
+
+/// A convolution that makes `every` bins of each one, each with a FIR of its own.
+priv fn phases(m: onnx.Model, name: str, every: u64) -> Separable fails { Error } {
+    let firs: Vec<Vec<f32>> = []
+    for k in 0..every { firs.push(by_bin(numbers(m, "model.erb_dec.$name.0.convs.$k.weight", 192)?)) }
+    Separable { firs: firs, step: 1, mix: mixer(giving(m, "/model/erb_dec/$name/$name.1/Conv_output_0", 64, 64)?) }
+}
+
+/// The GRU called `name`, for `rows` rows. In these files how much to look at comes before how much to keep.
+priv fn cell(m: onnx.Model, name: str, size: u64, rows: u64) -> Gru fails { Error } {
+    let (from, own) = (numbers(m, "$name.weight_ih", 3 * size * size)?, numbers(m, "$name.weight_hh", 3 * size * size)?)
+    let (to_from, to_own) = (numbers(m, "$name.bias_ih", 3 * size)?, numbers(m, "$name.bias_hh", 3 * size)?)
+    Gru { from: gated(from, to_from, size, size, [1, 0, 2]), own: gated(own, to_own, size, size, [1, 0, 2]), size: size, h: Vec.filled(rows * size, 0.0) }
+}
+
+/// The `count` numbers that the file has as text under `name`.
+priv fn facts(m: onnx.Model, name: str, count: u64) -> Vec<f32> fails { Error } {
+    let text = m.metadata.get(name) catch { _ => fail strange("it does not say \"$name\"") }
+    let all: Vec<f32> = []
+    for word in text.split(",") { all.push(std.num.parse_f32(word) catch { _ => fail strange("\"$name\" has \"$word\"") }) }
+    if all.len() != count { fail strange("\"$name\" has ${all.len()} numbers instead of $count") }
+    all
+}
+
+/// The dual path: blocks one after the other, over what an encoder found at its narrowest.
+struct Path { blocks: Vec<Block>, x: Vec<f32> }
+
+/// Along the bins, one GRU up and another down; and then one along time, for each bin. What both give is added.
+struct Block {
+    from: Vec<Products>
+    own: Vec<Products>
+    join: Products
+    join_norm: Weights
+    time: Gru
+    end: Products
+    end_norm: Weights
+}
+
+fn Path.new(m: onnx.Model, name: str, bins: u64) -> Path fails { Error } {
+    let blocks: Vec<Block> = []
+    while m.maker("/model/enc/$name/blocks.${blocks.len()}/intra_gru/GRU_output_0") is .Some(_) {
+        blocks.push(Block.new(m, name, blocks.len(), bins)?)
+    }
+    Path { blocks: blocks, x: Vec.filled(bins * 64, 0.0) }
+}
+
+priv fn Block.new(m: onnx.Model, path: str, i: u64, bins: u64) -> Block fails { Error } {
+    let (made, name) = ("/model/enc/$path/blocks.$i", "model.enc.$path.blocks.$i")
+    let gru = "$made/intra_gru/GRU_output_0"
+    let w = numbers(m, input(m, gru, 1)?, 2 * 192 * 64)?
+    let u = numbers(m, input(m, gru, 2)?, 2 * 192 * 64)?
+    let bias = numbers(m, input(m, gru, 3)?, 2 * 384)?
+    let (from, own): (Vec<Products>, Vec<Products>) = ([], [])
+    for way in 0..2 {
+        let (at, b) = (way * 192 * 64, way * 384)
+        from.push(gated(w[at..at + 192 * 64], bias[b..b + 192], 64, 64, [0, 1, 2]))
+        own.push(gated(u[at..at + 192 * 64], bias[b + 192..b + 384], 64, 64, [0, 1, 2]))
+    }
+    let join = Weights { of: numbers(m, input(m, "$made/fc_intra/MatMul_output_0", 1)?, 128 * 64)?, bias: numbers(m, "$name.fc_intra.bias", 64)? }
+    let end = named(m, "$name.fc_inter", 64, 64)?
+    Block {
+        from: from,
+        own: own,
+        join: grouped(join, 1, 128, 64, false),
+        join_norm: named(m, "$name.ln_intra", 1, 64)?,
+        time: cell(m, "$name.inter_gru.grucell", 64, bins)?,
+        end: Products.new(1, 64, 64, false, { _, o, i => end.of[o * 64 + i] }, { o => end.bias[o] }),
+        end_norm: named(m, "$name.ln_inter", 1, 64)?,
+    }
+}
+
+/// `x` is what the encoder found, between two rows of zeros.
+priv fn Path.run(mut p: Path, x: [f32], mut work: Work) {
+    let n = p.x.len()
+    copy(x[64..64 + n], mut p.x)
+    for b in mut p.blocks { b.run(mut p.x, mut work) }
+}
+
+priv fn Block.run(mut b: Block, mut x: [f32], mut work: Work) {
+    let (n, bins) = (x.len(), x.len() / 64)
+    for way in 0..2 {
+        b.from[way].run(x, mut work.whole, mut work.a[0..3 * n])
+        clear(mut work.h)
+        for k in 0..bins {
+            let bin = if way == 0 { k } else { bins - 1 - k }
+            b.own[way].run(work.h, mut work.whole, mut work.b[0..192])
+            gates(mut work.a[bin * 192..bin * 192 + 192], work.b[0..192], mut work.h)
+            for i in 0..64 { work.both[bin * 128 + way * 64 + i] = work.h[i] }
+        }
+    }
+    b.join.run(work.both[0..2 * n], mut work.whole, mut work.a[0..n])
+    add_normal(work.a[0..n], b.join_norm.of, b.join_norm.bias, mut x)
+    b.time.run(x, mut work)
+    b.end.run(b.time.h, mut work.whole, mut work.a[0..n])
+    add_normal(work.a[0..n], b.end_norm.of, b.end_norm.bias, mut x)
+}
+
+/// `past` has the last five hops, and `y` gets what is voice in the oldest one.
+fn Dpdf.run(mut n: Dpdf, past: [Spectrum], mut work: Work, mut y: Spectrum) {
+    magnitudes(past[TAPS - 1], mut n.heard)
+    decibels(mut n.heard)
+    stand_out(mut n.heard, mut n.loud[0..HEARD], DUAL_KEPT)
+    n.bands.run(n.heard, mut work)
+    level(past[TAPS - 1], mut n.size, DUAL_KEPT, mut n.heard[0..2 * LOW])
+    n.low.run(n.heard[0..2 * LOW], mut work)
+
+    n.over_bands.run(n.bands.found[3], mut work)
+    n.over_low.run(n.low.found[1], mut work)
+    n.join_bands.run(n.over_bands.x, mut work.whole, mut n.joined[0..512])
+    n.join_low.run(n.over_low.x, mut work.whole, mut n.joined[512..1024])
+    n.memory.run(n.joined, mut work)
+    n.end.run(n.memory.x, mut work.whole, mut n.known)
+
+    n.gains.run(n.known, n.bands.found, mut work)
+    n.filter.run(n.known, n.low.found[0], mut work)
+
+    // Both decoders give what is right for two hops before.
+    turn(mut n.voiced)
+    let last = TAPS - 1
+    multiply(past[2].re, n.gains.gains, mut n.voiced[last].re)
+    multiply(past[2].im, n.gains.gains, mut n.voiced[last].im)
+    // The network was trained with this gain for the bin that it does not hear.
+    n.voiced[last].re[HEARD] = past[2].re[HEARD] * n.gains.gains[HEARD - 2]
+    n.voiced[last].im[HEARD] = past[2].im[HEARD] * n.gains.gains[HEARD - 2]
+    turn(mut n.filters)
+    copy(n.filter.by, mut n.filters[2])
+    copy(n.voiced[2].re, mut y.re)
+    copy(n.voiced[2].im, mut y.im)
+    filter(n.voiced, n.filters[0], mut y)
+}

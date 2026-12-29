@@ -1,0 +1,102 @@
+/// Takes the noise out of a voice as it comes, a hop at a time.
+namespace voice
+
+pub const RATE: u32 = 48000
+
+/// The frames of a hop: ten milliseconds.
+pub const HOP: u64 = 480
+
+/// A sample over this, or one that is not a number, is an error of the program that gave it. It is taken as silence:
+/// otherwise what the network remembers would never be good again.
+const LOUDEST: f32 = 1000.0
+
+@derive(Eq, Show)
+pub struct Error { pub doing: str, pub message: str }
+
+/// A voice in time: the weights of a network, what it remembers, and the memory of a hop.
+pub struct Voice {
+    priv window: Vec<f32>
+    priv transform: Fft
+    /// The hop before and this one.
+    priv sound: Vec<f32>
+    /// Two hops through the window, on the way in or out.
+    priv x: Vec<f32>
+    /// What the last hop left for this one.
+    priv rest: Vec<f32>
+    /// The last hops, the oldest first.
+    priv past: Vec<Spectrum>
+    priv clean: Spectrum
+    priv work: Work
+    priv network: Network
+}
+
+priv enum Network { DeepFilter(DeepFilterNet), DualPath(Dpdf) }
+
+/// DeepFilterNet3, from its three files.
+pub fn Voice.deep_filter(encoder: onnx.Model, gains: onnx.Model, filter: onnx.Model) -> Voice fails { Error } {
+    Voice.new(Network.DeepFilter(DeepFilterNet.new(encoder, gains, filter)?))
+}
+
+/// DPDFNet2 or DPDFNet8 for sounds of 48 kHz, from its file.
+pub fn Voice.dual_path(model: onnx.Model) -> Voice fails { Error } { Voice.new(Network.DualPath(Dpdf.new(model)?)) }
+
+priv fn Voice.new(move network: Network) -> Voice {
+    Voice {
+        window: vorbis(),
+        transform: Fft.new(),
+        sound: Vec.filled(2 * HOP, 0.0),
+        x: Vec.filled(2 * HOP, 0.0),
+        rest: Vec.filled(HOP, 0.0),
+        past: Vec.from_fn(TAPS) { _ => Spectrum.empty() },
+        clean: Spectrum.empty(),
+        work: Work.new(),
+        network: network,
+    }
+}
+
+/// Puts the voice in `sound`, `delay` frames later, with the noise at `left` of what it was (0 to 1). It asks for no memory.
+pub fn Voice.hop(mut v: Voice, mut sound: [f32], left: f32) needs { Native } requires sound.len() == HOP {
+    let old = Native.enter()
+    v.sound.copy_within(0, HOP, HOP)
+    take(sound, mut v.sound[HOP..2 * HOP])
+    multiply(v.sound, v.window, mut v.x)
+    turn(mut v.past)
+    v.transform.forward(v.x, mut v.past[TAPS - 1].re, mut v.past[TAPS - 1].im)
+
+    v.network = match move v.network {
+        .DeepFilter(n) => {
+            n.run(v.past, mut v.work, mut v.clean)
+            .DeepFilter(n)
+        }
+        .DualPath(n) => {
+            n.run(v.past, mut v.work, mut v.clean)
+            .DualPath(n)
+        }
+    }
+    let noisy = v.past[v.behind()]
+    leave(noisy.re, left, mut v.clean.re)
+    leave(noisy.im, left, mut v.clean.im)
+
+    v.transform.back(v.clean.re, v.clean.im, mut v.x)
+    multiply(v.x[0..HOP], v.window[0..HOP], mut sound)
+    add_to(v.rest, mut sound)
+    multiply(v.x[HOP..2 * HOP], v.window[HOP..2 * HOP], mut v.rest)
+    Native.leave(old)
+}
+
+/// How many frames later the voice comes out: the hops that the network looks ahead, and one for the window.
+pub fn Voice.delay(v: Voice) -> u32 { ((TAPS - v.behind()) * HOP).to_u32() }
+
+/// A sample that is an error of who gave it, over `LOUDEST` or not a number, is silence.
+priv fn take(x: [f32], mut y: [f32]) { for i in 0..HOP { y[i] = if x[i].abs() <= LOUDEST { x[i] } else { 0.0 } } }
+
+/// Leaves of the noise as much as `left`.
+priv fn leave(noisy: [f32], left: f32, mut y: [f32]) { for i in 0..BINS { y[i] = left * noisy[i] + (1.0 - left) * y[i] } }
+
+/// Which of the last hops the network gives.
+priv fn Voice.behind(v: Voice) -> u64 {
+    match v.network {
+        .DeepFilter(_) => 2
+        .DualPath(_) => 0
+    }
+}

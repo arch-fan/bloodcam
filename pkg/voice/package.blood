@@ -1,0 +1,10 @@
+/// `voice`: takes the noise out of a voice, on one core of the processor.
+Package {
+    name: "voice"
+    caps: []
+    deps: [Dep { name: "onnx" }]
+    ffi: Ffi {
+        symbols: ["bloodcam_voice_*"]
+        linux: Link { c_sources: ["floats.c"], c_flags: ["-O2"] }
+    }
+}

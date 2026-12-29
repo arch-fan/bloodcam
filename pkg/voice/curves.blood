@@ -1,0 +1,115 @@
+/// The curves of a network. All work in place, on whole vectors: tanh, sigmoid and gates take a multiple of sixteen.
+///
+/// Those three give a finite number for any that they get. So one that is not can not stay in what a GRU remembers.
+namespace voice
+
+/// The tanh of two vectors, as quotients of polynomials: off by 1.4e-6 at most, a hundredth of what the whole weights of
+/// `Products` are. Both take one division, because an E-core needs 20 cycles for each, and 25 for all the rest.
+@inline(always)
+priv fn tanh16(x: [simd<f32, 8>; 2]) -> [simd<f32, 8>; 2] {
+    let (over, under) = (x, x)
+    for k in 0..2 {
+        let most = std.simd.f32x8.splat(7.25)
+        let v = std.simd.f32x8.max(std.simd.f32x8.min(x[k], most), std.simd.f32x8.splat(-7.25))
+        let q = v * v
+        let a = std.simd.f32x8.fma(std.simd.f32x8.splat(3.7946079e-6), q, std.simd.f32x8.splat(2.2479037e-3))
+        a = std.simd.f32x8.fma(a, q, std.simd.f32x8.splat(0.12269344))
+        over[k] = v * std.simd.f32x8.fma(a, q, std.simd.f32x8.splat(0.99999446))
+        let b = std.simd.f32x8.fma(std.simd.f32x8.splat(1.3921101e-4), q, std.simd.f32x8.splat(0.020935923))
+        b = std.simd.f32x8.fma(b, q, std.simd.f32x8.splat(0.45600802))
+        under[k] = std.simd.f32x8.fma(b, q, std.simd.f32x8.splat(1.0))
+    }
+    let both = std.simd.f32x8.splat(1.0) / (under[0] * under[1])
+    [over[0] * under[1] * both, over[1] * under[0] * both]
+}
+
+@inline(always)
+priv fn sigmoid16(x: [simd<f32, 8>; 2]) -> [simd<f32, 8>; 2] {
+    let half = std.simd.f32x8.splat(0.5)
+    let t = tanh16([x[0] * half, x[1] * half])
+    [std.simd.f32x8.fma(t[0], half, half), std.simd.f32x8.fma(t[1], half, half)]
+}
+
+pub fn tanh(mut x: [f32]) {
+    for i in 0..x.len() / 16 { tanh_part(mut x[i * 16..i * 16 + 16]) }
+}
+
+@inline(always)
+priv fn tanh_part(mut x: [f32]) { store2(tanh16(load2(x)), mut x) }
+
+pub fn sigmoid(mut x: [f32]) {
+    for i in 0..x.len() / 16 { sigmoid_part(mut x[i * 16..i * 16 + 16]) }
+}
+
+@inline(always)
+priv fn sigmoid_part(mut x: [f32]) { store2(sigmoid16(load2(x)), mut x) }
+
+/// The end of a step of a GRU: `h` is what it remembers, and `a` and `c` the products of what comes in and of `h`, with
+/// their biases. Both have three parts as long as `h`: how much to keep, how much to look at, and the new. `a` is spent.
+///
+/// It is two loops, because in one the third curve waits for the second, and an E-core does not look so far ahead.
+pub fn gates(mut a: [f32], c: [f32], mut h: [f32]) {
+    let n = h.len()
+    ask(mut a[0..2 * n], c[0..2 * n])
+    let (keep, look, x, y) = (a[0..n], a[n..2 * n], a[2 * n..3 * n], c[2 * n..3 * n])
+    for i in 0..n / 16 {
+        let (from, to) = (i * 16, i * 16 + 16)
+        remember(keep[from..to], look[from..to], x[from..to], y[from..to], mut h[from..to])
+    }
+}
+
+@inline(always)
+priv fn ask(mut a: [f32], c: [f32]) {
+    for i in 0..a.len() / 16 { ask_part(mut a[i * 16..i * 16 + 16], c[i * 16..i * 16 + 16]) }
+}
+
+@inline(always)
+priv fn ask_part(mut a: [f32], c: [f32]) {
+    let (x, y) = (load2(a), load2(c))
+    store2(sigmoid16([x[0] + y[0], x[1] + y[1]]), mut a)
+}
+
+@inline(always)
+priv fn remember(keep: [f32], look: [f32], x: [f32], y: [f32], mut h: [f32]) {
+    let (z, r, a, c, old) = (load2(keep), load2(look), load2(x), load2(y), load2(h))
+    let t = tanh16([std.simd.f32x8.fma(r[0], c[0], a[0]), std.simd.f32x8.fma(r[1], c[1], a[1])])
+    store2([std.simd.f32x8.fma(z[0], old[0] - t[0], t[0]), std.simd.f32x8.fma(z[1], old[1] - t[1], t[1])], mut h)
+}
+
+/// Sixteen numbers.
+@inline(always)
+priv fn load2(x: [f32]) -> [simd<f32, 8>; 2] { [load(x, 0), load(x, 1)] }
+
+@inline(always)
+priv fn store2(v: [simd<f32, 8>; 2], mut y: [f32]) { for k in 0..2 { store(v[k], mut y, k) } }
+
+/// Adds to each row of 64 of `y` that of `x`, brought to a mean of 0 and a spread of 1, by `scale` and with `bias`.
+pub fn add_normal(x: [f32], scale: [f32], bias: [f32], mut y: [f32]) {
+    for r in 0..x.len() / 64 {
+        let row = x[r * 64..r * 64 + 64]
+        let all = std.simd.f32x8.splat(0.0)
+        for z in 0..8 { all = all + load(row, z) }
+        let mean = std.simd.f32x8.splat(sum(all) / 64.0)
+        let squares = std.simd.f32x8.splat(0.0)
+        for z in 0..8 {
+            let v = load(row, z) - mean
+            squares = std.simd.f32x8.fma(v, v, squares)
+        }
+        let spread = std.simd.f32x8.splat(1.0 / (sum(squares) / 64.0 + 1.0e-5).sqrt())
+        add_row(row, mean, spread, scale[0..64], bias[0..64], mut y[r * 64..r * 64 + 64])
+    }
+}
+
+@inline(always)
+priv fn add_row(x: [f32], mean: simd<f32, 8>, spread: simd<f32, 8>, scale: [f32], bias: [f32], mut y: [f32]) {
+    for z in 0..8 {
+        let v = (load(x, z) - mean) * spread
+        let old = load(y, z) + load(bias, z)
+        store(std.simd.f32x8.fma(v, load(scale, z), old), mut y, z)
+    }
+}
+
+/// Magnitudes in decibels. A number at a time, with the logarithm of the library: with 481 of them it is under 1 % of a hop.
+pub fn decibels(mut x: [f32]) {
+    for i in 0..x.len() { x[i] = 10.0 * (x[i] + 1.0e-10).log10() }
+}

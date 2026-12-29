@@ -1,0 +1,285 @@
+/// The product of rows of numbers by a matrix: most of the work of a network.
+///
+/// It is made with whole numbers of 16 bits. A processor makes a tenth more products of them than of `f32`, whose weights
+/// take twice the memory; and twice those of `f16`, or five times on an E-core, that widens them slowly.
+///
+/// Each row of the matrix and each row of numbers is scaled by its length, and the product of two lengths is the most that
+/// their sum of products can be. So no sum leaves 32 bits, whatever the numbers are, and nothing is lost by adding.
+namespace voice
+
+/// How long a row of the matrix is as whole numbers, and a row of numbers: together, under 2^31.
+const WEIGHTS: f32 = 65536.0
+const NUMBERS: f32 = 32654.0
+
+/// `y = weights * x + bias`, for as many rows as `x` has.
+///
+/// A row can be in groups: the outputs of a group come only from its own numbers, with its own weights.
+pub struct Products {
+    priv tiles: Vec<Tile>
+    priv groups: u64
+    /// The numbers of a group, with the zeros that fill it.
+    priv ins: u64
+    /// 0 for a layer that ends in a ReLU.
+    priv least: simd<f32, 8>
+}
+
+/// Rows of numbers as whole numbers, on their way to a product: memory that all products share.
+pub struct Whole {
+    /// Two numbers in each word.
+    priv pairs: Vec<u32>
+    /// What brings a product back to its size, for each group of each row.
+    priv scales: Vec<f32>
+}
+
+pub fn Whole.new() -> Whole { Whole { pairs: Vec.filled(2048, 0), scales: Vec.filled(256, 0.0) } }
+
+/// The weights of 64 outputs: as many as there are registers to add them.
+@align(64)
+struct Tile {
+    /// For each two inputs.
+    weights: Vec<Pair>
+    /// What a whole weight is worth, for each output.
+    steps: [simd<f32, 8>; 8]
+    biases: [simd<f32, 8>; 8]
+    /// The group of each quarter of the outputs.
+    groups: [u64; 4]
+}
+
+/// The weights of 64 outputs for two inputs. Blood aligns a vector to 16 bytes, and one that is in two lines of the cache
+/// takes twice as long.
+@align(64)
+struct Pair { of: [simd<i16, 16>; 8] }
+
+/// `weight` has the group, the output and the input inside the group; `bias`, the output of the whole row.
+///
+/// In `x`, the numbers of each group are filled with zeros up to a multiple of 16, and a row has 4096 at most; in `y`, the
+/// outputs of a group up to a multiple of 16, and the whole row up to one of 64.
+pub fn Products.new(groups: u64, ins: u64, outs: u64, relu: bool, weight: (u64, u64, u64) -> f32, bias: (u64) -> f32) -> Products requires groups * up(ins, 16) <= 4096 {
+    let (n, m) = (up(ins, 16), up(outs, 16))
+    let tiles: Vec<Tile> = []
+    for t in 0..up(groups * m, 64) / 64 {
+        let (steps, biases) = ([1.0f32; 64], [0.0f32; 64])
+        let of = [0u64; 4]
+        for j in 0..64 {
+            let (g, o) = ((t * 64 + j) / m, (t * 64 + j) % m)
+            if g < groups { of[j / 16] = g }
+            if g < groups && o < outs {
+                let (squares, most) = (0.0f32, 1.0e-30f32)
+                for i in 0..ins {
+                    let w = weight(g, o, i)
+                    squares += w * w
+                    most = std.num.max(most, w.abs())
+                }
+                steps[j] = std.num.max(squares.sqrt() / WEIGHTS, most / 32767.0)
+                biases[j] = bias(g * outs + o)
+            }
+        }
+        let weights = Vec.from_fn(n / 2) { pair =>
+            let vectors = [std.simd.i16x16.splat(0); 8]
+            for z in 0..8 {
+                let w: [i16; 16] = [0; 16]
+                for lane in 0..16 {
+                    let j = z * 8 + lane / 2
+                    let (g, o, i) = ((t * 64 + j) / m, (t * 64 + j) % m, pair / 8 * 16 + pair % 8 + lane % 2 * 8)
+                    if g < groups && o < outs && i < ins { w[lane] = (weight(g, o, i) / steps[j]).round().to_i16() }
+                }
+                vectors[z] = std.simd.i16x16.from_array(w)
+            }
+            Pair { of: vectors }
+        }
+        tiles.push(Tile { weights: weights, steps: vectors(steps), biases: vectors(biases), groups: of })
+    }
+    let least = std.simd.f32x8.splat(if relu { 0.0 } else { std.f32.NEG_INFINITY })
+    Products { tiles: tiles, groups: groups, ins: n, least: least }
+}
+
+priv fn up(x: u64, to: u64) -> u64 { (x + to - 1) / to * to }
+
+priv fn vectors(x: [f32; 64]) -> [simd<f32, 8>; 8] {
+    let v = [std.simd.f32x8.splat(0.0); 8]
+    for z in 0..8 { v[z] = load(x, z) }
+    v
+}
+
+/// All the rows of a batch are made whole first, and then go through the weights of a tile, so that those stay near.
+pub fn Products.run(l: Products, x: [f32], mut whole: Whole, mut y: [f32]) {
+    let (n, m) = (l.groups * l.ins, l.tiles.len() * 64)
+    let (rows, most) = (x.len() / n, whole.pairs.len() / (n / 2))
+    let first = 0u64
+    while first < rows {
+        let some = std.num.min(most, rows - first)
+        for g in 0..some * l.groups {
+            let at = first * n + g * l.ins
+            whole.scales[g] = round(x[at..at + l.ins], mut whole.pairs[g * l.ins / 2..g * l.ins / 2 + l.ins / 2])
+        }
+        for t in 0..l.tiles.len() {
+            for r in 0..some {
+                let at = (first + r) * m + t * 64
+                l.tiles[t].run(whole.pairs[r * n / 2..r * n / 2 + n / 2], whole.scales[r * l.groups..r * l.groups + l.groups], l.least, mut y[at..at + 64])
+            }
+        }
+        first += some
+    }
+}
+
+@inline(always)
+priv fn Tile.run(tile: Tile, pairs: [u32], scales: [f32], least: simd<f32, 8>, mut y: [f32]) {
+    let (n, g) = (tile.weights.len(), tile.groups)
+    if scales.len() == 1 {
+        let all = pairs[0..n]
+        finish(tile, add(tile.weights, all, all, all, all), [scales[0]; 4], least, mut y)
+    } else {
+        let (a, b) = (pairs[g[0] * n..g[0] * n + n], pairs[g[1] * n..g[1] * n + n])
+        let (c, d) = (pairs[g[2] * n..g[2] * n + n], pairs[g[3] * n..g[3] * n + n])
+        finish(tile, add(tile.weights, a, b, c, d), [scales[g[0]], scales[g[1]], scales[g[2]], scales[g[3]]], least, mut y)
+    }
+}
+
+@inline(always)
+priv fn finish(tile: Tile, sums: [simd<i32, 8>; 8], scales: [f32; 4], least: simd<f32, 8>, mut y: [f32]) {
+    for z in 0..8 {
+        let sum = std.simd.i32x8.to_f32(sums[z]) * std.simd.f32x8.splat(scales[z / 2])
+        let all = std.simd.f32x8.fma(sum, tile.steps[z], tile.biases[z])
+        store(std.simd.f32x8.max(least, all), mut y, z)
+    }
+}
+
+/// `x` as whole numbers, each in one word with the one that is eight after it: so nothing has to be moved inside a vector.
+/// Gives what brings a product back to its size.
+@inline(always)
+priv fn round(x: [f32], mut pairs: [u32]) -> f32 {
+    let (even, odd) = (std.simd.f32x8.splat(1.0e-30), std.simd.f32x8.splat(0.0))
+    for i in 0..x.len() / 16 {
+        let c = x[i * 16..i * 16 + 16]
+        let (a, b) = (load(c, 0), load(c, 1))
+        even = std.simd.f32x8.fma(a, a, even)
+        odd = std.simd.f32x8.fma(b, b, odd)
+    }
+    let length = sum(even + odd).sqrt()
+    let scale = std.simd.f32x8.splat(NUMBERS / length)
+    // Added to this, a number is left whole in the low bits.
+    let whole = std.simd.f32x8.splat(12582912.0)
+    for i in 0..x.len() / 16 {
+        let c = x[i * 16..i * 16 + 16]
+        let a = std.simd.f32x8.to_array(std.simd.f32x8.fma(load(c, 0), scale, whole))
+        let b = std.simd.f32x8.to_array(std.simd.f32x8.fma(load(c, 1), scale, whole))
+        join(a, b, mut pairs[i * 8..i * 8 + 8])
+    }
+    length * (1.0 / NUMBERS)
+}
+
+@inline(always)
+priv fn join(a: [f32; 8], b: [f32; 8], mut pairs: [u32]) {
+    for z in 0..8 { pairs[z] = (a[z].to_bits() & 65535) | (b[z].to_bits() << 16) }
+}
+
+/// The sums of a tile, each quarter of them with the numbers of its group.
+///
+/// The products of a turn are all made before they are added. In one step, LLVM adds the two halves of each apart on arm64,
+/// and that takes a quarter more.
+@inline(always)
+priv fn add(w: [Pair], a: [u32], b: [u32], c: [u32], d: [u32]) -> [simd<i32, 8>; 8] {
+    let sums = [std.simd.i32x8.splat(0); 8]
+    for i in 0..w.len() {
+        let x = [both(a[i]), both(b[i]), both(c[i]), both(d[i])]
+        let products = sums
+        for z in 0..8 { products[z] = std.simd.i16x16.madd(w[i].of[z], x[z / 2]) }
+        for z in 0..8 { sums[z] = std.simd.i32x8.wrapping_add(sums[z], products[z]) }
+    }
+    sums
+}
+
+@inline(always)
+priv fn both(pair: u32) -> simd<i16, 16> {
+    let bytes = [0u8; 32]
+    std.simd.u32x8.store(std.simd.u32x8.splat(pair), mut bytes, 0)
+    std.simd.i16x16.load(bytes, 0)
+}
+
+/// The numbers of `x` from `i * 8` on.
+@inline(always)
+priv fn load(x: [f32], i: u64) -> simd<f32, 8> { std.simd.f32x8.load_slice(x, i * 8) }
+
+@inline(always)
+priv fn store(v: simd<f32, 8>, mut y: [f32], i: u64) { std.simd.f32x8.store_slice(v, mut y, i * 8) }
+
+@inline(always)
+priv fn sum(v: simd<f32, 8>) -> f32 {
+    let a = std.simd.f32x8.to_array(v)
+    ((a[0] + a[4]) + (a[1] + a[5])) + ((a[2] + a[6]) + (a[3] + a[7]))
+}
+
+/// A FIR of three bins for each of 64 channels. `w` has the 64 weights of the bin before, of the same and of the one after;
+/// `x`, the rows of the bins between two of zeros; and the row `first + i * every` of `y` comes from the bin `i * step`.
+///
+/// With a `step` it takes bins away. To make `every` bins of each one, it is called with the weights of each of them.
+pub fn fir(w: [f32], x: [f32], step: u64, mut y: [f32], every: u64, first: u64) {
+    // By columns of sixteen channels, so that their weights stay in registers.
+    for c in 0..4 {
+        let weights = [std.simd.f32x8.splat(0.0); 6]
+        for k in 0..6 { weights[k] = load(w, k / 2 * 8 + c * 2 + k % 2) }
+        let (at, to) = (c * 16, first * 64 + c * 16)
+        while to < y.len() {
+            three(weights, x[at..at + 144], mut y[to..to + 16])
+            at += step * 64
+            to += every * 64
+        }
+    }
+}
+
+/// Of three rows that are 64 apart, sixteen channels.
+@inline(always)
+priv fn three(w: [simd<f32, 8>; 6], x: [f32], mut y: [f32]) {
+    for z in 0..2 {
+        let v = std.simd.f32x8.fma(w[z + 2], load(x, z + 8), w[z] * load(x, z))
+        store(std.simd.f32x8.fma(w[z + 4], load(x, z + 16), v), mut y, z)
+    }
+}
+
+/// Adds to `y` what each of the 64 channels of `x` gives with a weight and a bias of its own, after a ReLU.
+pub fn add_scaled(w: [f32], bias: [f32], x: [f32], mut y: [f32]) {
+    for r in 0..x.len() / 64 { scaled(w[0..64], bias[0..64], x[r * 64..r * 64 + 64], mut y[r * 64..r * 64 + 64]) }
+}
+
+@inline(always)
+priv fn scaled(w: [f32], bias: [f32], x: [f32], mut y: [f32]) {
+    for z in 0..8 {
+        let v = std.simd.f32x8.fma(load(w, z), load(x, z), load(bias, z))
+        store(load(y, z) + std.simd.f32x8.max(std.simd.f32x8.splat(0.0), v), mut y, z)
+    }
+}
+
+/// `y` is the sum of the 64 channels of each bin of `x`.
+pub fn totals(x: [f32], mut y: [f32]) {
+    for r in 0..x.len() / 64 {
+        let row = x[r * 64..r * 64 + 64]
+        let all = std.simd.f32x8.splat(0.0)
+        for z in 0..8 { all = all + load(row, z) }
+        y[r] = sum(all)
+    }
+}
+
+/// The end of a FIR over five hops with ten outputs and a ReLU: each row of `now` has what this hop gives to each of the
+/// five that start with it, and `later` what is still to come. It costs a fifth of the memory of keeping the last five hops.
+pub fn over_time(now: [f32], mut later: [f32], mut y: [f32]) {
+    for r in 0..now.len() / 64 {
+        let (new, old) = (now[r * 64..r * 64 + 64], later[r * 64..r * 64 + 64])
+        first_ten(new, old, mut y[r * 10..r * 10 + 10])
+        shift(new, mut later[r * 64..r * 64 + 64])
+    }
+}
+
+@inline(always)
+priv fn first_ten(new: [f32], old: [f32], mut y: [f32]) {
+    for i in 0..10 {
+        let v = new[i] + old[i]
+        y[i] = if v > 0.0 { v } else { 0.0 }
+    }
+}
+
+@inline(always)
+priv fn shift(new: [f32], mut later: [f32]) {
+    for z in 0..5 {
+        store(std.simd.f32x8.load_slice(later, z * 8 + 10) + std.simd.f32x8.load_slice(new, z * 8 + 10), mut later, z)
+    }
+}

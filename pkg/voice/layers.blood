@@ -1,0 +1,265 @@
+/// The layers that both networks have, and how each is taken from a model file. All rows of bins have 64 channels.
+namespace voice
+
+/// The numbers of a layer, as the file has them.
+struct Weights { of: Vec<f32>, bias: Vec<f32> }
+
+/// The `count` numbers called `name`.
+priv fn numbers(m: onnx.Model, name: str, count: u64) -> Vec<f32> fails { Error } {
+    let .Some(t) = m.tensor(name) else { fail strange("it has no \"$name\"") }
+    if t.floats.len() != count { fail strange("\"$name\" has ${t.floats.len()} numbers instead of $count") }
+    t.floats.clone()
+}
+
+priv fn strange(what: str) -> Error { Error { doing: "building the network", message: "the model is not the one that was expected: $what" } }
+
+/// The weights and the biases called `name`, for `ins` numbers in each of the `outs`. Without biases in the file, they are 0.
+priv fn named(m: onnx.Model, name: str, ins: u64, outs: u64) -> Weights fails { Error } {
+    let bias = if m.tensor("$name.bias") is .Some(_) { numbers(m, "$name.bias", outs)? } else { Vec.filled(outs, 0.0) }
+    Weights { of: numbers(m, "$name.weight", ins * outs)?, bias: bias }
+}
+
+/// Those of the operation that gives `output`: in some files a weight only has a number for a name.
+priv fn giving(m: onnx.Model, output: str, ins: u64, outs: u64) -> Weights fails { Error } {
+    let bias = if m.maker(output) is .Some(n) && n.inputs.len() > 2 { numbers(m, input(m, output, 2)?, outs)? } else { Vec.filled(outs, 0.0) }
+    Weights { of: numbers(m, input(m, output, 1)?, ins * outs)?, bias: bias }
+}
+
+/// The name of what goes in `i`th in the operation that gives `output`.
+priv fn input(m: onnx.Model, output: str, i: u64) -> str fails { Error } {
+    let .Some(n) = m.maker(output) else { fail strange("nothing gives \"$output\"") }
+    if i >= n.inputs.len() { fail strange("\"$output\" comes from ${n.inputs.len()} things") }
+    n.inputs[i].clone()
+}
+
+/// The memory that the layers use while they run, shared by all. It is enough for both networks.
+struct Work {
+    whole: Whole
+    /// The widest rows, and what a GRU makes of what comes in and of what it remembers.
+    a: Vec<f32>
+    b: Vec<f32>
+    /// What the GRU along the bins remember, and what both give for each bin.
+    h: Vec<f32>
+    both: Vec<f32>
+}
+
+fn Work.new() -> Work {
+    Work { whole: Whole.new(), a: Vec.filled(480 * 64, 0.0), b: Vec.filled(48 * 192, 0.0), h: Vec.filled(64, 0.0), both: Vec.filled(48 * 128, 0.0) }
+}
+
+/// A dense layer in groups, each with `ins` numbers and `outs`.
+priv fn grouped(w: Weights, groups: u64, ins: u64, outs: u64, relu: bool) -> Products {
+    Products.new(groups, ins, outs, relu, { g, o, i => w.of[(g * ins + i) * outs + o] }, { j => w.bias[j] })
+}
+
+/// For each bin, all its channels from all its channels.
+priv fn mixer(w: Weights) -> Products { Products.new(1, 64, 64, true, { _, o, i => w.of[o * 64 + i] }, { o => w.bias[o] }) }
+
+/// The first layer of a network: it sees the last three hops, and of each bin also the two beside it.
+struct Front {
+    /// For each number that a bin has, for each hop, the oldest first: the bins, between two of zeros.
+    past: Vec<f32>
+    /// The numbers of a bin, with the zeros that fill a row.
+    row: u64
+    l: Products
+}
+
+/// `weight` has the channel and which of the nine numbers of each of the `parts` of a bin.
+fn Front.new(bins: u64, parts: u64, weight: (u64, u64) -> f32, bias: [f32]) -> Front {
+    let l = Products.new(1, 9 * parts, 64, true, { _, o, i => weight(o, i) }, { o => bias[o] })
+    Front { past: Vec.filled(parts * 3 * (bins + 2), 0.0), row: up(9 * parts, 16), l: l }
+}
+
+/// `x` has the bins of this hop, one part after the other.
+fn Front.run(mut f: Front, x: [f32], mut work: Work, mut y: [f32]) {
+    let bins = y.len() / 64
+    let (long, parts) = (bins + 2, x.len() / bins)
+    clear(mut work.a[0..bins * f.row])
+    for p in 0..parts {
+        let at = p * 3 * long
+        f.past.copy_within(at, at + long, 2 * long)
+        for i in 0..bins { f.past[at + 2 * long + 1 + i] = x[p * bins + i] }
+        for i in 0..bins { around(f.past[at + i..at + i + 2 * long + 3], long, mut work.a[i * f.row + p * 9..i * f.row + p * 9 + 9]) }
+    }
+    f.l.run(work.a[0..bins * f.row], mut work.whole, mut y)
+}
+
+/// Of three hops, three bins of each.
+@inline(always)
+priv fn around(past: [f32], long: u64, mut y: [f32]) { for k in 0..9 { y[k] = past[k / 3 * long + k % 3] } }
+
+/// A FIR over three bins for each channel, and then a mixer. With a `step` it leaves fewer bins, and with several FIR it
+/// makes as many bins of each one.
+struct Separable { firs: Vec<Vec<f32>>, step: u64, mix: Products }
+
+/// From three weights for each channel, as in the file, to 64 for each bin.
+priv fn by_bin(w: [f32]) -> Vec<f32> { Vec.from_fn(192) { i => w[i % 64 * 3 + i / 64] } }
+
+/// A convolution that leaves one bin of each `step`.
+priv fn step(m: onnx.Model, along: str, mix: str, step: u64) -> Separable fails { Error } {
+    Separable { firs: [by_bin(giving(m, along, 3, 64)?.of)], step: step, mix: mixer(giving(m, mix, 64, 64)?) }
+}
+
+/// The FIR. `x` has the bins between two rows of zeros, and `y` has no such rows.
+fn Separable.along(l: Separable, x: [f32], mut y: [f32]) {
+    for k in 0..l.firs.len() { fir(l.firs[k], x, l.step, mut y, l.firs.len(), k) }
+}
+
+/// The convolutions at the start of a network.
+struct Encoder {
+    front: Front
+    steps: Vec<Separable>
+    /// What each of them gives, between two rows of zeros.
+    found: Vec<Vec<f32>>
+}
+
+fn Encoder.new(bins: u64, move front: Front, move steps: Vec<Separable>) -> Encoder {
+    let found: Vec<Vec<f32>> = [rows(bins)]
+    let left = bins
+    for l in steps {
+        left = left / l.step
+        found.push(rows(left))
+    }
+    Encoder { front: front, steps: steps, found: found }
+}
+
+/// Memory for the bins between two rows of zeros.
+priv fn rows(bins: u64) -> Vec<f32> { Vec.filled((bins + 2) * 64, 0.0) }
+
+fn Encoder.run(mut e: Encoder, x: [f32], mut work: Work) {
+    let n = e.found[0].len()
+    e.front.run(x, mut work, mut e.found[0][64..n - 64])
+    for k in 0..e.steps.len() {
+        let n = e.found[k + 1].len() - 128
+        e.steps[k].along(e.found[k], mut work.a[0..n])
+        e.steps[k].mix.run(work.a[0..n], mut work.whole, mut e.found[k + 1][64..64 + n])
+    }
+}
+
+/// GRU that go along time, one for each row of what comes in, all with the same weights.
+struct Gru {
+    from: Products
+    own: Products
+    size: u64
+    /// What they remember: also what they give.
+    h: Vec<f32>
+}
+
+/// The products of a GRU, for `ins` numbers. `order` says which part of the file has how much to keep, how much to look at,
+/// and the new.
+priv fn gated(w: [f32], bias: [f32], ins: u64, size: u64, order: [u64; 3]) -> Products {
+    Products.new(1, ins, 3 * size, false, { _, o, i => w[(order[o / size] * size + o % size) * ins + i] }, { o => bias[order[o / size] * size + o % size] })
+}
+
+fn Gru.run(mut g: Gru, x: [f32], mut work: Work) {
+    let (n, size) = (3 * g.h.len(), g.size)
+    g.from.run(x, mut work.whole, mut work.a[0..n])
+    g.own.run(g.h, mut work.whole, mut work.b[0..n])
+    for r in 0..g.h.len() / size {
+        gates(mut work.a[r * 3 * size..(r + 1) * 3 * size], work.b[r * 3 * size..(r + 1) * 3 * size], mut g.h[r * size..(r + 1) * size])
+    }
+}
+
+/// A dense layer down to 256 numbers, and then GRU, one after the other: where a network remembers the voice.
+struct Memory {
+    start: Products
+    grus: Vec<Gru>
+    /// What goes out of the last layer that has run.
+    x: Vec<f32>
+}
+
+fn Memory.run(mut m: Memory, x: [f32], mut work: Work) {
+    m.start.run(x, mut work.whole, mut m.x)
+    for g in mut m.grus {
+        g.run(m.x, mut work)
+        copy(g.h, mut m.x)
+    }
+}
+
+/// From what is known of a hop to how much of each band is voice.
+struct GainsDecoder {
+    memory: Memory
+    end: Products
+    /// To more rows than `end` gives, where the narrowest are more.
+    more: Option<Products>
+    /// What the encoder found comes in with a weight and a bias for each channel, the narrowest first.
+    short: Vec<Weights>
+    wider: Vec<Separable>
+    /// What comes in to each of `wider`, and what the last one gives, between two rows of zeros.
+    rows: Vec<Vec<f32>>
+    /// A FIR over three bins, whose channels are added up.
+    last: Weights
+    gains: Vec<f32>
+}
+
+/// `found` is that of the encoder of the bands.
+fn GainsDecoder.run(mut d: GainsDecoder, x: [f32], found: [Vec<f32>], mut work: Work) {
+    d.memory.run(x, mut work)
+    let to = d.rows[0].len() - 64
+    if d.more is .Some(l) {
+        d.end.run(d.memory.x, mut work.whole, mut work.a[0..512])
+        l.run(work.a[0..512], mut work.whole, mut d.rows[0][64..to])
+    } else {
+        d.end.run(d.memory.x, mut work.whole, mut d.rows[0][64..to])
+    }
+    for k in 0..d.rows.len() {
+        let to = d.rows[k].len() - 64
+        add_scaled(d.short[k].of, d.short[k].bias, found[found.len() - 1 - k][64..to], mut d.rows[k][64..to])
+        if k < d.wider.len() {
+            let n = d.rows[k + 1].len() - 128
+            d.wider[k].along(d.rows[k], mut work.a[0..n])
+            d.wider[k].mix.run(work.a[0..n], mut work.whole, mut d.rows[k + 1][64..64 + n])
+        }
+    }
+    let n = d.gains.len() * 64
+    fir(d.last.of, d.rows[d.wider.len()], 1, mut work.a[0..n], 1, 0)
+    totals(work.a[0..n], mut d.gains)
+    for i in 0..d.gains.len() { d.gains[i] += d.last.bias[0] }
+    sigmoid(mut d.gains)
+}
+
+/// From what is known of a hop to the filter over time of the lowest bins.
+struct FilterDecoder {
+    memory: Memory
+    /// What goes past the GRU.
+    skip: Products
+    end: Products
+    /// What the encoder found in the lowest bins, over five hops.
+    path: Products
+    later: Vec<f32>
+    /// For each bin, a complex number for each hop, the oldest first.
+    by: Vec<f32>
+}
+
+/// `x` is what is known of the hop, and `found` the first thing that the encoder of the lowest bins found.
+fn FilterDecoder.run(mut d: FilterDecoder, x: [f32], found: [f32], mut work: Work) {
+    d.memory.run(x, mut work)
+    d.skip.run(x, mut work.whole, mut work.a[0..256])
+    add_to(work.a[0..256], mut d.memory.x)
+    d.end.run(d.memory.x, mut work.whole, mut work.b[0..1024])
+    tanh(mut work.b[0..1024])
+    d.path.run(found[64..64 + LOW * 64], mut work.whole, mut work.a[0..LOW * 64])
+    over_time(work.a[0..LOW * 64], mut d.later, mut d.by)
+    // Six bins of each group, and four numbers of nothing.
+    for g in 0..16 { add_to(work.b[g * 64..g * 64 + 60], mut d.by[g * 60..g * 60 + 60]) }
+}
+
+/// Two layers in one: the sum over five hops, `over`, has ten channels, each from half of the 64; and `mix` has ten from ten.
+priv fn path(over: [f32], mix: Weights) -> Products {
+    Products.new(1, 64, 50, false, { _, o, i =>
+        // The first ten are for this hop, that is the last one of the file.
+        let (hop, to) = (4 - o / 10, o % 10)
+        let all = 0.0f32
+        for c in i / 32 * 5..i / 32 * 5 + 5 { all += mix.of[to * 10 + c] * over[(c * 32 + i % 32) * 5 + hop] }
+        all
+    }, { o => if o < 10 { mix.bias[o] } else { 0.0 } })
+}
+
+/// Two layers in one: `first` has 64 channels, half of them from each of the two parts of a bin; and `mix`, 64 from 64.
+priv fn two_fronts(first: [f32], mix: Weights) -> Front {
+    Front.new(LOW, 2, { o, i =>
+        let all = 0.0f32
+        for c in i / 9 * 32..i / 9 * 32 + 32 { all += mix.of[o * 64 + c] * first[c * 9 + i % 9] }
+        all
+    }, mix.bias)
+}

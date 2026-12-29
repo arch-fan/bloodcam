@@ -1,0 +1,72 @@
+namespace voice
+
+/// From -20 to 20, more closely around zero, where most of what a network computes is.
+priv fn curve_points() -> Vec<f32> {
+    Vec.from_fn(4096) { i =>
+        let x = (i.to_f32() - 2048.0) / 2048.0
+        x * x * x * 20.0
+    }
+}
+
+priv fn plain_sigmoid(v: f32) -> f64 { 1.0 / (1.0 + std.f64.exp(-v.to_f64())) }
+
+/// The largest difference between `x` and what `f` gives for the numbers of [[curve_points]].
+priv fn curve_error(x: [f32], f: f64 -> f64) -> f64 {
+    let (from, most) = (curve_points(), 0.0f64)
+    for i in 0..x.len() { most = std.f64.max(most, std.f64.abs(x[i].to_f64() - f(from[i].to_f64()))) }
+    most
+}
+
+test "the curves are as near to those of the library as they say" {
+    let x = curve_points()
+    tanh(mut x)
+    assert curve_error(x, { v => std.f64.tanh(v) }) < 1.5e-6
+    let x = curve_points()
+    sigmoid(mut x)
+    assert curve_error(x, { v => plain_sigmoid(v.to_f32()) }) < 1.0e-6
+}
+
+test "a curve gives a number for any that it gets" {
+    let odd = [std.f32.NAN, std.f32.INFINITY, std.f32.NEG_INFINITY, std.f32.MAX, -std.f32.MAX, 1.0e-45, -0.0, 0.0]
+    let numbers = Vec.from_fn(16) { i => odd[i % 8] }
+    let (a, b) = (numbers.clone(), numbers.clone())
+    tanh(mut a)
+    sigmoid(mut b)
+    for i in 0..16 { assert a[i].abs() <= 1.00001 && b[i] >= -0.00001 && b[i] <= 1.00001 }
+    assert a[1] > 0.9999 && a[2] < -0.9999 && a[7] == 0.0 && b[7] == 0.5
+}
+
+test "a step of a GRU is that of ONNX, and it forgets what is not a number" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    let n: u64 = 32
+    let a = Vec.from_fn(3 * n) { _ => r.normal_f32() * 2.0 }
+    let c = Vec.from_fn(3 * n) { _ => r.normal_f32() * 2.0 }
+    let h = Vec.from_fn(n) { _ => r.normal_f32() * 2.0 }
+    let (sig, new) = (a.clone(), h.clone())
+    gates(mut sig, c, mut new)
+    for i in 0..n {
+        let (z, look) = (plain_sigmoid(a[i] + c[i]), plain_sigmoid(a[n + i] + c[n + i]))
+        let fresh = std.f64.tanh(a[2 * n + i].to_f64() + look * c[2 * n + i].to_f64())
+        assert std.f64.abs(new[i].to_f64() - (z * h[i].to_f64() + (1.0 - z) * fresh)) < 1.0e-5
+    }
+    a[2 * n] = std.f32.NAN
+    gates(mut a, c, mut h)
+    assert h[0].abs() < 10.0
+}
+
+test "a row is brought to a mean of 0 and a spread of 1" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    let x = Vec.from_fn(128) { _ => r.normal_f32() * 3.0 + 5.0 }
+    let (scale, bias) = (Vec.from_fn(64) { i => i.to_f32() / 32.0 }, Vec.from_fn(64) { i => 1.0 - i.to_f32() / 64.0 })
+    let y: Vec<f32> = Vec.filled(128, 0.5)
+    add_normal(x, scale, bias, mut y)
+    for row in 0..2 {
+        let (mean, squares) = (0.0f64, 0.0f64)
+        for i in 0..64 { mean += x[row * 64 + i].to_f64() / 64.0 }
+        for i in 0..64 { squares += (x[row * 64 + i].to_f64() - mean) * (x[row * 64 + i].to_f64() - mean) / 64.0 }
+        for i in 0..64 {
+            let v = (x[row * 64 + i].to_f64() - mean) / std.f64.sqrt(squares + 1.0e-5)
+            assert std.f64.abs(y[row * 64 + i].to_f64() - (0.5 + v * scale[i].to_f64() + bias[i].to_f64())) < 1.0e-4
+        }
+    }
+}

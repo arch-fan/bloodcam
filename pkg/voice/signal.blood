@@ -1,0 +1,85 @@
+/// What a network hears and what it does to a sound, on the bins of a transform.
+namespace voice
+
+/// The bins of a transform of two hops.
+const BINS: u64 = 481
+
+/// How many bins, from the lowest, get a filter over time. The others only get a gain.
+const LOW: u64 = 96
+
+/// How many hops that filter goes over.
+const TAPS: u64 = 5
+
+/// The bins of a hop.
+struct Spectrum { re: Vec<f32>, im: Vec<f32> }
+
+fn Spectrum.empty() -> Spectrum { Spectrum { re: Vec.filled(BINS, 0.0), im: Vec.filled(BINS, 0.0) } }
+
+/// `past` has the oldest first. That one goes to the end, where the new one is written over it.
+priv fn turn<T>(mut past: [T]) { past.rotate(0, 1, past.len()) }
+
+// A loop over fields of a struct is not made with vectors, and one over slices is.
+
+fn copy(x: [f32], mut y: [f32]) { let _ = y.copy_from(x) }
+
+fn clear(mut y: [f32]) { for i in 0..y.len() { y[i] = 0.0 } }
+
+fn add_to(x: [f32], mut y: [f32]) { for i in 0..std.num.min(x.len(), y.len()) { y[i] += x[i] } }
+
+fn scale(x: [f32], by: f32, mut y: [f32]) { for i in 0..std.num.min(x.len(), y.len()) { y[i] = x[i] * by } }
+
+fn multiply(x: [f32], by: [f32], mut y: [f32]) { for i in 0..std.num.min(std.num.min(x.len(), by.len()), y.len()) { y[i] = x[i] * by[i] } }
+
+/// The window for the way in and for the way out: the squares of its two halves add up to one.
+priv fn vorbis() -> Vec<f32> {
+    Vec.from_fn(2 * HOP) { i =>
+        let s = (std.f64.PI * (i.to_f64() + 0.5) / (2 * HOP).to_f64()).sin()
+        (0.5 * std.f64.PI * s * s).sin().to_f32()
+    }
+}
+
+/// `count` numbers from `first` to `last`, at the same distance.
+priv fn line(first: f32, last: f32, count: u64) -> Vec<f32> {
+    Vec.from_fn(count) { i => first + (last - first) * i.to_f32() / (count - 1).to_f32() }
+}
+
+/// How loud each number of `x`, in decibels, is against its running mean, of which `kept` stays from the hop before.
+priv fn stand_out(mut x: [f32], mut mean: [f32], kept: f32) {
+    for i in 0..std.num.min(x.len(), mean.len()) {
+        mean[i] = x[i] * (1.0 - kept) + mean[i] * kept
+        x[i] = (x[i] - mean[i]) * (1.0 / 40.0)
+    }
+}
+
+/// How large the first bins are, as many as `y` has.
+priv fn magnitudes(x: Spectrum, mut y: [f32]) {
+    let (re, im) = (x.re[0..y.len()], x.im[0..y.len()])
+    for i in 0..y.len() { y[i] = (re[i] * re[i] + im[i] * im[i]).sqrt() }
+}
+
+/// The lowest bins, each over the root of the running mean of its size: first all of `re`, and then all of `im`.
+///
+/// The mean is 0 after a minute of digital silence, so something is added to it: a 0/0 would stay in the network for ever.
+priv fn level(x: Spectrum, mut mean: [f32], kept: f32, mut y: [f32]) {
+    let (re, im) = (x.re[0..LOW], x.im[0..LOW])
+    for i in 0..LOW {
+        mean[i] = (re[i] * re[i] + im[i] * im[i]).sqrt() * (1.0 - kept) + mean[i] * kept
+        let scale = 1.0 / (mean[i] + 1.0e-12).sqrt()
+        y[i] = re[i] * scale
+        y[LOW + i] = im[i] * scale
+    }
+}
+
+/// The lowest bins of `y` are sums over the `past`, the oldest hop first, each with a complex number of its own.
+priv fn filter(past: [Spectrum], by: [f32], mut y: Spectrum) {
+    for i in 0..LOW {
+        let (re, im) = (0.0f32, 0.0f32)
+        for k in 0..TAPS {
+            let (a, b, c, d) = (past[k].re[i], past[k].im[i], by[i * 2 * TAPS + 2 * k], by[i * 2 * TAPS + 2 * k + 1])
+            re += a * c - b * d
+            im += a * d + b * c
+        }
+        y.re[i] = re
+        y.im[i] = im
+    }
+}

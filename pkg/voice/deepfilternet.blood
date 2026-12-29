@@ -1,0 +1,165 @@
+/// DeepFilterNet3: it hears how loud 32 bands are and the 96 lowest bins, and gives a gain for each band and a filter over
+/// five hops for those bins. Its three files are the encoder and the two decoders.
+namespace voice
+
+/// How much of a running mean stays from the hop before.
+const DEEP_KEPT: f32 = 0.99
+
+struct DeepFilterNet {
+    /// The first bin of each band, and the end of the last one.
+    edges: Vec<u64>
+    loud: Vec<f32>
+    size: Vec<f32>
+    /// What goes in to the network.
+    heard: Vec<f32>
+    bands: Encoder
+    low: Encoder
+    join: Products
+    memory: Memory
+    end: Products
+    known: Vec<f32>
+    gains: GainsDecoder
+    filter: FilterDecoder
+}
+
+fn DeepFilterNet.new(encoder: onnx.Model, gains: onnx.Model, filter: onnx.Model) -> DeepFilterNet fails { Error } {
+    let e = encoder
+    let first = giving(e, "/erb_conv0/1/Conv_output_0", 9, 64)?
+    let bands = Encoder.new(32, Front.new(32, 1, { o, i => first.of[o * 9 + i] }, first.bias), [
+        step(e, "/erb_conv1/0/Conv_output_0", "/erb_conv1/1/Conv_output_0", 2)?,
+        step(e, "/erb_conv2/Conv_output_0", "/erb_conv2/Conv_1_output_0", 2)?,
+        step(e, "/erb_conv3/0/Conv_output_0", "/erb_conv3/1/Conv_output_0", 1)?,
+    ])
+    let two = giving(e, "/df_conv0/1/Conv_output_0", 9, 64)?
+    let low = Encoder.new(LOW, two_fronts(two.of, giving(e, "/df_conv0/2/Conv_output_0", 64, 64)?), [
+        step(e, "/df_conv1/Conv_output_0", "/df_conv1/Conv_1_output_0", 2)?,
+    ])
+    DeepFilterNet {
+        edges: edges(),
+        loud: line(-60.0, -90.0, 32),
+        size: line(0.001, 0.0001, LOW),
+        heard: Vec.filled(2 * LOW, 0.0),
+        bands: bands,
+        low: low,
+        join: grouped(named(e, "df_fc_emb.0", 96, 32 * 16)?, 32, 96, 16, true),
+        memory: Memory {
+            start: grouped(named(e, "emb_gru.linear_in.0", 32, 256)?, 16, 32, 16, true),
+            grus: [gru(e, "/emb_gru/GRU_output_0")?],
+            x: Vec.filled(256, 0.0),
+        },
+        end: grouped(named(e, "emb_gru.linear_out.0", 16, 512)?, 16, 16, 32, true),
+        known: Vec.filled(512, 0.0),
+        gains: gains_decoder(gains)?,
+        filter: filter_decoder(filter)?,
+    }
+}
+
+priv fn gains_decoder(m: onnx.Model) -> GainsDecoder fails { Error } {
+    let last = giving(m, "/conv0_out/0/Conv_output_0", 192, 1)?
+    GainsDecoder {
+        memory: Memory {
+            start: grouped(named(m, "emb_gru.linear_in.0", 32, 256)?, 16, 32, 16, true),
+            grus: [gru(m, "/emb_gru/GRU_output_0")?, gru(m, "/emb_gru/GRU_1_output_0")?],
+            x: Vec.filled(256, 0.0),
+        },
+        end: grouped(named(m, "emb_gru.linear_out.0", 16, 512)?, 16, 16, 32, true),
+        more: .None,
+        short: [
+            giving(m, "/conv3p/0/Conv_output_0", 1, 64)?,
+            giving(m, "/conv2p/Conv_output_0", 1, 64)?,
+            giving(m, "/conv1p/Conv_output_0", 1, 64)?,
+            giving(m, "/conv0p/Conv_output_0", 1, 64)?,
+        ],
+        wider: [
+            step(m, "/convt3/Conv_output_0", "/convt3/Conv_1_output_0", 1)?,
+            twice(m, "/convt2/0/ConvTranspose_output_0", "/convt2/1/Conv_output_0")?,
+            twice(m, "/convt1/ConvTranspose_output_0", "/convt1/Conv_output_0")?,
+        ],
+        rows: [rows(8), rows(8), rows(16), rows(32)],
+        last: Weights { of: by_bin(last.of), bias: last.bias },
+        gains: Vec.filled(32, 0.0),
+    }
+}
+
+priv fn filter_decoder(m: onnx.Model) -> FilterDecoder fails { Error } {
+    FilterDecoder {
+        memory: Memory {
+            start: grouped(named(m, "df_gru.linear_in.0", 64, 256)?, 8, 64, 32, true),
+            grus: [gru(m, "/df_gru/gru/GRU_output_0")?, gru(m, "/df_gru/gru/GRU_1_output_0")?],
+            x: Vec.filled(256, 0.0),
+        },
+        skip: grouped(named(m, "df_skip", 32, 256)?, 16, 32, 16, false),
+        end: grouped(named(m, "df_out.0", 16, 960)?, 16, 16, 60, false),
+        path: path(named(m, "df_convp.1", 160, 10)?.of, giving(m, "/df_convp/df_convp.2/Conv_output_0", 10, 10)?),
+        later: Vec.filled(LOW * 64, 0.0),
+        by: Vec.filled(LOW * 2 * TAPS, 0.0),
+    }
+}
+
+/// A convolution that makes two bins of each one. In the file each bin adds to three of the new ones, with one between it and
+/// the next: so half of the new ones come from one bin, and the others from two.
+priv fn twice(m: onnx.Model, along: str, mix: str) -> Separable fails { Error } {
+    let w = by_bin(giving(m, along, 3, 64)?.of)
+    let (even, odd) = (Vec.filled(192, 0.0f32), Vec.filled(192, 0.0f32))
+    for c in 0..64 {
+        even[64 + c] = w[64 + c]
+        odd[64 + c] = w[128 + c]
+        odd[128 + c] = w[c]
+    }
+    Separable { firs: [even, odd], step: 1, mix: mixer(giving(m, mix, 64, 64)?) }
+}
+
+/// A GRU of 256, as ONNX has them: the biases of the two products are together.
+priv fn gru(m: onnx.Model, output: str) -> Gru fails { Error } {
+    let (from, own) = (numbers(m, input(m, output, 1)?, 768 * 256)?, numbers(m, input(m, output, 2)?, 768 * 256)?)
+    let bias = numbers(m, input(m, output, 3)?, 2 * 768)?
+    Gru {
+        from: gated(from, bias[0..768], 256, 256, [0, 1, 2]),
+        own: gated(own, bias[768..2 * 768], 256, 256, [0, 1, 2]),
+        size: 256,
+        h: Vec.filled(256, 0.0),
+    }
+}
+
+/// Bands as wide as the ear tells apart (ERB), of two bins at least.
+priv fn edges() -> Vec<u64> {
+    let scale = 24.7 * 9.265
+    let all = 9.265 * (1.0 + 24000.0 / scale).ln()
+    let edges: Vec<u64> = [0]
+    for i in 1..32u64 {
+        let end = (scale * ((all * i.to_f64() / 32.0 / 9.265).exp() - 1.0) / 50.0).round().to_u64()
+        edges.push(std.num.max(end, edges[i - 1] + 2))
+    }
+    edges.push(BINS)
+    edges
+}
+
+/// `past` has the last five hops, and `y` gets what is voice in the one in the middle.
+fn DeepFilterNet.run(mut n: DeepFilterNet, past: [Spectrum], mut work: Work, mut y: Spectrum) {
+    for b in 0..32 {
+        let (from, to) = (n.edges[b], n.edges[b + 1])
+        let (re, im) = (past[TAPS - 1].re[from..to], past[TAPS - 1].im[from..to])
+        let power = 0.0f32
+        for i in 0..to - from { power += re[i] * re[i] + im[i] * im[i] }
+        n.heard[b] = power / (to - from).to_f32()
+    }
+    decibels(mut n.heard[0..32])
+    stand_out(mut n.heard[0..32], mut n.loud, DEEP_KEPT)
+    n.bands.run(n.heard[0..32], mut work)
+    level(past[TAPS - 1], mut n.size, DEEP_KEPT, mut n.heard)
+    n.low.run(n.heard, mut work)
+
+    n.join.run(n.low.found[1][64..64 + 48 * 64], mut work.whole, mut n.known)
+    add_to(n.bands.found[3][64..64 + 512], mut n.known)
+    n.memory.run(n.known, mut work)
+    n.end.run(n.memory.x, mut work.whole, mut n.known)
+
+    n.gains.run(n.known, n.bands.found, mut work)
+    n.filter.run(n.known, n.low.found[0], mut work)
+    for b in 0..32 {
+        let (from, to) = (n.edges[b], n.edges[b + 1])
+        scale(past[2].re[from..to], n.gains.gains[b], mut y.re[from..to])
+        scale(past[2].im[from..to], n.gains.gains[b], mut y.im[from..to])
+    }
+    filter(past, n.filter.by, mut y)
+}

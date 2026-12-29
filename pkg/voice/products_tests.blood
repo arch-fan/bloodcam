@@ -1,0 +1,113 @@
+namespace voice
+
+/// The largest difference between the rows that `l` gives and plain products, against the most that each product could be:
+/// the length of its weights by that of its numbers.
+priv fn product_error(groups: u64, ins: u64, outs: u64, rows: u64, relu: bool, loud: f32, seed: u64) -> f64 {
+    let r = std.rand.seeded(seed)
+    let weights = Vec.from_fn(groups * outs * ins) { _ => r.normal_f32() * r.range_f32(0.0, 0.3) }
+    let bias = Vec.from_fn(groups * outs) { _ => r.normal_f32() * loud }
+    let l = Products.new(groups, ins, outs, relu, { g, o, i => weights[(g * outs + o) * ins + i] }, { o => bias[o] })
+    let (n, m) = (up(ins, 16), up(outs, 16))
+    // What fills a group is zeros.
+    let x = Vec.from_fn(rows * groups * n) { i => if i % n < ins { r.normal_f32() * loud } else { 0.0 } }
+    let y: Vec<f32> = Vec.filled(rows * up(groups * m, 64), 0.0)
+    let whole = Whole.new()
+    l.run(x, mut whole, mut y)
+    let most = 0.0f64
+    for row in 0..rows {
+        for g in 0..groups {
+            for o in 0..outs {
+                let (all, a, b): (f64, f64, f64) = (bias[g * outs + o].to_f64(), 0.0, 1.0e-30)
+                for i in 0..ins {
+                    let (w, v) = (weights[(g * outs + o) * ins + i].to_f64(), x[(row * groups + g) * n + i].to_f64())
+                    all += w * v
+                    a += w * w
+                    b += v * v
+                }
+                if relu { all = std.f64.max(all, 0.0) }
+                let given = y[row * up(groups * m, 64) + g * m + o].to_f64()
+                most = std.f64.max(most, std.f64.abs(given - all) / std.f64.sqrt(a * b))
+            }
+        }
+    }
+    most
+}
+
+test "products in 16 bits are plain products, for any shape and loudness" (seed: u64) {
+    // Groups, numbers of a group, outputs of a group and rows: those of the networks, and some that fill nothing.
+    for (groups, ins, outs, rows) in [(1u64, 256u64, 256u64, 1u64), (8, 64, 32, 3), (32, 16, 16, 2), (1, 5, 70, 9), (1, 481, 32, 2), (2, 17, 3, 20)] {
+        for loud in [1.0f32, 1.0e-6, 30000.0] { assert product_error(groups, ins, outs, rows, seed % 2 == 0, loud, seed) < 2.0e-4 }
+    }
+}
+
+test "the loudest product that there can be does not leave 32 bits" {
+    // All that is in the numbers is in the weights, which is where a sum is the largest.
+    for count in [1u64, 2, 16, 512, 4096] {
+        let l = Products.new(1, count, 1, false, { _, _, i => if i % 2 == 0 { 0.5 } else { -0.5 } }, { _ => 0.0 })
+        let n = up(count, 16)
+        let x: Vec<f32> = Vec.from_fn(n) { i => if i >= count { 0.0 } else if i % 2 == 0 { 3.0 } else { -3.0 } }
+        let (whole, y): (Whole, Vec<f32>) = (Whole.new(), Vec.filled(64, 0.0))
+        l.run(x, mut whole, mut y)
+        let sum = count.to_f32() * 1.5
+        assert (y[0] - sum).abs() < sum * 1.0e-3
+    }
+}
+
+test "a row of silence gives the biases" {
+    let l = Products.new(1, 16, 64, false, { _, _, _ => 1.0 }, { o => o.to_f32() })
+    let (x, whole, y): (Vec<f32>, Whole, Vec<f32>) = (Vec.filled(16, 0.0), Whole.new(), Vec.filled(64, 9.0))
+    l.run(x, mut whole, mut y)
+    for o in 0..64 { assert y[o] == o.to_f32() }
+}
+
+test "a filter over the bins is a plain sum, also when it takes bins away or makes them" {
+    let bins: u64 = 8
+    // Between two rows of zeros.
+    let x = Vec.from_fn((bins + 2) * 64) { i => if i / 64 == 0 || i / 64 > bins { 0.0 } else { (i * 37 % 101).to_f32() / 50.0 - 1.0 } }
+    let w = Vec.from_fn(3 * 64) { i => (i * 53 % 97).to_f32() / 48.0 - 1.0 }
+    for (step, every, first, rows) in [(1u64, 1u64, 0u64, 8u64), (2, 1, 0, 4), (1, 2, 1, 16)] {
+        let y: Vec<f32> = Vec.filled(rows * 64, 100.0)
+        fir(w, x, step, mut y, every, first)
+        for row in 0..rows {
+            for c in 0..64 {
+                if row < first || (row - first) % every != 0 {
+                    assert y[row * 64 + c] == 100.0
+                    continue
+                }
+                let (bin, all) = ((row - first) / every * step, 0.0f32)
+                for k in 0..3 { all += w[k * 64 + c] * x[(bin + k) * 64 + c] }
+                assert (y[row * 64 + c] - all).abs() < 1.0e-5
+            }
+        }
+    }
+}
+
+test "what is kept of a filter over time is what the last five hops would give" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    let (later, y): (Vec<f32>, Vec<f32>) = (Vec.filled(64, 0.0), Vec.filled(10, 0.0))
+    let past: Vec<Vec<f32>> = []
+    for hop in 0..12 {
+        // Ten numbers for each of the five hops, and zeros up to a whole row.
+        past.push(Vec.from_fn(64) { i => if i < 50 { r.normal_f32() } else { 0.0 } })
+        over_time(past[hop], mut later, mut y)
+        for i in 0..10 {
+            let all = 0.0f32
+            for k in 0..std.num.min(hop + 1, 5) { all += past[hop - k][k * 10 + i] }
+            assert (y[i] - std.f32.max(all, 0.0)).abs() < 1.0e-5
+        }
+    }
+}
+
+test "each channel is scaled, added and summed with its own numbers" {
+    let (w, bias) = (Vec.from_fn(64) { i => i.to_f32() - 32.0 }, Vec.from_fn(64) { i => (i % 7).to_f32() })
+    let x = Vec.from_fn(128) { i => (i % 5).to_f32() - 2.0 }
+    let (y, sums): (Vec<f32>, Vec<f32>) = (Vec.filled(128, 1.0), Vec.filled(2, 0.0))
+    add_scaled(w, bias, x, mut y)
+    for i in 0..128 { assert y[i] == 1.0 + std.f32.max(0.0, w[i % 64] * x[i] + bias[i % 64]) }
+    totals(x, mut sums)
+    for row in 0..2 {
+        let all = 0.0f32
+        for c in 0..64 { all += x[row * 64 + c] }
+        assert sums[row] == all
+    }
+}

@@ -1,0 +1,66 @@
+namespace voice
+
+/// Numbers from -1 to 1, the same ones for each seed.
+priv fn some_noise(seed: u64, count: u64) -> Vec<f32> {
+    let r = std.rand.seeded(seed)
+    Vec.from_fn(count) { _ => r.range_f32(-1.0, 1.0) }
+}
+
+test "the transform is the one of the books" (seed: u64) {
+    let (t, x) = (Fft.new(), some_noise(seed, 2 * N))
+    let (re, im): (Vec<f32>, Vec<f32>) = (Vec.filled(N + 1, 0.0), Vec.filled(N + 1, 0.0))
+    t.forward(x, mut re, mut im)
+    // Each seed looks at other bins, and all of them at the ends and around the middle.
+    let bins: Vec<u64> = [0, 1, N / 2 - 1, N / 2, N - 1, N]
+    for i in 0..20 { bins.push(2 + seed + i * 23) }
+    for k in bins {
+        let (a, b) = (0.0f64, 0.0f64)
+        for i in 0..2 * N {
+            let turn = 2.0 * std.f64.PI * (i * k % (2 * N)).to_f64() / (2 * N).to_f64()
+            a += x[i].to_f64() * turn.cos()
+            b -= x[i].to_f64() * turn.sin()
+        }
+        assert std.f64.abs(re[k].to_f64() - a / (2 * N).to_f64()) < 1.0e-7
+        assert std.f64.abs(im[k].to_f64() - b / (2 * N).to_f64()) < 1.0e-7
+    }
+}
+
+test "the way back gives the numbers that went in" (seed: u64) {
+    let t = Fft.new()
+    let x = some_noise(seed, 2 * N)
+    let (re, im, y): (Vec<f32>, Vec<f32>, Vec<f32>) = (Vec.filled(N + 1, 0.0), Vec.filled(N + 1, 0.0), Vec.filled(2 * N, 0.0))
+    // The second time, with what the first one left in its memory.
+    for _ in 0..2 {
+        t.forward(x, mut re, mut im)
+        t.back(re, im, mut y)
+        for i in 0..2 * N { assert (x[i] - y[i]).abs() < 2.0e-6 }
+    }
+}
+
+test "a voice that nothing changes comes out as it was, a hop later" {
+    let (t, window) = (Fft.new(), vorbis())
+    let x = some_noise(7, 6 * HOP)
+    // The first hop has nothing before it, so it is silence.
+    for i in 0..HOP { x[i] = 0.0 }
+    let (re, im, y, rest): (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) = (Vec.filled(BINS, 0.0), Vec.filled(BINS, 0.0), Vec.filled(2 * HOP, 0.0), Vec.filled(HOP, 0.0))
+    for h in 0..5 {
+        let part = Vec.from_fn(2 * HOP) { i => x[h * HOP + i] * window[i] }
+        t.forward(part, mut re, mut im)
+        t.back(re, im, mut y)
+        for i in 0..HOP {
+            assert (rest[i] + y[i] * window[i] - x[h * HOP + i]).abs() < 2.0e-6
+            rest[i] = y[HOP + i] * window[HOP + i]
+        }
+    }
+}
+
+test "silence leaves nothing that is not a number" {
+    // The mean of a silence that is long enough is 0.
+    let (x, mean, y): (Spectrum, Vec<f32>, Vec<f32>) = (Spectrum.empty(), Vec.filled(LOW, 0.0), Vec.filled(2 * LOW, 1.0))
+    level(x, mut mean, 0.99, mut y)
+    for v in y { assert v == 0.0 }
+    // And the voice that comes after it is heard.
+    x.re[3] = 0.5
+    level(x, mut mean, 0.99, mut y)
+    assert y[3] > 0.0 && y[3] < 1000.0
+}

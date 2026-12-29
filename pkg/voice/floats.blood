@@ -1,0 +1,8 @@
+namespace voice
+
+/// How this thread takes the numbers too small to be written whole: `enter` makes them zero, and gives what `leave` needs to
+/// put it back as it was.
+pub shareable extern service Native {
+    priv fn enter() -> u32 = "bloodcam_voice_enter"
+    priv fn leave(old: u32) = "bloodcam_voice_leave"
+}

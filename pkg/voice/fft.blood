@@ -1,0 +1,208 @@
+/// The transform of 960 real numbers into 481 bins, and back.
+///
+/// The numbers are taken in pairs, as 480 complex ones, whose transform is made in passes of 8, 4, 3 and 5 (Stockham: each
+/// pass leaves its numbers in order). The first one is of eight, so that all that follow work on whole vectors.
+namespace voice
+
+const N: u64 = 480
+
+/// The tables, in the order in which they are read, and the memory of a transform.
+pub struct Fft {
+    /// The roots of the first pass, for eight numbers at a time, and those of the second and the third.
+    priv first: Vec<Complex>
+    priv second: Vec<[f32; 2]>
+    priv third: Vec<[f32; 2]>
+    /// What joins the bins `k` and `480 - k` of the pairs into those of the 960 numbers.
+    priv halves: Vec<[f32; 2]>
+    priv a: Numbers
+    priv b: Numbers
+}
+
+@derive(Copy)
+struct Complex { re: simd<f32, 8>, im: simd<f32, 8> }
+
+struct Numbers { re: Vec<f32>, im: Vec<f32> }
+
+priv fn Numbers.empty() -> Numbers { Numbers { re: Vec.filled(N + 1, 0.0), im: Vec.filled(N + 1, 0.0) } }
+
+pub fn Fft.new() -> Fft {
+    let first: Vec<Complex> = []
+    for block in 0..8 {
+        for k in 1..8 {
+            let (re, im) = ([0.0f32; 8], [0.0f32; 8])
+            for z in 0..8 {
+                let v = root((start(block) + z) * k, N)
+                re[z] = v[0]
+                im[z] = v[1]
+            }
+            first.push(Complex { re: std.simd.f32x8.from_array(re), im: std.simd.f32x8.from_array(im) })
+        }
+    }
+    Fft {
+        first: first,
+        second: Vec.from_fn(15 * 3) { i => root(i / 3 * (i % 3 + 1), 60) },
+        third: Vec.from_fn(5 * 2) { i => root(i / 2 * (i % 2 + 1), 15) },
+        halves: Vec.from_fn(N + 1) { k => [root(k, 2 * N)[1], -root(k, 2 * N)[0]] },
+        a: Numbers.empty(),
+        b: Numbers.empty(),
+    }
+}
+
+/// The number that turns back by `k / n` of a turn.
+priv fn root(k: u64, n: u64) -> [f32; 2] {
+    let turn = 2.0 * std.f64.PI * (k % n).to_f64() / n.to_f64()
+    [turn.cos().to_f32(), (-turn.sin()).to_f32()]
+}
+
+/// Where each eight numbers of the first pass start. The last four are made twice: 60 is not a multiple of eight.
+@inline(always)
+priv fn start(block: u64) -> u64 { std.num.min(block * 8, 52) }
+
+/// `re` and `im` are the first 481 bins of the transform of the 960 numbers of `x`, divided by 960.
+pub fn Fft.forward(mut t: Fft, x: [f32], mut re: [f32], mut im: [f32]) {
+    read(x[0..2 * N], mut t.a.re[0..N], mut t.a.im[0..N])
+    t.run()
+    t.a.re[N] = t.a.re[0]
+    t.a.im[N] = t.a.im[0]
+    halve(t.a.re[0..N + 1], t.a.im[0..N + 1], 1.0, 1.0 / (4 * N).to_f32(), t.halves[0..N + 1], mut re[0..N + 1], mut im[0..N + 1])
+}
+
+/// The 960 numbers of which `re` and `im` are what `forward` gives.
+pub fn Fft.back(mut t: Fft, re: [f32], im: [f32], mut x: [f32]) {
+    // The way back is the way there of the numbers with the other sign in `im`, and so is what it gives.
+    halve(re[0..N + 1], im[0..N + 1], -1.0, 1.0, t.halves[0..N + 1], mut t.a.re[0..N], mut t.a.im[0..N])
+    t.run()
+    write(t.a.re[0..N], t.a.im[0..N], mut x[0..2 * N])
+}
+
+priv fn read(x: [f32], mut re: [f32], mut im: [f32]) {
+    for i in 0..N {
+        re[i] = x[2 * i]
+        im[i] = x[2 * i + 1]
+    }
+}
+
+priv fn write(re: [f32], im: [f32], mut x: [f32]) {
+    for i in 0..N {
+        x[2 * i] = re[i]
+        x[2 * i + 1] = -im[i]
+    }
+}
+
+/// From the bins of the pairs to those of the numbers, or from those to the first: it is the same sum.
+@inline(always)
+priv fn halve(re: [f32], im: [f32], sign: f32, scale: f32, halves: [[f32; 2]], mut to_re: [f32], mut to_im: [f32]) {
+    for k in 0..to_re.len() {
+        let (a, b, c, d) = (re[k], im[k] * sign, re[N - k], im[N - k] * sign)
+        let (u, v) = (halves[k][0], halves[k][1])
+        to_re[k] = (a + c + u * (a - c) - v * (b + d)) * scale
+        to_im[k] = (b - d + u * (b + d) + v * (a - c)) * scale
+    }
+}
+
+/// The transform of the 480 complex numbers of `a`, that it leaves there.
+priv fn Fft.run(mut t: Fft) {
+    first(t.a.re[0..N], t.a.im[0..N], t.first, mut t.b.re[0..N], mut t.b.im[0..N])
+    pass(4, 8, 15, QUARTERS, t.b.re[0..N], t.b.im[0..N], t.second, mut t.a.re[0..N], mut t.a.im[0..N])
+    pass(3, 32, 5, THIRDS, t.a.re[0..N], t.a.im[0..N], t.third, mut t.b.re[0..N], mut t.b.im[0..N])
+    pass(5, 96, 1, FIFTHS, t.b.re[0..N], t.b.im[0..N], [], mut t.a.re[0..N], mut t.a.im[0..N])
+}
+
+/// The pass of eight, over numbers that are 60 apart. What it gives has to be beside each other: the only one that turns
+/// rows into columns.
+@inline(always)
+priv fn first(x_re: [f32], x_im: [f32], roots: [Complex], mut y_re: [f32], mut y_im: [f32]) {
+    for block in 0..8 {
+        let (re, im) = ([std.simd.f32x8.splat(0.0); 8], [std.simd.f32x8.splat(0.0); 8])
+        for j in 0..8 {
+            re[j] = std.simd.f32x8.load_slice(x_re, start(block) + j * 60)
+            im[j] = std.simd.f32x8.load_slice(x_im, start(block) + j * 60)
+        }
+        butterfly(8, EIGHTHS, mut re, mut im)
+        let turns = roots[block * 7..block * 7 + 7]
+        for k in 1..8 {
+            let v = turned(Complex { re: re[k], im: im[k] }, turns[k - 1])
+            re[k] = v.re
+            im[k] = v.im
+        }
+        let at = start(block) * 8
+        columns(re, mut y_re[at..at + 64])
+        columns(im, mut y_im[at..at + 64])
+    }
+}
+
+@inline(always)
+priv fn columns(rows: [simd<f32, 8>; 8], mut y: [f32]) {
+    let v = [[0.0f32; 8]; 8]
+    for k in 0..8 { v[k] = std.simd.f32x8.to_array(rows[k]) }
+    for z in 0..8 { for k in 0..8 { y[z * 8 + k] = v[k][z] } }
+}
+
+/// The transforms of `r` numbers, over `s` beside each other, for `m` places. `roots` has `r - 1` for each place.
+@inline(always)
+priv fn pass(r: u64, s: u64, m: u64, parts: [[f32; 2]; 8], x_re: [f32], x_im: [f32], roots: [[f32; 2]], mut y_re: [f32], mut y_im: [f32]) {
+    for p in 0..m {
+        for q in 0..s / 8 {
+            let (re, im) = ([std.simd.f32x8.splat(0.0); 8], [std.simd.f32x8.splat(0.0); 8])
+            for j in 0..r {
+                re[j] = std.simd.f32x8.load_slice(x_re, (p + j * m) * s + q * 8)
+                im[j] = std.simd.f32x8.load_slice(x_im, (p + j * m) * s + q * 8)
+            }
+            butterfly(r, parts, mut re, mut im)
+            for k in 0..r {
+                let v = Complex { re: re[k], im: im[k] }
+                if k > 0 && m > 1 {
+                    let turn = roots[p * (r - 1) + k - 1]
+                    v = turned(v, Complex { re: std.simd.f32x8.splat(turn[0]), im: std.simd.f32x8.splat(turn[1]) })
+                }
+                std.simd.f32x8.store_slice(v.re, mut y_re, (p * r + k) * s + q * 8)
+                std.simd.f32x8.store_slice(v.im, mut y_im, (p * r + k) * s + q * 8)
+            }
+        }
+    }
+}
+
+@inline(always)
+priv fn turned(a: Complex, b: Complex) -> Complex {
+    Complex { re: a.re * b.re - a.im * b.im, im: std.simd.f32x8.fma(a.re, b.im, a.im * b.re) }
+}
+
+/// The cosine and the sine of each part of a turn.
+const EIGHTHS: [[f32; 2]; 8] = [[1.0, 0.0], [0.70710678, 0.70710678], [0.0, 1.0], [-0.70710678, 0.70710678], [-1.0, 0.0], [-0.70710678, -0.70710678], [0.0, -1.0], [0.70710678, -0.70710678]]
+const FIFTHS: [[f32; 2]; 8] = [[1.0, 0.0], [0.30901699, 0.95105652], [-0.80901699, 0.58778525], [-0.80901699, -0.58778525], [0.30901699, -0.95105652], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0]]
+const QUARTERS: [[f32; 2]; 8] = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0]]
+const THIRDS: [[f32; 2]; 8] = [[1.0, 0.0], [-0.5, 0.86602540], [-0.5, -0.86602540], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0]]
+
+/// The transform of the first `r` numbers. Those as far from the first one on each side have the same cosines, and sines
+/// with the other sign: so each product serves for two numbers, on the way in and on the way out.
+@inline(always)
+priv fn butterfly(r: u64, parts: [[f32; 2]; 8], mut re: [simd<f32, 8>; 8], mut im: [simd<f32, 8>; 8]) {
+    let (x, y) = (re, im)
+    for k in 0..r / 2 + 1 {
+        // The part of the cosines, and that of the sines.
+        let (cr, ci) = (x[0], y[0])
+        let (sr, si) = (std.simd.f32x8.splat(0.0), std.simd.f32x8.splat(0.0))
+        for j in 1..(r + 1) / 2 {
+            let part = parts[j * k % r]
+            if part[0] != 0.0 {
+                cr = std.simd.f32x8.fma(x[j] + x[r - j], std.simd.f32x8.splat(part[0]), cr)
+                ci = std.simd.f32x8.fma(y[j] + y[r - j], std.simd.f32x8.splat(part[0]), ci)
+            }
+            if part[1] != 0.0 {
+                sr = std.simd.f32x8.fma(x[j] - x[r - j], std.simd.f32x8.splat(part[1]), sr)
+                si = std.simd.f32x8.fma(y[j] - y[r - j], std.simd.f32x8.splat(part[1]), si)
+            }
+        }
+        if r % 2 == 0 {
+            let sign = std.simd.f32x8.splat(parts[r / 2 * k % r][0])
+            cr = std.simd.f32x8.fma(x[r / 2], sign, cr)
+            ci = std.simd.f32x8.fma(y[r / 2], sign, ci)
+        }
+        re[k] = cr + si
+        im[k] = ci - sr
+        if k > 0 {
+            re[r - k] = cr - si
+            im[r - k] = ci + sr
+        }
+    }
+}
