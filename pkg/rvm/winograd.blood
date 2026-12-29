@@ -116,9 +116,11 @@ priv fn write_products(p: Plan, step: Step, t: Tiles, move g: Gen) -> Source fai
     let weights = l.weights
     let (block, tall) = (step.block, step.tall)
     let blocks = t.outputs / block
-    line(mut g, "@compute @workgroup_size(16)")
+    line(mut g, "@compute @workgroup_size(16, ${p.rows})")
     line(mut g, "fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) id: vec3<u32>) {")
-    line(mut g, "let at = wg.y * ${16 * tall}u + id.x;")
+    line(mut g, "let at = (wg.y * ${p.rows}u + id.y) * ${16 * tall}u + id.x;")
+    // The last workgroups may have fewer rows.
+    if ceil_div(t.each() / 16, tall) % p.rows != 0 { line(mut g, "if (at >= ${t.each()}u) { return; }") }
     line(mut g, "let from_ = ${p.scratch}u + wg.z * ${t.inputs * t.each()}u + at;")
     line(mut g, "let w = ${weights}u + (wg.z * ${blocks}u + wg.x) * ${t.inputs * block * 4}u;")
     for b in 0..block { for q in 0..tall { line(mut g, "var a${b}_$q = V(0.0);") } }
@@ -143,7 +145,7 @@ priv fn write_products(p: Plan, step: Step, t: Tiles, move g: Gen) -> Source fai
         line(mut g, "}")
     }
     line(mut g, "}")
-    Source { name: "${p.net.values[step.anchor].name} products", wgsl: g.out.clone(), groups: Groups { x: blocks.to_u32(), y: ceil_div(t.each() / 16, tall).to_u32(), z: 36 } }
+    Source { name: "${p.net.values[step.anchor].name} products", wgsl: g.out.clone(), groups: Groups { x: blocks.to_u32(), y: ceil_div(t.each() / 16, tall * p.rows).to_u32(), z: 36 } }
 }
 
 /// Back to pixels, and what the step does with them. A workgroup is 16 tiles, and each invocation

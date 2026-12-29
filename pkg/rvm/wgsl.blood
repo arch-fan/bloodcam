@@ -612,9 +612,9 @@ priv fn write_direct(p: Plan, step: Step, mut g: Gen) -> Source fails { Error } 
     // then, so that the workgroups that run together use the same weights.
     let lanes: u64 = if step.wide == 1 && !whole && convolves { 16 } else { 8 }
     let high = ceil_div(s.h, step.tall)
-    // Fewer rows where many of them would fall out of the picture.
+    // Fewer rows where many of them would fall out of the picture, but no fewer than the GPU runs as one.
     let rows = 64 / lanes
-    while rows > 1 && high % rows != 0 && high < rows * 12 { rows /= 2 }
+    while rows > 1 && rows * lanes > p.together && high % rows != 0 && high < rows * 12 { rows /= 2 }
     line(mut g, "@compute @workgroup_size($lanes, $rows)")
     line(mut g, "fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) id: vec3<u32>) {")
     let at = if lanes == 16 { ["x", "y", "z"] } else { ["z", "x", "y"] }
@@ -653,9 +653,9 @@ priv fn write_deep(p: Plan, step: Step, mut g: Gen) -> Source fails { Error } {
     let x = p.net.values[v].args[0]
     let from = shape(p, x)
     let (tall, by) = (step.tall, stride_of(window))
-    line(mut g, "@compute @workgroup_size(16)")
+    line(mut g, "@compute @workgroup_size(16, ${p.rows})")
     line(mut g, "fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) id: vec3<u32>) {")
-    line(mut g, "let s = wg.x; let x = wg.y * 16u + id.x; let y = wg.z / ${by}u * ${tall * by}u + wg.z % ${by}u;")
+    line(mut g, "let s = wg.x; let x = wg.y * 16u + id.x; let t = wg.z * ${p.rows}u + id.y; let y = t / ${by}u * ${tall * by}u + t % ${by}u;")
     line(mut g, "if (x >= ${s.w}u || y >= ${s.h}u) { return; }")
     let first = if bias is .Some(b) { "weight(${b}u + s)" } else { "V(0.0)" }
     for r in 0..tall { line(mut g, "var a$r = $first;") }
@@ -685,11 +685,11 @@ priv fn write_deep(p: Plan, step: Step, mut g: Gen) -> Source fails { Error } {
     for r in 0..tall { let _ = name(mut g, "$v@s0@${row_px[r]}", "a$r") }
     let whole = Step { tall: tall * by, ..step.clone() }
     write_outputs(p, whole, mut g, row_px, "s", 1, false)?
-    if by > 1 { line(mut g, "if (wg.z % ${by}u == 0u) {") }
+    if by > 1 { line(mut g, "if (t % ${by}u == 0u) {") }
     write_borders(p, whole, mut g, false)?
     if by > 1 { line(mut g, "}") }
     line(mut g, "}")
-    let groups = Groups { x: slices(s).to_u32(), y: ceil_div(s.w, 16).to_u32(), z: (ceil_div(s.h, tall * by) * by).to_u32() }
+    let groups = Groups { x: slices(s).to_u32(), y: ceil_div(s.w, 16).to_u32(), z: ceil_div(ceil_div(s.h, tall * by) * by, p.rows).to_u32() }
     Source { name: p.net.values[v].name.clone(), wgsl: g.out.clone(), groups }
 }
 

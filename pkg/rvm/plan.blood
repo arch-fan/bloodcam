@@ -51,6 +51,9 @@ priv struct Plan {
     /// A place that is always zero, and one where a step leaves what only it uses.
     zero: u64 = 0
     scratch: u64 = 0
+    /// The fewest invocations that the GPU runs as one, and how many rows of 16 a workgroup has for that.
+    together: u64
+    rows: u64
     /// The value that the NPU needs, if there is one.
     sent: Option<u64> = .None
     /// How much of the start of the heap is what a frame leaves to the next one.
@@ -443,9 +446,15 @@ priv fn choose_places(mut p: Plan) fails { Error } {
     }
 }
 
-priv fn plan(move net: Net, sent: Option<u64> = .None) -> Plan fails { Error } {
+/// How many rows of 16 invocations a workgroup has, for a GPU that runs no fewer than `together` as one. One row is the best
+/// where 16 can go alone. Where they cannot, half of the GPU had nothing to do: on an RTX 3060, that runs 32, a frame takes 12 %
+/// less with two rows and `mobilenetv3`, and 31 % less with `resnet50`. Four rows were worse. Nobody has measured 64.
+priv fn rows_of(together: u64) -> u64 { if together < 32 { 1 } else { 2 } }
+
+/// `together` is that of [[wgpu.Info]].
+priv fn plan(move net: Net, sent: Option<u64> = .None, together: u64 = 8) -> Plan fails { Error } {
     let n = net.values.len()
-    let p = Plan { net, sent, stored: Vec.filled(n, false), covered: Vec.filled(n, false), made: Vec.filled(n, false), places: Vec.filled(n, .None), users: Vec.filled(n, []) }
+    let p = Plan { net, sent, together, rows: rows_of(together), stored: Vec.filled(n, false), covered: Vec.filled(n, false), made: Vec.filled(n, false), places: Vec.filled(n, .None), users: Vec.filled(n, []) }
     for v in 0..n { for a in p.net.values[v].args.clone() { if !p.users[a].contains(v) { p.users[a].push(v) } } }
     choose_stored(mut p)
     choose_steps(mut p)

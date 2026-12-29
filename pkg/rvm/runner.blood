@@ -112,7 +112,7 @@ pub fn Runner.open(mut gpu: wgpu.Gpu, model: onnx.Model, picture: Picture, ratio
         script = .Some(write_script(whole, model, part.picture, part.result)?)
         sent = .Some(part.picture)
     }
-    let p = plan(move net, sent)?
+    let p = plan(move net, sent, gpu.info.together.to_u64())?
     let values: Vec<f32> = []
     let layers = pack(p, model, mut values)?
     let each: u64 = if f16 { 8 } else { 16 }

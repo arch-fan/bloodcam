@@ -24,6 +24,9 @@ pub struct Info {
     /// Whether the CPU can write and read the buffers that the kernels use, without a copy. Only
     /// asked for where the memory is the same one.
     pub unified: bool
+    /// The fewest invocations of a workgroup that it runs as one: with less in a workgroup, the rest have nothing to do. It is 0
+    /// if `packaging/wgpu-native.patch` is not in the library.
+    pub together: u32
 }
 
 /// A buffer that kernels can use. It belongs to the [[Gpu]] that made it.
@@ -140,6 +143,7 @@ priv fn info_of(adapter: u64, raw: AdapterInfo) -> Info needs { Native } {
         f16: Native.adapter_has(adapter, FEATURE_F16) != 0
         timestamps: Native.adapter_has(adapter, FEATURE_TIMESTAMPS) != 0
         unified: kind is .Integrated | .Cpu && Native.adapter_has(adapter, FEATURE_MAPPABLE) != 0
+        together: raw.subgroup_min
     }
 }
 

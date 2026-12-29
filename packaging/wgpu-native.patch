@@ -4,6 +4,8 @@ Both the package of Nix and that of Fedora have it. MIT or Apache 2.0, as the li
   program when a GPU disappears.
 - In src/conv.rs, memory comes from the GPU in blocks that start at 8 MB, and not at 128: with a camera at 1080p they are
   84 MB in all, and were 192. The C interface has no way to ask for that.
+- In src/lib.rs, wgpuAdapterGetInfo says the sizes of a subgroup, which it leaves at zero. The kernels take their shape from
+  the smallest one.
 
 diff --git a/src/lib.rs b/src/lib.rs
 index e725738a..3c8c77bb 100644
@@ -167,7 +169,16 @@ index e725738a..3c8c77bb 100644
              Some(wgc::device::DeviceError::OutOfMemory) => {
                  return sink.handle_error(crate::Error::OutOfMemory {
                      source: Box::new(error),
-@@ -876,6 +893,19 @@ pub unsafe extern "C" fn wgpuAdapterRequestDevice(
+@@ -789,6 +806,8 @@ pub unsafe extern "C" fn wgpuAdapterGetInfo(
+     info.adapterType = map_adapter_type(result.device_type);
+     info.vendorID = result.vendor;
+     info.deviceID = result.device;
++    info.subgroupMinSize = result.subgroup_min_size;
++    info.subgroupMaxSize = result.subgroup_max_size;
+ 
+     native::WGPUStatus_Success
+ }
+@@ -876,6 +895,19 @@ pub unsafe extern "C" fn wgpuAdapterRequestDevice(
                      error_sink: error_sink.clone(),
                  }
              });
@@ -187,7 +198,7 @@ index e725738a..3c8c77bb 100644
              let device = Arc::into_raw(device_impl);
  
              callback(
-@@ -963,7 +993,8 @@ pub unsafe extern "C" fn wgpuBufferGetConstMappedRange(
+@@ -963,7 +995,8 @@ pub unsafe extern "C" fn wgpuBufferGetConstMappedRange(
          (buffer.id, &buffer.context)
      };
  
@@ -197,7 +208,7 @@ index e725738a..3c8c77bb 100644
          buffer_id,
          offset as wgt::BufferAddress,
          match size {
-@@ -971,11 +1002,12 @@ pub unsafe extern "C" fn wgpuBufferGetConstMappedRange(
+@@ -971,11 +1004,12 @@ pub unsafe extern "C" fn wgpuBufferGetConstMappedRange(
              _ => Some(size as u64),
          },
      ) {
@@ -215,7 +226,7 @@ index e725738a..3c8c77bb 100644
  }
  
  #[no_mangle]
-@@ -989,7 +1021,8 @@ pub unsafe extern "C" fn wgpuBufferGetMappedRange(
+@@ -989,7 +1023,8 @@ pub unsafe extern "C" fn wgpuBufferGetMappedRange(
          (buffer.id, &buffer.context)
      };
  
@@ -225,7 +236,7 @@ index e725738a..3c8c77bb 100644
          buffer_id,
          offset as wgt::BufferAddress,
          match size {
-@@ -997,11 +1030,12 @@ pub unsafe extern "C" fn wgpuBufferGetMappedRange(
+@@ -997,11 +1032,12 @@ pub unsafe extern "C" fn wgpuBufferGetMappedRange(
              _ => Some(size as u64),
          },
      ) {
@@ -243,7 +254,7 @@ index e725738a..3c8c77bb 100644
  }
  
  #[no_mangle]
-@@ -2723,9 +2757,6 @@ pub unsafe extern "C" fn wgpuDevicePopErrorScope(
+@@ -2723,9 +2759,6 @@ pub unsafe extern "C" fn wgpuDevicePopErrorScope(
              let typ = match error {
                  crate::Error::OutOfMemory { .. } => native::WGPUErrorType_OutOfMemory,
                  crate::Error::Validation { .. } => native::WGPUErrorType_Validation,
@@ -253,7 +264,7 @@ index e725738a..3c8c77bb 100644
              };
  
              let msg = error.to_string();
-@@ -2841,11 +2872,10 @@ pub unsafe extern "C" fn wgpuInstanceProcessEvents(instance: native::WGPUInstanc
+@@ -2841,11 +2874,10 @@ pub unsafe extern "C" fn wgpuInstanceProcessEvents(instance: native::WGPUInstanc
      let instance = instance.as_ref().expect("invalid instance");
      let context = &instance.context;
  
@@ -269,7 +280,7 @@ index e725738a..3c8c77bb 100644
      }
  }
  
-@@ -3076,9 +3106,9 @@ pub unsafe extern "C" fn wgpuQueueSubmit(
+@@ -3076,9 +3108,9 @@ pub unsafe extern "C" fn wgpuQueueSubmit(
      command_count: usize,
      commands: *const native::WGPUCommandBuffer,
  ) {
@@ -281,7 +292,7 @@ index e725738a..3c8c77bb 100644
      };
  
      let command_buffers = make_slice(commands, command_count)
-@@ -3091,7 +3121,7 @@ pub unsafe extern "C" fn wgpuQueueSubmit(
+@@ -3091,7 +3123,7 @@ pub unsafe extern "C" fn wgpuQueueSubmit(
          .collect::<SmallVec<[_; 4]>>();
  
      if let Err(cause) = context.queue_submit(queue_id, &command_buffers) {
@@ -290,7 +301,7 @@ index e725738a..3c8c77bb 100644
      }
  }
  
-@@ -4055,7 +4085,7 @@ pub unsafe extern "C" fn wgpuSurfaceConfigure(
+@@ -4055,7 +4087,7 @@ pub unsafe extern "C" fn wgpuSurfaceConfigure(
      ));
  
      match context.surface_configure(surface.id, device.id, &surface_config) {
@@ -299,7 +310,7 @@ index e725738a..3c8c77bb 100644
          None => {
              let mut surface_data_guard = surface.data.lock();
              *surface_data_guard = Some(SurfaceData {
-@@ -4212,7 +4242,16 @@ pub unsafe extern "C" fn wgpuSurfaceGetCurrentTexture(
+@@ -4212,7 +4244,16 @@ pub unsafe extern "C" fn wgpuSurfaceGetCurrentTexture(
                  None => std::ptr::null_mut(),
              };
          }
@@ -317,7 +328,7 @@ index e725738a..3c8c77bb 100644
      };
  }
  
-@@ -4464,9 +4503,9 @@ pub unsafe extern "C" fn wgpuQueueSubmitForIndex(
+@@ -4464,9 +4505,9 @@ pub unsafe extern "C" fn wgpuQueueSubmitForIndex(
      command_count: usize,
      commands: *const native::WGPUCommandBuffer,
  ) -> native::WGPUSubmissionIndex {
@@ -329,7 +340,7 @@ index e725738a..3c8c77bb 100644
      };
  
      let command_buffers = make_slice(commands, command_count)
-@@ -4480,7 +4519,10 @@ pub unsafe extern "C" fn wgpuQueueSubmitForIndex(
+@@ -4480,7 +4521,10 @@ pub unsafe extern "C" fn wgpuQueueSubmitForIndex(
  
      match context.queue_submit(queue_id, &command_buffers) {
          Ok(submission_index) => submission_index,
@@ -341,7 +352,7 @@ index e725738a..3c8c77bb 100644
      }
  }
  
-@@ -4491,9 +4533,9 @@ pub unsafe extern "C" fn wgpuDevicePoll(
+@@ -4491,9 +4535,9 @@ pub unsafe extern "C" fn wgpuDevicePoll(
      wait: bool,
      submission_index: Option<&native::WGPUSubmissionIndex>,
  ) -> bool {
@@ -353,7 +364,7 @@ index e725738a..3c8c77bb 100644
      };
  
      let maintain = match wait {
-@@ -4511,7 +4553,11 @@ pub unsafe extern "C" fn wgpuDevicePoll(
+@@ -4511,7 +4555,11 @@ pub unsafe extern "C" fn wgpuDevicePoll(
          Ok(wgt::PollStatus::QueueEmpty) => true,
          Ok(_) => false,
          Err(cause) => {

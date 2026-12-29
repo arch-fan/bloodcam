@@ -218,6 +218,45 @@ test "each kind of convolution goes to the kernel that is best for it" {
     assert way_of(p, "a1") is .None && way_of(p, "r1o") is .None
 }
 
+priv fn all_kernels(p: Plan, layers: Map<u64, Layer>, f16: bool) -> Vec<Source> fails { Error } {
+    let out: Vec<Source> = []
+    for step in p.steps { out.append_move(write_step(p, step, layers, f16)?) }
+    out
+}
+
+/// The invocations of a workgroup of `s`, across and down.
+priv fn size_of(s: Source) -> (u64, u64) fails { std.NotFound, std.Malformed, std.Overflow } {
+    let from = s.wgsl.find("@workgroup_size(")? + 16
+    let text = s.wgsl[from..s.wgsl.find_from(")", from)?].clone()
+    let sides = text.split(", ")
+    (std.num.parse_u64(sides[0])?, if sides.len() > 1 { std.num.parse_u64(sides[1])? } else { 1 })
+}
+
+test "a workgroup fills what the GPU runs as one, and goes over the same pixels" {
+    let model = small(1280, 720)?
+    // The smallest of an Intel GPU is 8, and that of an NVIDIA one is 32.
+    for (together, rows) in [(4u64, 1u64), (8, 1), (16, 1), (32, 2), (64, 2)] {
+        let p = plan(lower(model, 1280, 720, 0.5)?, .None, together)?
+        assert p.rows == rows
+        let values: Vec<f32> = []
+        let layers = pack(p, model, mut values)?
+        for s in all_kernels(p, layers, true)? {
+            let (across, down) = size_of(s)?
+            assert across * down >= std.num.min(together, 32)
+        }
+        for step in p.steps {
+            if step.way == .Direct { continue }
+            // All the cells, and no whole workgroup out of them.
+            let (kernels, t) = (write_step(p, step, layers, true)?, tiles_of(p, step.anchor))
+            let deep = step.way == .Deep
+            let (size, high) = (size_of(kernels[if deep { 0 } else { 1 }])?, if deep { shape(p, step.anchor).h } else { t.high * t.row / 16 })
+            let down = if deep { kernels[0].groups.z } else { kernels[1].groups.y }.to_u64() * rows * step.tall
+            assert size == (16, rows)
+            assert down >= high && down < high + rows * step.tall
+        }
+    }
+}
+
 /// When this fails and nobody wanted to change the kernels, something did. When it was wanted, try them on a GPU, with
 /// `bloodcam bench`, and write the new number here.
 test "the kernels of a network are the same as the last time" {
@@ -227,8 +266,8 @@ test "the kernels of a network are the same as the last time" {
     let layers = pack(p, model, mut values)?
     let all = ""
     for f16 in [true, false] {
-        for step in p.steps { for s in write_step(p, step, layers, f16)? { all.push("${s.name} ${s.groups.x} ${s.groups.y} ${s.groups.z}\n${s.wgsl}") } }
+        for s in all_kernels(p, layers, f16)? { all.push("${s.name} ${s.groups.x} ${s.groups.y} ${s.groups.z}\n${s.wgsl}") }
         all.push(write_matte(p, layers, f16)?)
     }
-    assert std.enc.hex_str(std.hash.blake3(std.bytes.of_str(all)))[0..16] == "a645755610b09a89"
+    assert std.enc.hex_str(std.hash.blake3(std.bytes.of_str(all)))[0..16] == "10cf05c15d5339dc"
 }

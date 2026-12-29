@@ -42,7 +42,7 @@ fn bench(c: Choices, steps: bool) needs { rvm.Native, pipewire.Native, voice.Nat
     if engines.len() == 0 { say("There is no GPU with a Vulkan driver.") }
     for e in engines {
         say("\n${engine_name(e)}: ${e.driver}")
-        if gpus.find({ g => g.id == e.gpu }) is .Some(g) { say("  16-bit numbers ${yes(g.f16)}, memory of the processor ${yes(g.unified)}") }
+        if gpus.find({ g => g.id == e.gpu }) is .Some(g) { say("  16-bit numbers ${yes(g.f16)}, memory of the processor ${yes(g.unified)}, no fewer than ${g.together} at once") }
         for i in 0..models.len() {
             // Another engine or model can still work.
             measure_model(e, models[i], model_name(paths[i]), look, sizes, c.framing ?? .Auto, steps) catch {
