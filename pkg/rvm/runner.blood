@@ -75,6 +75,7 @@ priv fn pack(p: Plan, model: onnx.Model, l: Load, f16: bool) -> Vec<u8> {
     let out = std.bytes.Bytes.with_capacity(l.cells * if f16 { 8 } else { 16 })
     let .Conv { weights, bias, window, depthwise } = p.net.values[l.value].op else { return [] }
     let .Some(t) = model.tensor(weights) else { return [] }
+    let all = model.bytes(t)
     let (rows, columns, seen) = (t.dims[0], t.dims[1], window.size * window.size)
     let (n, block, winograd) = (slices(shape(p, l.value)), l.block, l.way == .Winograd)
     if depthwise {
@@ -82,7 +83,7 @@ priv fn pack(p: Plan, model: onnx.Model, l: Load, f16: bool) -> Vec<u8> {
         for s in 0..n {
             for k in 0..seen {
                 let k = if l.way == .Deep { k % window.size * window.size + k / window.size } else { k }
-                for c in s * 4..s * 4 + 4 { put(mut out, if c < rows { t.floats[c * seen + k] } else { 0.0 }, f16) }
+                for c in s * 4..s * 4 + 4 { put(mut out, if c < rows { onnx.float(all, c * seen + k) } else { 0.0 }, f16) }
             }
         }
     } else {
@@ -95,7 +96,7 @@ priv fn pack(p: Plan, model: onnx.Model, l: Load, f16: bool) -> Vec<u8> {
                         for column in i * 4..i * 4 + 4 {
                             for row in s * 4..s * 4 + 4 {
                                 let from = (row * columns + column) * seen
-                                put(mut out, if row >= rows || column >= columns { 0.0 } else if winograd { at_point(t.floats, from, by) } else { t.floats[from + k] }, f16)
+                                put(mut out, if row >= rows || column >= columns { 0.0 } else if winograd { at_point(all[from * 4..from * 4 + 36], by) } else { onnx.float(all, from + k) }, f16)
                             }
                         }
                     }
@@ -104,7 +105,7 @@ priv fn pack(p: Plan, model: onnx.Model, l: Load, f16: bool) -> Vec<u8> {
         }
     }
     // After the last weights is what is added to the results.
-    if l.point + 1 == points_of(l.way) && model.tensor(bias) is .Some(b) { for c in 0..n * 4 { put(mut out, if c < rows { b.floats[c] } else { 0.0 }, f16) } }
+    if l.point + 1 == points_of(l.way) && model.tensor(bias) is .Some(b) { for c in 0..n * 4 { put(mut out, if c < rows { onnx.float(model.bytes(b), c) } else { 0.0 }, f16) } }
     std.bytes.Bytes.into_vec(move out)
 }
 

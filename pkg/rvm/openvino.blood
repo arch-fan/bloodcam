@@ -80,14 +80,15 @@ priv fn convolution(mut s: Script, model: onnx.Model, x: Port, weights: str, bia
     let .Some(t) = model.tensor(weights) else { fail bad("reading the model", "`$weights` is not in the file") }
     let (rows, columns, seen) = (t.dims[0], t.dims[1], w.size * w.size)
     let (outs, ins) = (dims[1], if depthwise { 1 } else { x.dims[1] })
+    let bytes = model.bytes(t)
     let all: Vec<f32> = []
-    for r in 0..outs { for c in 0..ins { for k in 0..seen { all.push(if r < rows && c < columns { t.floats[(r * columns + c) * seen + k] } else { 0.0 }) } } }
+    for r in 0..outs { for c in 0..ins { for k in 0..seen { all.push(if r < rows && c < columns { onnx.float(bytes, (r * columns + c) * seen + k) } else { 0.0 }) } } }
     let shape: Vec<u64> = if depthwise { [outs, 1, 1, w.size, w.size] } else { [outs, ins, w.size, w.size] }
     let kernel = numbers(mut s, all, shape)
     let data = "strides='${w.stride},${w.stride}' dilations='${w.dilation},${w.dilation}' pads_begin='${w.pad},${w.pad}' pads_end='${w.pad},${w.pad}' auto_pad='explicit'"
     let out = layer(mut s, if depthwise { "GroupConvolution" } else { "Convolution" }, data, [x.clone(), kernel], dims)
     let .Some(b) = model.tensor(bias) else { return out }
-    let more = numbers(mut s, [if c < rows { b.floats[c] } else { 0.0 } for c in 0..outs], [1, outs, 1, 1])
+    let more = numbers(mut s, [if c < rows { onnx.float(model.bytes(b), c) } else { 0.0 } for c in 0..outs], [1, outs, 1, 1])
     layer(mut s, "Add", "auto_broadcast='numpy'", [out, more], dims)
 }
 

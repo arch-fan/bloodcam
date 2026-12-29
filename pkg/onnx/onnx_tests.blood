@@ -72,9 +72,9 @@ test "a file gives its operations, its weights and its facts" {
     assert m.metadata.get("blocks")? == "8"
     let .Some(w) = m.tensor("w") else { fail std.NotFound {} }
     assert w.dims == [2, 3]
-    assert w.floats == [1.0, -2.0, 0.5, 4.0, 5.0, 6.0]
+    assert m.floats(w) == [1.0, -2.0, 0.5, 4.0, 5.0, 6.0]
     let .Some(b) = m.tensor("b") else { fail std.NotFound {} }
-    assert b.floats == [0.125, -8.0]
+    assert m.floats(b) == [0.125, -8.0]
     // What a Constant gives is found as a weight, also with numbers that do not fit in 32 bits.
     let .Some(shape) = m.tensor("shape") else { fail std.NotFound {} }
     assert shape.ints == [1, -2, 9000000000]
@@ -98,7 +98,7 @@ test "a file that is cut anywhere is refused or read, and never stops the progra
     let whole = write_model()
     let refused: u64 = 0
     for n in 0..whole.len() {
-        if (try Model.read(whole.view_of()[0..n])) is .Err(e) {
+        if (try Model.read(whole.slice(0, n))) is .Err(e) {
             assert e.doing == "reading the model"
             refused += 1
         }
@@ -114,7 +114,7 @@ test "a file with a byte that is wrong never stops the program" (seed: u64) {
         let at = r.below(bytes.len())
         let old = bytes[at]
         bytes[at] = r.below(256).to_u8()
-        let _ = try Model.read(bytes)
+        let _ = try Model.read(bytes.clone())
         bytes[at] = old
     }
     assert (try Model.read(bytes)).is_ok()

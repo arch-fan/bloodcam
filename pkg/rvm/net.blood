@@ -106,7 +106,7 @@ priv fn alias(mut l: Lowering, name: str, id: u64) { l.names.insert(name.clone()
 priv fn slot(l: Lowering, model: onnx.Model, name: str) -> Slot fails { Error } {
     if l.names.get_view(name) is .Some(s) { return s.to_owned() }
     if model.tensor(name) is .Some(t) {
-        return if t.ints.len() > 0 { .Ints(t.ints.clone()) } else { .Floats(t.floats.clone()) }
+        return if t.ints.len() > 0 { .Ints(t.ints.clone()) } else { .Floats(model.floats(t)) }
     }
     fail bad("reading the model", "nothing makes `$name`")
 }

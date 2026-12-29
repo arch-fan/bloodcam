@@ -69,18 +69,19 @@ priv fn run_square(code: str, x: str, from: [f64], y: str, count: u64) -> Vec<f6
 test "Winograd gives what the convolution gives" (seed: u64) {
     let r = std.rand.seeded(seed)
     let picture = Vec.from_fn(36) { _ => r.range_f64(-1.0, 1.0) }
-    // Two windows, to look at the second one.
-    let weights = Vec.from_fn(18) { _ => r.range_f32(-1.0, 1.0) }
+    let weights = Vec.from_fn(9) { _ => r.range_f32(-1.0, 1.0) }
     let (to, back) = (Gen { layers: Map.new() }, Gen { layers: Map.new() })
     forward(mut to)
     backward(mut back)
     let points = run_square(to.out, "d", picture, "z", 6)
-    for f in 0..36 { points[f] *= at_point(weights, 9, factors(f)).to_f64() }
+    let bytes = std.bytes.Bytes.new()
+    for w in weights { bytes.push_u32_le(w.to_bits()) }
+    for f in 0..36 { points[f] *= at_point(bytes, factors(f)).to_f64() }
     let result = run_square(back.out, "f", points, "r", 4)
     for y in 0..4 {
         for x in 0..4 {
             let all: f64 = 0.0
-            for k in 0..9 { all += weights[9 + k].to_f64() * picture[(y + k / 3) * 6 + x + k % 3] }
+            for k in 0..9 { all += weights[k].to_f64() * picture[(y + k / 3) * 6 + x + k % 3] }
             assert std.f64.abs(result[y * 4 + x] - all) < 1.0e-6
         }
     }

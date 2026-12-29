@@ -7,8 +7,9 @@ struct Weights { of: Vec<f32>, bias: Vec<f32> }
 /// The `count` numbers called `name`.
 priv fn numbers(m: onnx.Model, name: str, count: u64) -> Vec<f32> fails { Error } {
     let .Some(t) = m.tensor(name) else { fail strange("it has no \"$name\"") }
-    if t.floats.len() != count { fail strange("\"$name\" has ${t.floats.len()} numbers instead of $count") }
-    t.floats.clone()
+    let all = m.floats(t)
+    if all.len() != count { fail strange("\"$name\" has ${all.len()} numbers instead of $count") }
+    all
 }
 
 priv fn strange(what: str) -> Error { Error { doing: "building the network", message: "the model is not the one that was expected: $what" } }
