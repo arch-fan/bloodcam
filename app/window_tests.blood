@@ -36,3 +36,11 @@ test "what does not work is said before what is off" {
         assert p.camera_state().word == "Not working" && p.microphone_state().word == "Not working"
     }
 }
+
+test "what comes back is the last one that was used, and not that it was off" {
+    let last = Last {}
+    assert last.background == .Blur && last.noise == NOISE
+    last.see(Choices { background: .Some(.Image), noise: .Some(.Best) })
+    last.see(Choices { background: .Some(.Off), noise: .Some(.Off) })
+    assert last == Last { background: .Image, noise: .Best }
+}

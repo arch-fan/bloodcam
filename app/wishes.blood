@@ -7,6 +7,8 @@ namespace bloodcam
 /// the main thread takes.
 struct Wishes {
     choices: Choices
+    /// What comes back when the user turns on again the background or the noise removal.
+    last: Last = Last {}
     /// Whether the others go on seeing the last picture. It is not one of the choices, because those are kept:
     /// nobody expects an old picture the next day. See [[Wishes.kept]].
     frozen: bool = false
@@ -28,6 +30,19 @@ struct Wishes {
     models: u64 = 0
     cameras: u64 = 0
 }
+
+/// The last ones that were used of the two that are turned off by choosing nothing.
+@derive(Copy, Eq)
+struct Last { background: Background = .Blur, noise: Noise = NOISE }
+
+fn Last.see(mut l: Last, c: Choices) {
+    if removes_background(c) { l.background = c.background ?? l.background }
+    if removes_noise(c) { l.noise = c.noise ?? l.noise }
+}
+
+fn removes_background(c: Choices) -> bool { c.background != .Some(.Off) }
+
+fn removes_noise(c: Choices) -> bool { (c.noise ?? NOISE) != .Off }
 
 /// What the others get of the camera.
 @derive(Copy, Eq)
@@ -87,6 +102,7 @@ fn sleep(watched: i32, millis: i32) needs { std.os.EpollSys } {
 /// Changes what the user wants, wakes everybody and answers the new version.
 fn change(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, bells: Bells, how: |mut Wishes| -> ()) -> u64 needs { std.os.EpollSys } {
     let version = std.sync.Shared.with_mutex(wishes) { mut w =>
+        w.last.see(w.choices)
         how(mut w)
         // Who turns it on again does not expect the picture of before.
         if w.flow() == .Off { w.frozen = false }

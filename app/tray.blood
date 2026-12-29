@@ -35,11 +35,7 @@ priv fn follow_tray(bus: std.sync.Channel<dbus.Bus>, wishes: view std.sync.Share
     let t = tray.open(bus.recv()?, "bloodcam", "Bloodcam", icon_of(now)?, entries(now))?
     defer t.close()
     let watched = watch([t.fd(), bells.tray])?
-    // What the menu puts back.
-    let (behind, noise): (Background, Noise) = (.Blur, .Light)
     while !now.quit {
-        if removes_background(now.choices) { behind = now.choices.background ?? behind }
-        if removes_noise(now.choices) { noise = now.choices.noise ?? noise }
         t.set_icon(icon_of(now)?)?
         t.set_menu(entries(now))?
         sleep(watched, -1)
@@ -50,9 +46,9 @@ priv fn follow_tray(bus: std.sync.Channel<dbus.Bus>, wishes: view std.sync.Share
                     .Clicked | .Called | .Chosen(OPEN) => w.open = true
                     .Chosen(CAMERA) => w.choices.camera_off = .Some(w.choices.camera_off != .Some(true))
                     .Chosen(FREEZE) => w.frozen = !w.frozen
-                    .Chosen(BACKGROUND) => w.choices.background = .Some(if removes_background(w.choices) { .Off } else { behind })
+                    .Chosen(BACKGROUND) => w.choices.background = .Some(if removes_background(w.choices) { .Off } else { w.last.background })
                     .Chosen(MICROPHONE) => w.choices.microphone_off = .Some(w.choices.microphone_off != .Some(true))
-                    .Chosen(VOICE) => w.choices.noise = .Some(if removes_noise(w.choices) { .Off } else { noise })
+                    .Chosen(VOICE) => w.choices.noise = .Some(if removes_noise(w.choices) { .Off } else { w.last.noise })
                     .Chosen(QUIT) => w.quit = true
                     .Chosen(_) => {}
                 }
@@ -63,10 +59,6 @@ priv fn follow_tray(bus: std.sync.Channel<dbus.Bus>, wishes: view std.sync.Share
         now = std.sync.Shared.with_mutex(wishes) { mut w => w.clone() }
     }
 }
-
-priv fn removes_background(c: Choices) -> bool { c.background != .Some(.Off) }
-
-priv fn removes_noise(c: Choices) -> bool { (c.noise ?? NOISE) != .Off }
 
 /// The places of the entries of the menu.
 priv const OPEN: u64 = 0
