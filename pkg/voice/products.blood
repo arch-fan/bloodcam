@@ -232,20 +232,19 @@ pub fn fir(w: [f32], x: [f32], step: u64, mut y: [f32], every: u64, first: u64) 
         for k in 0..6 { weights[k] = load(w, k / 2 * 8 + c * 2 + k % 2) }
         let (at, to) = (c * 16, first * 64 + c * 16)
         while to < y.len() {
-            three(weights, x[at..at + 144], mut y[to..to + 16])
+            three(weights, x[at..at + 144], mut y[to..to + 16], 0)
+            three(weights, x[at..at + 144], mut y[to..to + 16], 1)
             at += step * 64
             to += every * 64
         }
     }
 }
 
-/// Of three rows that are 64 apart, sixteen channels.
+/// Of three rows that are 64 apart, eight channels: the first or the second of the sixteen.
 @inline(always)
-priv fn three(w: [simd<f32, 8>; 6], x: [f32], mut y: [f32]) {
-    for z in 0..2 {
-        let v = std.simd.f32x8.fma(w[z + 2], load(x, z + 8), w[z] * load(x, z))
-        store(std.simd.f32x8.fma(w[z + 4], load(x, z + 16), v), mut y, z)
-    }
+priv fn three(w: [simd<f32, 8>; 6], x: [f32], mut y: [f32], z: u64) {
+    let v = std.simd.f32x8.fma(w[z + 2], load(x, z + 8), w[z] * load(x, z))
+    store(std.simd.f32x8.fma(w[z + 4], load(x, z + 16), v), mut y, z)
 }
 
 /// Adds to `y` what each of the 64 channels of `x` gives with a weight and a bias of its own, after a ReLU.

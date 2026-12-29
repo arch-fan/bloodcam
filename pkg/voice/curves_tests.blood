@@ -28,11 +28,11 @@ test "the curves are as near to those of the library as they say" {
 
 test "a curve gives a number for any that it gets" {
     let odd = [std.f32.NAN, std.f32.INFINITY, std.f32.NEG_INFINITY, std.f32.MAX, -std.f32.MAX, 1.0e-45, -0.0, 0.0]
-    let numbers = Vec.from_fn(16) { i => odd[i % 8] }
+    let numbers = Vec.from_fn(32) { i => odd[i % 8] }
     let (a, b) = (numbers.clone(), numbers.clone())
     tanh(mut a)
     sigmoid(mut b)
-    for i in 0..16 { assert a[i].abs() <= 1.00001 && b[i] >= -0.00001 && b[i] <= 1.00001 }
+    for i in 0..32 { assert a[i].abs() <= 1.00001 && b[i] >= -0.00001 && b[i] <= 1.00001 }
     assert a[1] > 0.9999 && a[2] < -0.9999 && a[7] == 0.0 && b[7] == 0.5
 }
 
