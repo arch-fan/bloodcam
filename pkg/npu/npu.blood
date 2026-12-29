@@ -1,0 +1,62 @@
+/// A model on the NPU. `driver.c` says why it is not all in Blood.
+namespace npu
+
+/// What the driver said, and what was being done.
+@derive(Eq, Show)
+pub struct Error { pub doing: str, pub message: str }
+
+pub shareable extern service Native {
+    priv fn name(@ptr mut name: [u8], @ptr mut file: [u8]) -> u32 = "bloodcam_npu_name"
+    priv fn open(@ptr xml: [u8], xml_size: u64, @ptr weights: [u8], weights_size: u64, @ptr sizes: [u64], count: u32, ins: u32, states: u32, @ptr mut why: [u8]) -> u64 = "bloodcam_npu_open"
+    priv fn memory(npu: u64, argument: u32) -> u64 = "bloodcam_npu_memory"
+    priv fn run(npu: u64) -> i32 = "bloodcam_npu_run"
+    priv fn close(npu: u64) = "bloodcam_npu_close"
+    priv fn fill(at: u64, byte: i32, n: std.ffi.CSize) -> u64 = "memset"
+}
+
+/// A model that is ready to run.
+pub struct Npu { priv raw: u64, priv sizes: Vec<u64>, priv ins: u64, priv states: u64 }
+
+/// The text of C at the start of `bytes`.
+priv fn text_in(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes[0..bytes.find_index({ b => b == 0 }) ?? 0]) }
+
+/// An NPU of this computer, and the file of its driver, which has the version in its name.
+pub struct Info { pub name: str, pub driver: str }
+
+/// The NPU that can be used, if there is one. No processor has two.
+pub fn find() -> Option<Info> needs { Native } {
+    let (name, file): (Vec<u8>, Vec<u8>) = (Vec.filled(256, 0), Vec.filled(256, 0))
+    if Native.name(mut name, mut file) == 0 { .None } else { .Some(Info { name: text_in(name), driver: text_in(file) }) }
+}
+
+/// Compiles the model of OpenVINO that `xml` and `weights` are. `sizes` are the bytes of each argument:
+/// first the `ins` that go in, and then those that come out. The last `states` of each are the same
+/// ones: what comes out of a run goes in the next one, without a copy.
+pub fn Npu.open(xml: str, weights: [u8], sizes: [u64], ins: u64, states: u64) -> Npu needs { Native } fails { Error } {
+    let why: Vec<u8> = Vec.filled(256, 0)
+    let text = std.bytes.of_str(xml)
+    let raw = Native.open(text, text.len(), weights, weights.len(), sizes, sizes.len().to_u32(), ins.to_u32(), states.to_u32(), mut why)
+    if raw == 0 { fail Error { doing: "using the NPU", message: text_in(why) } }
+    Npu { raw, sizes: sizes.to_vec(), ins, states }
+}
+
+/// Where the argument `i` is in memory, and how many bytes it has.
+pub fn Npu.memory(n: Npu, i: u64) -> (u64, u64) needs { Native } { (Native.memory(n.raw, i.to_u32()), n.sizes[i]) }
+
+/// Runs the model, and waits for it.
+pub fn Npu.run(n: Npu) needs { Native } fails { Error } {
+    let code = Native.run(n.raw)
+    if code != 0 { fail Error { doing: "running the model on the NPU", message: "error $code" } }
+}
+
+/// Makes the states zero, as they are before the first run.
+pub fn Npu.forget(n: Npu) needs { Native } {
+    for end in [n.ins, n.sizes.len()] {
+        for i in end - n.states..end {
+            let (at, bytes) = n.memory(i)
+            let _ = Native.fill(at, 0, std.ffi.CSize.from_u64(bytes))
+        }
+    }
+}
+
+pub fn Npu.close(n: Npu) needs { Native } { Native.close(n.raw) }

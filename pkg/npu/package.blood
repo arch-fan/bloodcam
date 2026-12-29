@@ -1,0 +1,9 @@
+/// `npu`: runs a model on the NPU of an Intel processor, with the memory of its arguments in sight.
+Package {
+    name: "npu"
+    caps: []
+    ffi: Ffi {
+        symbols: ["bloodcam_npu_*", "memset"]
+        linux: Link { c_sources: ["driver.c"], c_flags: ["-O2"] }
+    }
+}
