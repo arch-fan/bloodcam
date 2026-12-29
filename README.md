@@ -55,14 +55,20 @@ If your computer has Secure Boot, the window then says how to accept the driver 
 With [Nix](https://nixos.org/download/) and its flakes:
 
 ```sh
-nix run github:arch-fan/bloodcam           # try it
-nix profile add github:arch-fan/bloodcam   # install it, with its entry in the menu of the desktop
+nix run github:arch-fan/bloodcam/stable           # try it
+nix profile add github:arch-fan/bloodcam/stable   # install it, with its entry in the menu of the desktop
 ```
 
 The first time takes some minutes, because Nix has to build it. The models come with it.
 
 The microphone needs nothing more, but only root can make a virtual camera. On NixOS, a module makes it at each
-boot. Add `github:arch-fan/bloodcam` to the inputs of your flake, as `bloodcam`, and then:
+boot. Add Bloodcam to the inputs of your flake:
+
+```nix
+inputs.bloodcam.url = "github:arch-fan/bloodcam/stable";
+```
+
+And then:
 
 ```nix
 { inputs, ... }: {
@@ -70,6 +76,10 @@ boot. Add `github:arch-fan/bloodcam` to the inputs of your flake, as `bloodcam`,
   programs.bloodcam.enable = true;
 }
 ```
+
+`stable` is always the last version. To get a new one, run `nix flake update bloodcam` in your flake, or
+`nix profile upgrade bloodcam` if you installed it with the command above. `github:arch-fan/bloodcam`, without `/stable`,
+is the newest code, before it is in a version.
 
 ### Other systems
 
