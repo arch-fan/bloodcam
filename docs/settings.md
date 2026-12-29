@@ -17,6 +17,7 @@ They have the same names in `config.toml` and on the command line: `noise = "goo
 | Option | Default | |
 | --- | --- | --- |
 | `camera` | the first one | A path, or a part of its name |
+| `camera_off` | `false` | `true` leaves the camera off: the other programs get a dark picture |
 | `mode` | the largest one up to 1080p that is fluid | Size and rate: `"1280x720"`, `"1920x1080@30"` |
 | `background` | `"blur"` | `"off"`, `"blur"`, `"color"` or `"image"`. `off` gives the camera as it is |
 | `blur` | `50` | How strong it is, from 1 to 100 |
@@ -24,6 +25,7 @@ They have the same names in `config.toml` and on the command line: `noise = "goo
 | `image` | the first one that there is | The picture for `"image"` |
 | `images` | | A list of pictures, or of folders of them, for the window. Only in `config.toml` |
 | `microphone` | that of the desktop | A part of its name |
+| `microphone_off` | `false` | `true` leaves the microphone off: the other programs get silence |
 | `noise` | `"light"` | `"off"`, `"light"`, `"good"` or `"best"`. `off` gives the microphone as it is |
 | `limit` | `24` | How many decibels the noise goes down. `100` leaves nothing of it |
 | `output` | the one called bloodcam, or the first free one | The virtual camera, as `"/dev/video60"` |
@@ -34,6 +36,23 @@ background = "image"
 images = ["~/Pictures/office.jpg", "/etc/backgrounds"]
 noise = "good"
 ```
+
+## Off, frozen and at rest
+
+| | The other programs get | The real one |
+| --- | --- | --- |
+| Camera off | A dark picture | Closed, with its light |
+| Picture frozen | The last picture | On for one minute more, and then closed |
+| Microphone off | Silence | Closed |
+| Noise removal `off` | The microphone as it is | In use |
+
+What is off stays off the next time that the program starts, so a camera never turns on by surprise. A frozen
+picture is never kept: the program starts without it, and turning the camera off ends it too.
+
+When nobody uses the camera, or its window is closed, minimized or in another workspace, it is closed after ten
+seconds. With X11 the program cannot know that its window is minimized, so there you have to close it. Then
+bloodcam only waits: it wakes up less than once a second, does not use the GPU, and lets the sound card
+sleep. There is no need to quit it to save battery.
 
 ## Home Manager
 

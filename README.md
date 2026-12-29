@@ -24,9 +24,11 @@ your computer.
   can share the work with the NPU of an Intel processor.
 - **Microphone.** Leave the noise around you out of the call. There are three levels, Light, Good and Best:
   each one sounds better and works more than the one before. It runs on the processor.
+- **Off and frozen.** Turn the camera or the microphone off, each one alone, and the call goes on with a dark
+  picture or with silence. Freeze the picture, and the others go on seeing the last one.
 - **At rest.** When you close the window and no program uses the camera, the real one is turned off, with its
   light, and the GPU is left free. When nobody listens, the microphone is not read. Both come back by
-  themselves.
+  themselves, so there is no need to quit bloodcam to save battery.
 
 <p align="center">
   <img src="assets/before-after.webp" alt="A marble bust with a headset, in front of an untidy room and then in front of a studio" width="860">
@@ -72,8 +74,9 @@ sudo modprobe v4l2loopback video_nr=60 card_label=bloodcam exclusive_caps=1
 The second one needs WirePlumber 0.5 or later. With an older one, choose **bloodcam** as the microphone too.
 
 You can close the window: bloodcam goes on in the tray. A click on its icon opens the window again. Its menu
-turns the background and the noise removal on and off, and quits. If your desktop has no tray, closing the
-window ends the program. GNOME needs an
+turns the camera and the microphone on and off, freezes the picture, and turns the background and the noise
+removal on and off. The eye of the icon is closed while the others do not see you live, and an amber point is
+there while they do not hear you. If your desktop has no tray, closing the window ends the program. GNOME needs an
 [extension](https://extensions.gnome.org/extension/615/appindicator-support/) to have one.
 
 ## Settings
