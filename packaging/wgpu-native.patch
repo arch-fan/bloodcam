@@ -1,5 +1,9 @@
-From https://github.com/gfx-rs/wgpu-native/pull/650, which nobody has merged yet. Without it the library ends the
-program when a GPU disappears. Both the package of Nix and that of Fedora have it. MIT or Apache 2.0, as the library.
+Both the package of Nix and that of Fedora have it. MIT or Apache 2.0, as the library.
+
+- From https://github.com/gfx-rs/wgpu-native/pull/650, which nobody has merged yet. Without it the library ends the
+  program when a GPU disappears.
+- In src/conv.rs, memory comes from the GPU in blocks that start at 8 MB, and not at 128: with a camera at 1080p they are
+  84 MB in all, and were 192. The C interface has no way to ask for that.
 
 diff --git a/src/lib.rs b/src/lib.rs
 index e725738a..3c8c77bb 100644
@@ -362,3 +366,15 @@ index e725738a..3c8c77bb 100644
          }
      }
  }
+diff --git a/src/conv.rs b/src/conv.rs
+--- a/src/conv.rs
++++ b/src/conv.rs
+@@ -492,7 +492,7 @@ pub(crate) unsafe fn map_device_descriptor<'a>(
+                 None => base_limits,
+             },
+             // TODO(wgpu.h)
+-            memory_hints: Default::default(),
++            memory_hints: wgt::MemoryHints::MemoryUsage,
+             trace: Default::default(),
+             experimental_features: wgt::ExperimentalFeatures::disabled(),
+         },
