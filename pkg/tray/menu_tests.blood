@@ -1,6 +1,6 @@
 namespace tray
 
-priv fn a_menu() -> Vec<Entry> { [.Text("Open_it"), .Check { text: "Noise", on: true }, .Separator, .Text("Quit")] }
+priv fn a_menu() -> Vec<Entry> { [.Text("Open_it"), .Check { text: "Noise", on: true, enabled: true }, .Separator, .Text("Quit")] }
 
 priv fn a_call(member: str) -> dbus.Message { dbus.Message.call(dbus.Target { name: "", path: PATH, interface: MENU }, member) }
 
@@ -24,7 +24,7 @@ test "a mark that changes is told alone, and the numbers stay" {
     let m = Menu { entries: a_menu() }
     assert m.replace(a_menu()) is .None
     let other = a_menu()
-    other[1] = .Check { text: "Noise", on: false }
+    other[1] = .Check { text: "Noise", on: false, enabled: true }
     let .Some(told) = m.replace(other) else { fail std.NotFound {} }
     assert told.member == "ItemsPropertiesUpdated" && told.signature == "a(ia{sv})a(ias)"
     // The first entry of the list is the one with the number 2.

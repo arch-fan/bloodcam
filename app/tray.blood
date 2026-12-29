@@ -30,7 +30,7 @@ fn show_icon(bus: std.sync.Channel<dbus.Bus>, wishes: view std.sync.Shared<std.s
 priv fn follow_tray(bus: std.sync.Channel<dbus.Bus>, wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, bells: Bells) needs { std.os.EpollSys, std.sys.Net } fails { Problem, std.sync.ChannelClosed, dbus.Error } {
     let (awake, asleep) = (icon("bloodcam", AWAKE)?, icon("bloodcam-off", ASLEEP)?)
     let now = std.sync.Shared.with_mutex(wishes) { mut w => w.clone() }
-    let t = tray.open(bus.recv()?, "bloodcam", awake, entries(now.choices))?
+    let t = tray.open(bus.recv()?, "bloodcam", awake, entries(now))?
     defer t.close()
     let watched = watch([t.fd(), bells.tray])?
     // What the menu puts back.
@@ -38,17 +38,22 @@ priv fn follow_tray(bus: std.sync.Channel<dbus.Bus>, wishes: view std.sync.Share
     while !now.quit {
         if removes_background(now.choices) { behind = now.choices.background ?? behind }
         if removes_noise(now.choices) { noise = now.choices.noise ?? noise }
-        t.set_icon(if idle(now.choices) { asleep } else { awake })?
-        t.set_menu(entries(now.choices))?
+        let eye = if now.flow() == .Live { awake } else { asleep }
+        t.set_icon(if now.choices.microphone_off == .Some(true) { mark(eye) } else { eye.clone() })?
+        t.set_menu(entries(now))?
         sleep(watched, -1)
         hush(bells.tray)
         for e in t.read()? {
             let _ = change(wishes, bells) { mut w =>
                 match e {
                     .Clicked | .Called | .Chosen(OPEN) => w.open = true
+                    .Chosen(CAMERA) => w.choices.camera_off = .Some(w.choices.camera_off != .Some(true))
+                    .Chosen(FREEZE) => w.frozen = !w.frozen
                     .Chosen(BACKGROUND) => w.choices.background = .Some(if removes_background(w.choices) { .Off } else { behind })
+                    .Chosen(MICROPHONE) => w.choices.microphone_off = .Some(w.choices.microphone_off != .Some(true))
                     .Chosen(VOICE) => w.choices.noise = .Some(if removes_noise(w.choices) { .Off } else { noise })
-                    .Chosen(_) => w.quit = true
+                    .Chosen(QUIT) => w.quit = true
+                    .Chosen(_) => {}
                 }
             }
         }
@@ -62,23 +67,51 @@ priv fn removes_background(c: Choices) -> bool { c.background != .Some(.Off) }
 
 priv fn removes_noise(c: Choices) -> bool { (c.noise ?? NOISE) != .Off }
 
-/// Whether the camera and the microphone go through as they are.
-priv fn idle(c: Choices) -> bool { !removes_background(c) && !removes_noise(c) }
-
-/// The places of the entries of the menu. The last one is to quit.
+/// The places of the entries of the menu.
 priv const OPEN: u64 = 0
-priv const BACKGROUND: u64 = 1
-priv const VOICE: u64 = 2
+priv const CAMERA: u64 = 2
+priv const FREEZE: u64 = 3
+priv const BACKGROUND: u64 = 4
+priv const MICROPHONE: u64 = 6
+priv const VOICE: u64 = 7
+priv const QUIT: u64 = 9
 
-/// The first entry is for the desktops where a click on the icon opens the menu.
-priv fn entries(c: Choices) -> Vec<tray.Entry> {
+/// What is needed in the middle of a call, without looking for it. What is chosen slowly, as which picture is
+/// behind or how much noise is left, is one click away in the window. The first entry is for the desktops where
+/// a click on the icon opens the menu.
+priv fn entries(w: Wishes) -> Vec<tray.Entry> {
+    let c = w.choices
+    let (camera, microphone) = (w.flow() != .Off, c.microphone_off != .Some(true))
     [
         .Text("Open bloodcam")
-        .Check { text: "Remove the background", on: removes_background(c) }
-        .Check { text: "Remove the noise", on: removes_noise(c) }
+        .Separator
+        .Check { text: "Camera", on: camera, enabled: true }
+        .Check { text: "Freeze the picture", on: w.frozen, enabled: camera }
+        .Check { text: "Remove the background", on: removes_background(c), enabled: camera }
+        .Separator
+        .Check { text: "Microphone", on: microphone, enabled: true }
+        .Check { text: "Remove the noise", on: removes_noise(c), enabled: microphone }
         .Separator
         .Text("Quit")
     ]
+}
+
+/// `i` with a point in a corner, which says that the microphone is off: an eye cannot. It has no name, because
+/// no theme has it, and then the desktops take the picture.
+priv fn mark(i: tray.Icon) -> tray.Icon {
+    let out = tray.Icon { name: "", ..i.clone() }
+    let r = i.width.to_f32() / 5.0
+    let (x0, y0) = (i.width.to_f32() - r - 1.0, i.height.to_f32() - r - 1.0)
+    for y in 0..i.height {
+        for x in 0..i.width {
+            let (dx, dy) = (x.to_f32() - x0, y.to_f32() - y0)
+            let d = std.f32.sqrt(dx * dx + dy * dy)
+            // The edge is dark, for the point to be seen on any color.
+            let color: [u8; 4] = if d <= r - 1.5 { [0xff, 0xc1, 0x4d, 255] } else if d <= r + 0.5 { [0x1b, 0x1b, 0x1d, 255] } else { continue }
+            for k in 0u64..4 { out.pixels[(y.to_u64() * i.width.to_u64() + x.to_u64()) * 4 + k] = color[k] }
+        }
+    }
+    out
 }
 
 /// The picture is for the desktops that do not have `name` in their theme, as when the program is not

@@ -4,8 +4,8 @@ namespace tray
 @derive(Eq)
 pub enum Entry {
     Text { text: str }
-    /// With a check mark, which only the program changes.
-    Check { text: str, on: bool }
+    /// With a check mark, which only the program changes. It cannot be chosen while it is not `enabled`.
+    Check { text: str, on: bool, enabled: bool }
     Separator
 }
 
@@ -50,11 +50,12 @@ priv fn Entry.properties(e: Entry) -> dbus.Properties {
     // One `_` marks the letter of a shortcut.
     match e {
         .Text(text) => p.put("label", text.replace("_", "__"))
-        .Check { text, on } => {
+        .Check { text, on, enabled } => {
             p.put("label", text.replace("_", "__"))
             p.put("toggle-type", "checkmark")
             let state: i32 = if on { 1 } else { 0 }
             p.put("toggle-state", state)
+            p.put("enabled", enabled)
         }
         .Separator => p.put("type", "separator")
     }

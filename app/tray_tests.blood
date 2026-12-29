@@ -22,7 +22,7 @@ priv fn wishes_after(choices: Choices, places: [u64]) -> Wishes needs { std.sys.
     defer std.sys.Net.close_quiet(move desktop)
     std.sys.Net.send(desktop, std.bytes.of_str("OK 0\r\n"))?
     for place in places { send_click(desktop, place)? }
-    send_click(desktop, entries(choices).len() - 1)?
+    send_click(desktop, QUIT)?
 
     let wishes = std.sync.Shared.new_mutex(Wishes { choices: choices.clone() })
     defer std.sync.Shared.release_mutex(move wishes)
@@ -65,15 +65,45 @@ test "the menu puts back what the user had chosen, and leaves the rest" {
     }
 }
 
-priv fn marks_of(c: Choices) -> Vec<bool> { [e is .Check { on: true, .. } for e in entries(c) if e is .Check { .. }] }
+test "the camera, the microphone and the picture are turned off and on, each one alone" {
+    provide { std.sys.Host, std.os.EpollSys } {
+        let none = Choices {}
+        let dark = wishes_after(none, [CAMERA])?
+        assert dark.flow() == .Off && dark.choices.camera_off == .Some(true) && dark.choices.microphone_off is .None
+        assert wishes_after(none, [CAMERA, CAMERA])?.choices.camera_off == .Some(false)
+        assert wishes_after(none, [MICROPHONE])?.choices.microphone_off == .Some(true)
+        assert wishes_after(none, [MICROPHONE, MICROPHONE])?.choices.microphone_off == .Some(false)
+        assert wishes_after(none, [FREEZE])?.flow() == .Frozen
+        assert wishes_after(none, [FREEZE, FREEZE])?.flow() == .Live
+        // Off is more than frozen, and who turns it on again does not expect an old picture.
+        assert wishes_after(none, [FREEZE, CAMERA])?.flow() == .Off
+        assert wishes_after(none, [FREEZE, CAMERA, CAMERA])?.flow() == .Live
+        assert wishes_after(none, [CAMERA, FREEZE, CAMERA])?.flow() == .Live
+    }
+}
 
-test "the marks of the menu and the icon say what is on" {
-    assert marks_of(Choices {}) == [true, true]
-    assert marks_of(Choices { background: .Some(.Off) }) == [false, true]
-    assert marks_of(Choices { noise: .Some(.Off) }) == [true, false]
-    assert !idle(Choices { noise: .Some(.Off) }) && idle(Choices { noise: .Some(.Off), background: .Some(.Off) })
+/// The marks of the menu, and which entries cannot be chosen.
+priv fn marks_of(w: Wishes) -> (Vec<bool>, Vec<u64>) {
+    let all = entries(w)
+    ([e is .Check { on: true, .. } for e in all if e is .Check { .. }], [i for i in 0..all.len() if all[i] is .Check { enabled: false, .. }])
+}
+
+test "the marks of the menu say what is on, and what does nothing now cannot be chosen" {
+    assert marks_of(Wishes { choices: Choices {} }) == ([true, false, true, true, true], [])
+    assert marks_of(Wishes { choices: Choices { background: .Some(.Off), noise: .Some(.Off) }, frozen: true }) == ([true, true, false, true, false], [])
+    assert marks_of(Wishes { choices: Choices { camera_off: .Some(true) } }) == ([false, false, true, true, true], [FREEZE, BACKGROUND])
+    assert marks_of(Wishes { choices: Choices { microphone_off: .Some(true) } }) == ([true, false, true, false, true], [VOICE])
 }
 
 test "the pictures of the icon can be read" {
     for png in [AWAKE, ASLEEP] { assert icon("x", png)?.pixels.len() == 32 * 32 * 4 }
+}
+
+test "the point of the microphone is in a corner, and leaves the eye as it is" {
+    let eye = icon("x", AWAKE)?
+    let marked = mark(eye)
+    assert marked.name == "" && marked.pixels.len() == eye.pixels.len()
+    assert marked.pixels[0..32 * 16 * 4] == eye.pixels[0..32 * 16 * 4]
+    let at = (25 * 32 + 25) * 4
+    assert marked.pixels[at..at + 4] == [0xffu8, 0xc1, 0x4d, 255]
 }
