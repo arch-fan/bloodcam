@@ -1,0 +1,6 @@
+/// `tray`: the icon of a program in the system tray, with its menu.
+Package {
+    name: "tray"
+    caps: [.Env, .Net]
+    deps: [Dep { name: "dbus", caps: [.Env, .Net] }]
+}

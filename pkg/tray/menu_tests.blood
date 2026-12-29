@@ -1,0 +1,63 @@
+namespace tray
+
+priv fn a_menu() -> Vec<Entry> { [.Text("Open_it"), .Check { text: "Noise", on: true }, .Separator, .Text("Quit")] }
+
+priv fn a_call(member: str) -> dbus.Message { dbus.Message.call(dbus.Target { name: "", path: PATH, interface: MENU }, member) }
+
+/// What the desktop calls when the user chooses the entry with the number `id`.
+priv fn an_event(id: i32, what: str) -> dbus.Message {
+    let m = a_call("Event")
+    m.add(id)
+    m.add(what)
+    m
+}
+
+test "the number of an entry is its place, and any other number is none" {
+    let m = Menu { entries: a_menu() }
+    assert [m.chosen(an_event(id, "clicked"))? for id in 1i32..5] == [.Some(0), .Some(1), .Some(2), .Some(3)]
+    for id in [0i32, 5, -1, std.i32.MIN, std.i32.MAX] { assert m.chosen(an_event(id, "clicked"))? is .None }
+    assert m.chosen(an_event(1, "hovered"))? is .None
+    assert (try m.chosen(a_call("Event"))) is .Err(_)
+}
+
+test "a mark that changes is told alone, and the numbers stay" {
+    let m = Menu { entries: a_menu() }
+    assert m.replace(a_menu()) is .None
+    let other = a_menu()
+    other[1] = .Check { text: "Noise", on: false }
+    let .Some(told) = m.replace(other) else { fail std.NotFound {} }
+    assert told.member == "ItemsPropertiesUpdated" && told.signature == "a(ia{sv})a(ias)"
+    // The first entry of the list is the one with the number 2.
+    let r = std.bytes.Reader.new(told.body)
+    r.seek(8) ?? fail std.NotFound {}
+    assert dbus.read_number(mut r)? == 2
+    assert dbus.skip(mut std.bytes.Reader.new(told.body), told.signature, 0)? == 9
+    assert m.chosen(an_event(2, "clicked"))? == .Some(1)
+}
+
+test "a menu with another shape has other numbers, and a click on the old one does nothing" {
+    let m = Menu { entries: a_menu() }
+    let .Some(told) = m.replace([.Text("Open"), .Text("Quit")]) else { fail std.NotFound {} }
+    assert told.member == "LayoutUpdated"
+    for id in 1i32..5 { assert m.chosen(an_event(id, "clicked"))? is .None }
+    assert m.chosen(an_event(6, "clicked"))? == .Some(1)
+}
+
+test "the desktop gets the whole menu, or the entries that it asks for" {
+    let m = Menu { entries: a_menu() }
+    let all = m.answer(a_call("GetLayout"))?
+    assert all.signature == "u(ia{sv}av)"
+    let r = std.bytes.Reader.new(all.body)
+    let end = dbus.skip(mut r, all.signature, 0)?
+    assert dbus.skip(mut r, all.signature, end)? == all.signature.len() && r.pos() == all.body.len()
+    // One `_` would be the letter of a shortcut.
+    let text = std.text.from_utf8_lossy(all.body)
+    assert text.contains("Open__it") && text.contains("Quit") && text.contains("separator")
+
+    let some = a_call("GetGroupProperties")
+    let ids: Vec<i32> = [4, 9]
+    some.add(ids)
+    let text = std.text.from_utf8_lossy(m.answer(some)?.body)
+    assert text.contains("Quit") && !text.contains("Noise")
+    assert m.answer(a_call("Other"))?.kind == dbus.ERROR
+}

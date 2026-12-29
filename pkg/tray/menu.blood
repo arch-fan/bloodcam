@@ -1,0 +1,127 @@
+/// The menu of the icon: `com.canonical.dbusmenu`. The desktop draws it.
+namespace tray
+
+@derive(Eq)
+pub enum Entry {
+    Text { text: str }
+    /// With a check mark, which only the program changes.
+    Check { text: str, on: bool }
+    Separator
+}
+
+const MENU: str = "com.canonical.dbusmenu"
+
+struct Menu {
+    entries: Vec<Entry>
+    /// The number of the first entry. A desktop does not expect that a number becomes another kind of entry,
+    /// so a menu with another shape takes new ones.
+    first: i32 = 1
+    /// It changes with the shape.
+    revision: u32 = 1
+}
+
+/// An entry with its number, as the desktop reads it.
+@derive(dbus.Wire)
+struct Row { id: i32, properties: dbus.Properties }
+
+/// An entry with what is under it, which is nothing.
+@derive(dbus.Wire)
+priv struct Leaf { id: i32, properties: dbus.Properties, children: Vec<dbus.Any<bool>> }
+
+/// The menu itself is the entry 0.
+@derive(dbus.Wire)
+priv struct Root { id: i32, properties: dbus.Properties, children: Vec<dbus.Any<Leaf>> }
+
+/// The properties that an entry has no longer. There are none, but the desktop expects a list of them.
+@derive(dbus.Wire)
+priv struct Gone { id: i32, names: Vec<str> }
+
+/// What the desktop calls each kind.
+priv fn Entry.kind(e: Entry) -> str {
+    match e {
+        .Text(_) => "standard"
+        .Check { .. } => "checkmark"
+        .Separator => "separator"
+    }
+}
+
+priv fn Entry.properties(e: Entry) -> dbus.Properties {
+    let p = dbus.Properties.new()
+    // One `_` marks the letter of a shortcut.
+    match e {
+        .Text(text) => p.put("label", text.replace("_", "__"))
+        .Check { text, on } => {
+            p.put("label", text.replace("_", "__"))
+            p.put("toggle-type", "checkmark")
+            let state: i32 = if on { 1 } else { 0 }
+            p.put("toggle-state", state)
+        }
+        .Separator => p.put("type", "separator")
+    }
+    p
+}
+
+/// The entries whose place is one that `which` wants.
+priv fn Menu.rows(m: Menu, which: u64 -> bool) -> Vec<Row> {
+    let out: Vec<Row> = []
+    for i in 0..m.entries.len() { if which(i) { out.push(Row { id: m.first + i.to_i32(), properties: m.entries[i].properties() }) } }
+    out
+}
+
+/// Answers what the desktop asks of the menu.
+fn Menu.answer(m: Menu, call: dbus.Message) -> dbus.Message fails { dbus.Error } {
+    let r = std.bytes.Reader.new(call.body)
+    let out = call.reply()
+    match call.member {
+        "GetLayout" => {
+            let top = dbus.Properties.new()
+            top.put("children-display", "submenu")
+            let children: Vec<dbus.Any<Leaf>> = []
+            for row in move m.rows({ _ => true }) { children.push(dbus.Any { value: Leaf { id: row.id, properties: row.properties, children: [] } }) }
+            out.add(m.revision)
+            out.add(Root { id: 0, properties: top, children })
+        }
+        "GetGroupProperties" => {
+            let ids: Vec<i32> = []
+            let end = dbus.read_number(mut r)?.to_u64()
+            end += r.pos()
+            while r.pos() < end { ids.push(dbus.read_number(mut r)?.to_i32()) }
+            out.add(m.rows({ i => ids.contains(m.first + i.to_i32()) }))
+        }
+        // What is shown is always what there is.
+        "AboutToShow" => out.add(false)
+        _ => return call.refuse("UnknownMethod")
+    }
+    out
+}
+
+/// The place in the menu of the entry that the user chose, if `call` is about that.
+fn Menu.chosen(m: Menu, call: dbus.Message) -> Option<u64> fails { dbus.Error } {
+    let r = std.bytes.Reader.new(call.body)
+    let i = dbus.read_number(mut r)?.to_i32().to_i64() - m.first.to_i64()
+    if dbus.read_text(mut r)? != "clicked" || i < 0 || i >= m.entries.len().to_i64() { return .None }
+    .Some(i.to_u64())
+}
+
+/// Tells the desktop how some entries are now.
+fn Menu.changed(m: Menu, which: u64 -> bool) -> dbus.Message {
+    let out = dbus.Message.signal(PATH, MENU, "ItemsPropertiesUpdated")
+    out.add(m.rows(which))
+    let gone: Vec<Gone> = []
+    out.add(gone)
+    out
+}
+
+/// Takes other entries, and gives what the desktop has to know, if anything.
+fn Menu.replace(mut m: Menu, entries: Vec<Entry>) -> Option<dbus.Message> {
+    if entries == m.entries { return .None }
+    let old = std.mem.replace(mut m.entries, entries.clone())
+    if [e.kind() for e in old] == [e.kind() for e in entries] { return .Some(m.changed({ i => old[i] != entries[i] })) }
+    m.first += old.len().to_i32()
+    m.revision += 1
+    let out = dbus.Message.signal(PATH, MENU, "LayoutUpdated")
+    out.add(m.revision)
+    let top: i32 = 0
+    out.add(top)
+    .Some(out)
+}

@@ -1,0 +1,198 @@
+/// The icon of a program in the system tray: `org.kde.StatusNotifierItem`, which is what all desktops read.
+namespace tray
+
+/// Where the icon and its menu are, for the other programs.
+const PATH: str = "/StatusNotifierItem"
+
+priv const ITEM: str = "org.kde.StatusNotifierItem"
+
+/// Who knows all icons and tells of them to those that draw them.
+priv const WATCHER: str = "org.kde.StatusNotifierWatcher"
+priv const WATCHER_PATH: str = "/StatusNotifierWatcher"
+
+@derive(Eq)
+pub struct Icon {
+    /// In the theme of the desktop. It goes before the picture.
+    pub name: str
+    pub width: u32
+    pub height: u32
+    /// Red, green, blue and alpha of each pixel.
+    pub pixels: Vec<u8>
+}
+
+/// Whether every pixel is there. Not every desktop looks at that before it reads them.
+priv fn Icon.is_whole(i: Icon) -> bool { i.pixels.len() == i.width.to_u64() * i.height.to_u64() * 4 }
+
+@derive(Copy, Eq)
+pub enum Event {
+    /// The icon was clicked.
+    Clicked
+    /// The entry of the menu that has this place.
+    Chosen { entry: u64 }
+    /// The program was started again, or the desktop asked for it: it has to show itself.
+    Called
+}
+
+pub linear struct Tray {
+    priv bus: dbus.Bus
+    priv title: str
+    priv icon: Icon
+    priv menu: Menu
+    /// Whether somebody draws the icon.
+    priv shown: bool
+    /// Whether the watcher took the icon.
+    priv taken: bool
+    /// The number of the last question to the watcher.
+    priv asked: u32
+}
+
+/// Puts an icon in the tray, now or when there is one. It does not wait: when [[Tray.fd]] can be read,
+/// [[Tray.read]] says what there is. The desktop also knows the program by `title`.
+pub fn open(move bus: dbus.Bus, title: str, icon: Icon, menu: Vec<Entry>) -> Tray needs { std.sys.Net } fails { dbus.Error }
+    requires icon.is_whole()
+{
+    let t = Tray { bus: move bus, title: title.clone(), icon: icon.clone(), menu: Menu { entries: menu.clone() }, shown: false, taken: false, asked: 0 }
+    errdefer t.close()
+    t.bus.listen("type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0='$WATCHER'")?
+    for member in ["StatusNotifierHostRegistered", "StatusNotifierHostUnregistered"] { t.bus.listen("type='signal',sender='$WATCHER',member='$member'")? }
+    t.register()?
+    t
+}
+
+/// What can be read when there is something new.
+pub fn Tray.fd(t: Tray) -> i32 { t.bus.fd() }
+
+/// Whether the icon can be seen, for sure: the watcher took it and said that somebody draws them, as far as is
+/// known after the last [[Tray.read]].
+pub fn Tray.shown(t: Tray) -> bool { t.shown }
+
+pub fn Tray.close(move t: Tray) needs { std.sys.Net } {
+    let Tray { bus, .. } = move t
+    bus.close()
+}
+
+/// Changes the icon. The same one again costs nothing.
+pub fn Tray.set_icon(mut t: Tray, icon: Icon) needs { std.sys.Net } fails { dbus.Error }
+    requires icon.is_whole()
+{
+    if icon == t.icon { return }
+    t.icon = icon.clone()
+    let _ = t.bus.send(dbus.Message.signal(PATH, ITEM, "NewIcon"))?
+}
+
+/// Changes the menu. The same one again costs nothing.
+pub fn Tray.set_menu(mut t: Tray, menu: Vec<Entry>) needs { std.sys.Net } fails { dbus.Error } {
+    if t.menu.replace(menu) is .Some(m) { let _ = t.bus.send(m)? }
+}
+
+/// Takes what has come, and answers the desktop. After an error the only thing to do is to close.
+pub fn Tray.read(mut t: Tray) -> Vec<Event> needs { std.sys.Net } fails { dbus.Error } {
+    let out: Vec<Event> = []
+    while t.bus.read()? is .Some(m) {
+        match m.kind {
+            dbus.CALL => {
+                let before = out.len()
+                let answer = t.answer(m, mut out) catch { dbus.Error { .. } => m.refuse("InvalidArgs") }
+                if !m.quiet { let _ = t.bus.send(answer)? }
+                // Some desktops change the check mark at once, and only the program knows how it is.
+                if out.len() > before && out[before] is .Chosen(entry) { let _ = t.bus.send(t.menu.changed({ i => i == entry }))? }
+            }
+            dbus.SIGNAL => t.look(m)?
+            _ => if m.reply_to == t.asked { t.hear(m)? }
+        }
+    }
+    out
+}
+
+priv fn Tray.answer(t: Tray, m: dbus.Message, mut events: Vec<Event>) -> dbus.Message fails { dbus.Error } {
+    if m.interface == dbus.PROPERTIES { return m.show({ interface, mut p => t.describe(interface, mut p) })? }
+    if m.interface == MENU && m.member != "Event" { return t.menu.answer(m)? }
+    if m.interface == MENU {
+        if t.menu.chosen(m)? is .Some(entry) { events.push(.Chosen { entry }) }
+    } else if m.interface == ITEM && m.member == "Activate" {
+        events.push(.Clicked)
+    } else if m.interface == dbus.APPLICATION && m.member == "Activate" {
+        events.push(.Called)
+    } else {
+        return m.refuse("UnknownMethod")
+    }
+    m.reply()
+}
+
+/// The picture as the desktop reads it: alpha goes first.
+@derive(dbus.Wire)
+priv struct Picture { width: i32, height: i32, pixels: Vec<u8> }
+
+priv fn Icon.picture(i: Icon) -> Picture {
+    let pixels: Vec<u8> = []
+    for at in 0..i.pixels.len() / 4 {
+        pixels.push(i.pixels[at * 4 + 3])
+        for channel in 0..3 { pixels.push(i.pixels[at * 4 + channel]) }
+    }
+    Picture { width: i.width.to_i32(), height: i.height.to_i32(), pixels }
+}
+
+priv fn Tray.describe(t: Tray, interface: str, mut p: dbus.Properties) {
+    if interface == MENU {
+        // From 3 on, a desktop sends several events in one call.
+        let version: u32 = 2
+        p.put("Version", version)
+    }
+    if interface == ITEM {
+        p.put("Category", "ApplicationStatus")
+        p.put("Id", t.title)
+        p.put("Title", t.title)
+        p.put("Status", "Active")
+        p.put("IconName", t.icon.name)
+        let pictures: Vec<Picture> = [t.icon.picture()]
+        p.put("IconPixmap", pictures)
+        p.put("Menu", dbus.Path { text: PATH })
+        // Without this, some desktops open the menu when the icon is clicked.
+        p.put("ItemIsMenu", false)
+    }
+}
+
+/// Gives the icon to the watcher.
+priv fn Tray.register(mut t: Tray) needs { std.sys.Net } fails { dbus.Error } {
+    t.taken = false
+    let m = dbus.Message.call(dbus.Target { name: WATCHER, path: WATCHER_PATH, interface: WATCHER }, "RegisterStatusNotifierItem")
+    m.add(PATH)
+    t.asked = t.bus.send(m)?
+}
+
+/// The watcher answered: first whether it takes the icon, and then whether somebody draws them.
+priv fn Tray.hear(mut t: Tray, m: dbus.Message) needs { std.sys.Net } fails { dbus.Error } {
+    if m.kind == dbus.ERROR {
+        t.shown = false
+    } else if t.taken {
+        t.shown = (try drawn(m)) is .Ok(true)
+    } else {
+        t.taken = true
+        let question = dbus.Message.call(dbus.Target { name: WATCHER, path: WATCHER_PATH, interface: dbus.PROPERTIES }, "Get")
+        question.add(WATCHER)
+        question.add("IsStatusNotifierHostRegistered")
+        t.asked = t.bus.send(question)?
+    }
+}
+
+priv fn drawn(m: dbus.Message) -> bool fails { dbus.Error } {
+    let r = std.bytes.Reader.new(m.body)
+    dbus.read_signature(mut r)? == "b" && dbus.read_number(mut r)? == 1
+}
+
+/// The watcher came, went, or says that who draws the icons did. One that comes has to be given the icon again.
+priv fn Tray.look(mut t: Tray, m: dbus.Message) needs { std.sys.Net } fails { dbus.Error } {
+    if m.member == "NameOwnerChanged" && (try owner(m)) is .Ok("") {
+        t.shown = false
+        t.asked = 0
+    } else if m.member != "NameAcquired" {
+        t.register()?
+    }
+}
+
+/// Who has the name now.
+priv fn owner(m: dbus.Message) -> str fails { dbus.Error } {
+    let r = std.bytes.Reader.new(m.body)
+    let (_, _) = (dbus.read_text(mut r)?, dbus.read_text(mut r)?)
+    dbus.read_text(mut r)?
+}
