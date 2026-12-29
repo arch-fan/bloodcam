@@ -87,9 +87,9 @@ sudo modprobe v4l2loopback video_nr=60 card_label=Bloodcam exclusive_caps=1
 
 The second one needs WirePlumber 0.5 or later. With an older one, choose **Bloodcam** as the microphone too.
 
-You can close the window: Bloodcam goes on in the tray. A click on its icon opens the window again. Its menu
-turns the camera and the microphone on and off, freezes the picture, and turns the background and the noise
-removal on and off. The eye of the icon is closed while the others do not see you live, and an amber point is
+You can close the window: Bloodcam goes on in the tray. A click on its icon opens the window again, and in GNOME a
+double click. Its menu turns the camera and the microphone on and off, freezes the picture, and turns the background
+and the noise removal on and off. The eye of the icon is closed while the others do not see you live, and an amber point is
 there while they do not hear you. If your desktop has no tray, Bloodcam goes on too: open it again from your
 applications. GNOME needs an [extension](https://extensions.gnome.org/extension/615/appindicator-support/) to have one.
 
@@ -115,8 +115,7 @@ What you choose in the window is kept. If you prefer to write it, there is a
 ## If something does not work
 
 The program is new. It has been run on NixOS, on a laptop with an Intel GPU, and on Fedora in a virtual machine. AMD
-GPUs, arm64, other distributions and the trays of KDE and GNOME are not tried yet: see
-[all the limits](docs/models.md#limits).
+GPUs, arm64 and other distributions are not tried yet: see [all the limits](docs/models.md#limits).
 
 Open an [issue](https://github.com/arch-fan/bloodcam/issues) with what `bloodcam bench` prints. It says which
 processor, kernel, GPU and drivers you have, and nothing else of you.

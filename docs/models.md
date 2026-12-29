@@ -75,7 +75,6 @@ Nobody has tried these yet, so they may work or not:
 - Distributions that are not NixOS or Fedora. There, programs of Nix often need
   [nixGL](https://github.com/nix-community/nixGL) to find the driver of the GPU.
 - The GPU and the NPU on Fedora, which has only been tried in a virtual machine, without them.
-- The trays of KDE and GNOME.
 - A real camera that only gives MJPEG. A simulated one works.
 
 It has been run on a laptop with an Intel GPU and NPU. On an NVIDIA RTX 3060 it has been measured, without a
