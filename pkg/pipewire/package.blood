@@ -1,0 +1,9 @@
+/// `pipewire`: the microphones of this computer, and a virtual one with the sound of one of them.
+Package {
+    name: "pipewire"
+    caps: []
+    ffi: Ffi {
+        symbols: ["bloodcam_pipewire_*"]
+        linux: Link { c_sources: ["pipewire.c"], c_flags: ["-O2"], libs: ["pipewire-0.3", "dbus-1"] }
+    }
+}
