@@ -151,6 +151,7 @@ priv fn draw_card(p: Panel, mut v: ui.View<Msg>, camera: bool, body: |mut ui.Vie
         if p.page == .Daily {
             let s = if camera { p.camera_state() } else { p.microphone_state() }
             look.state(mut v, "state", s.tone, s.word, s.line, s.starts)
+            if camera { draw_making(p, mut v) }
         }
         look.ready(mut v, "controls", p.works(camera)) { mut v => body(mut v) }
         if camera && p.page == .Daily && warning != "" { look.notice(mut v, "warning", .Care, sentence(warning)) }
@@ -180,7 +181,7 @@ fn Panel.camera_state(p: Panel) -> State {
     if p.is_off() { return State { tone: .Calm, word: "Off", line: "The other programs get a dark picture." } }
     if p.frozen { return State { tone: .Care, word: "Frozen", line: if p.picture.is_none() { "The other programs get a dark picture." } else { "The other programs go on with this picture." } } }
     if !r.live { return State { tone: .Calm, word: "Starting", line: "One moment. Some cameras need 20 seconds.", starts: true } }
-    let .Some(path) = r.output else { return State { tone: .Care, word: "Only you see it", line: "Your calls cannot see it yet: this computer has no virtual camera." } }
+    let .Some(path) = r.output else { return State { tone: .Care, word: "Only you see it", line: if p.fedora { "Your calls cannot see it yet." } else { "Your calls cannot see it yet: this computer has no virtual camera." } } }
     let name = if p.devices.find({ d => d.path == path }) is .Some(d) { d.name } else { path }
     State { tone: .Good, word: "Ready", line: "In your calls, choose the camera “$name”." }
 }
@@ -254,6 +255,36 @@ priv fn draw_microphone(p: Panel, mut v: ui.View<Msg>) {
         })
         draw_missing(p, mut v, model_of(noise))
     }
+}
+
+/// The virtual camera, when there is none and this program can add it.
+priv fn draw_making(p: Panel, mut v: ui.View<Msg>) {
+    let now = p.errands.camera
+    if !p.report.output.is_none() { return }
+    let busy = now is .Doing { step } && step < STEPS.len()
+    // Without a picture nobody knows whether there is one.
+    if !busy && (!p.fedora || p.report.camera == "") { return }
+    match now {
+        .Idle => look.notice(mut v, "make", .Care, "Your calls need a virtual camera. Fedora asks for your password, and it takes some minutes. It is only done once.", .Some(("Add the virtual camera", Msg.Do { errand: .Camera })))
+        .Failed { why } => look.notice(mut v, "make", .Bad, why, .Some(("Try again", Msg.Do { errand: .Camera })))
+        .Doing { step } => {
+            look.steps(mut v, "making", STEPS, step)
+            if busy { look.hint(mut v, "long", "This can take some minutes. You can go on with other things.") }
+        }
+        .Restart { code } => draw_restart(mut v, code)
+    }
+}
+
+/// What the person has to do when Secure Boot does not let the driver in, with the words of the blue screen.
+priv fn draw_restart(mut v: ui.View<Msg>, code: str) {
+    look.notice(mut v, "restart", .Care, "One more step: restart the computer. It only lets in the drivers that you accept (Secure Boot), and it asks you on a blue screen. Take a photo of these steps, because you will not see this window there.")
+    look.hint(mut v, "1", "1. Restart the computer. The blue screen says “Press any key to perform MOK management”: press one before 10 seconds.", look.INK)
+    look.hint(mut v, "2", "2. With the arrows and Enter, choose “Enroll MOK”, then “Continue”, and then “Yes”.", look.INK)
+    look.hint(mut v, "3", "3. It asks for a password. Write this and press Enter. Nothing is seen while you write.", look.INK)
+    look.heading(mut v, "code", code, 21.0)
+    look.hint(mut v, "4", "4. Choose “Reboot”. The virtual camera will be there when you come back.", look.INK)
+    look.hint(mut v, "missed", "If the blue screen went away before the end, come back here and try again.")
+    look.button(mut v, "again", "Try again", Msg.Do { errand: .Camera })
 }
 
 /// The model `file`, when it is missing: how to have it, or how its download goes.

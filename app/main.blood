@@ -162,7 +162,13 @@ fn start(options: Choices, no_window: bool) needs { rvm.Native, v4l2.Native, pip
             show_icon(bus, all, bells)
             std.sync.Shared.release_mutex(move all)
         }
-        let errand = fork {
+        let one = fork {
+            let (all, mine) = (wishes.share(), errands.share())
+            run_errands(asked, home, mine, all, bells)
+            std.sync.Shared.release_mutex(move mine)
+            std.sync.Shared.release_mutex(move all)
+        }
+        let other = fork {
             let (all, mine) = (wishes.share(), errands.share())
             run_errands(asked, home, mine, all, bells)
             std.sync.Shared.release_mutex(move mine)
@@ -183,7 +189,8 @@ fn start(options: Choices, no_window: bool) needs { rvm.Native, v4l2.Native, pip
         camera.join_ok()
         ask.close()
         librarian.join_ok()
-        errand.join_ok()
+        one.join_ok()
+        other.join_ok()
     }
     if trouble is .Some(p) { fail p }
 }

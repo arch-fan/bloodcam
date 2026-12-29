@@ -23,8 +23,10 @@ struct Wishes {
     icon: bool = false
     /// Whether there is no D-Bus, and then nobody can ask for the window. The tray says it when it loses it.
     alone: bool = false
-    /// One more each time that a model comes, for who missed it to look for it again.
+    /// One more each time that a model comes, and each time that a virtual camera is made, for who missed it to
+    /// look for it again.
     models: u64 = 0
+    cameras: u64 = 0
 }
 
 /// What the others get of the camera.

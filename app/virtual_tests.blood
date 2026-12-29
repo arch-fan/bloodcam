@@ -1,0 +1,20 @@
+namespace bloodcam
+
+/// The words are those of `packaging/fedora/add-camera`.
+test "each word of the program of root is a step or a sentence of its own" {
+    let failed: Set<str> = Set.new()
+    for word in ["network", "install", "driver", "system", "camera"] {
+        let .Failed { why } = read_making("failed $word") else { fail std.NotFound {} }
+        assert failed.insert(why)
+    }
+    let steps = [read_making("doing $word") for word in ["tools", "driver", "camera"]]
+    for i in 0..steps.len() { assert steps[i] == Making.Doing { step: i + 1 } }
+    assert STEPS.len() == steps.len() + 1
+    assert read_making("restart 12345678\n") == Making.Restart { code: "12345678" }
+    for line in ["ready", "", "anything else"] { assert read_making(line) == .Idle }
+}
+
+test "without the password nothing is made, and an end without words is not a camera" {
+    assert explain_end(.Code { code: 0 }) == Making.Doing { step: STEPS.len() }
+    for end in [std.sys.Exit.Code { code: 126 }, .Code { code: 127 }, .Code { code: 1 }, .Signal { number: 9 }, .Unknown] { assert explain_end(end) is .Failed { .. } }
+}

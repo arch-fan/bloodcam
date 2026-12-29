@@ -76,6 +76,8 @@ struct Panel {
     models: Vec<str> = []
     missing: Vec<Model> = []
     errands: Errands = Errands {}
+    /// Whether it is the package of Fedora, which can add a virtual camera.
+    fedora: bool = false
     /// How the gallery shows each picture. There is no image for those that cannot be read.
     thumbnails: Map<str, ui.ImageId> = Map.new()
     /// Whether one more is being read.
@@ -281,7 +283,7 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
     // What this window and the others had the last time that they told each other.
     let agreed = choices.clone()
     // Nobody rings for what was already on the boards.
-    let p = Panel { choices, gallery: pictures.clone(), trouble: lost, todo: Todo { look: true } }
+    let p = Panel { choices, gallery: pictures.clone(), trouble: lost, fedora: std.sys.Fs.exists(ADD_CAMERA) ?? false, todo: Todo { look: true } }
     p.find_models(places)
     let came: u64 = 0
     std.sync.Shared.with_mutex(board) { mut b =>

@@ -1,23 +1,27 @@
-/// What the window asks for that takes minutes: a model that is missing. It goes on by itself, also when the window is
-/// closed, and says here how it goes.
+/// What the window asks for that takes minutes: a model that is missing, and a virtual camera. Each one goes on
+/// by itself, also when the window is closed, and says here how it goes.
 namespace bloodcam
 
 @derive(Eq)
 enum Errand {
+    Camera
     Model { file: str }
 }
 
 @derive(Eq)
 struct Errands {
+    camera: Making = .Idle
     download: Download = Download {}
     /// The program ends.
     quit: bool = false
 }
 
-/// Does what it is asked for until nobody can ask. The models go to `folder`.
+/// Does what it is asked for until nobody can ask. The models go to `folder`. It is for two threads, so that the
+/// camera does not wait for a model.
 fn run_errands(asked: std.sync.Channel<Errand>, folder: str, errands: view std.sync.Shared<std.sync.Mutex<Errands>>, wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, bells: Bells) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.os.EpollSys } {
     loop {
         match asked.recv() catch { std.sync.ChannelClosed { .. } => return } {
+            .Camera => make_camera(errands, wishes, bells)
             .Model { file } => bring_model(file, folder, errands, wishes, bells)
         }
     }
@@ -44,10 +48,12 @@ fn Panel.missing_model(p: Panel) -> str {
 fn Panel.send(mut p: Panel, errand: Errand, ask: std.sync.Sink<Errand>, errands: view std.sync.Shared<std.sync.Mutex<Errands>>) {
     let free = std.sync.Shared.with_mutex(errands) { mut e =>
         let free = match errand {
+            .Camera => !(e.camera is .Doing { .. })
             .Model { .. } => !e.download.going
         }
         if free {
             match errand {
+                .Camera => e.camera = Making.Doing { step: 0 }
                 .Model { file } => e.download = Download { file: file.clone(), going: true }
             }
         }

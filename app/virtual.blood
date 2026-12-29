@@ -1,0 +1,98 @@
+/// Makes the virtual camera on Fedora. Only root can, so a small program of the package does it, once Polkit
+/// has asked for the password. It says how it goes with words, and here they become sentences.
+///
+/// The package of Fedora brings that program, and no other one does: on NixOS its module makes the camera.
+namespace bloodcam
+
+const ADD_CAMERA: str = "/usr/libexec/bloodcam/add-camera"
+
+/// How it goes.
+@derive(Eq)
+enum Making {
+    /// Nobody has asked for it.
+    Idle
+    /// Which of [[STEPS]] it does now. After the last one the worker looks for the new camera.
+    Doing { step: u64 }
+    Failed { why: str }
+    /// Secure Boot does not let the driver in until the person accepts it in the next start, with this code.
+    Restart { code: str }
+}
+
+const STEPS: [str; 4] = ["Ask for your password", "Download what it needs, about 160 MB", "Get the driver ready for this computer", "Turn the virtual camera on"]
+
+/// What a line of [[ADD_CAMERA]] means, or nothing for `ready`. See `packaging/fedora/add-camera` for the words.
+fn read_making(line: str) -> Making {
+    let words = line.trim().split(" ")
+    let second = words.get_cloned(1) ?? ""
+    match words[0] {
+        "doing" => Making.Doing { step: match second {
+            "tools" => 1
+            "driver" => 2
+            _ => 3
+        } }
+        "restart" => Making.Restart { code: second }
+        "failed" => Making.Failed { why: match second {
+            "network" => "What the camera needs could not be downloaded. Look at your network and try again."
+            "install" => "Fedora could not install the driver. It may be installing something else: try again in a few minutes."
+            "driver" => "There is no driver yet for the version of Linux that this computer runs. Install the updates of Fedora, restart, and try again."
+            "system" => "This edition of Fedora does not let programs add a driver, so there can be no virtual camera."
+            _ => "The driver is there, but the camera did not start. Restart the computer and open Bloodcam again."
+        } }
+        _ => .Idle
+    }
+}
+
+/// What it means that [[ADD_CAMERA]] ended with `end` when its last words were not an end.
+priv fn explain_end(end: std.sys.Exit) -> Making {
+    match end {
+        .Code { code: 0 } => Making.Doing { step: STEPS.len() }
+        .Code { code: 126 } => Making.Failed { why: "It needs your password, and it was not given. Nothing has changed." }
+        .Code { code: 127 } => Making.Failed { why: "Your user is not allowed to add a camera to this computer. Nothing has changed." }
+        _ => Making.Failed { why: "It stopped before the end. Try again." }
+    }
+}
+
+priv fn say_making(errands: view std.sync.Shared<std.sync.Mutex<Errands>>, bells: Bells, now: Making) needs { std.os.EpollSys } {
+    std.sync.Shared.with_mutex(errands) { mut e => e.camera = now.clone() }
+    ring(bells.window)
+}
+
+/// Makes the virtual camera, and says in `errands` how it goes. If the user quits meanwhile, the program of
+/// root goes on to its end.
+fn make_camera(errands: view std.sync.Shared<std.sync.Mutex<Errands>>, wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, bells: Bells) needs { std.sys.Process, std.os.EpollSys } {
+    let c = std.sys.command("pkexec")
+    c.args = [ADD_CAMERA.clone()]
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true }) catch {
+        std.sys.IoError { .. } => {
+            say_making(errands, bells, Making.Failed { why: "This desktop has nothing to ask for your password." })
+            return
+        }
+    }
+    let (said, last, read): (std.bytes.Bytes, Making, u64) = (std.bytes.Bytes.new(), .Idle, 0)
+    loop {
+        let some = child.read_stdout_within(mut said, 500_000_000) catch { e => if e.kind == .TimedOut { 1 } else { 0 } }
+        if some == 0 { break }
+        if std.sync.Shared.with_mutex(errands, { mut e => e.quit }) {
+            match move child.detach() {
+                .Ok(_) => {}
+                .Err(e) => {
+                    let std.sys.IoDetachError { child: left, .. } = e
+                    left.abort()
+                }
+            }
+            return
+        }
+        // Only whole lines.
+        let lines = std.text.from_utf8_lossy(said.view_of()).split("\n")
+        while read + 1 < lines.len() {
+            last = read_making(lines[read])
+            read += 1
+            if last is .Doing { .. } { say_making(errands, bells, last) }
+        }
+    }
+    let end = child.wait() catch { std.sys.IoError { .. } => .Unknown }
+    let now = if last is .Failed { .. } || last is .Restart { .. } { last } else { explain_end(end) }
+    say_making(errands, bells, now)
+    // Who had no virtual camera looks for it again.
+    if now is .Doing { .. } { let _ = change(wishes, bells) { mut w => w.cameras += 1 } }
+}

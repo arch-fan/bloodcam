@@ -50,6 +50,8 @@ struct Place {
     camera: Option<str>
     mode: Option<str>
     output: Option<str>
+    /// How many virtual cameras have been made.
+    made: u64
 }
 
 /// What needs another [[Scene]] when it changes. The camera stays open, because some need 20 seconds to
@@ -103,7 +105,7 @@ struct Stage {
     priv trouble: str = ""
 }
 
-fn place_of(w: Wishes) -> Place { Place { camera: w.choices.camera.clone(), mode: w.choices.mode.clone(), output: w.choices.output.clone() } }
+fn place_of(w: Wishes) -> Place { Place { camera: w.choices.camera.clone(), mode: w.choices.mode.clone(), output: w.choices.output.clone(), made: w.cameras } }
 
 fn eye_of(w: Wishes) -> Eye { Eye { framing: w.choices.framing ?? .Auto, model: w.choices.model.clone(), engine: w.choices.engine.clone(), came: w.models } }
 
