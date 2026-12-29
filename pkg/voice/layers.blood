@@ -100,9 +100,17 @@ priv fn step(m: onnx.Model, along: str, mix: str, step: u64) -> Separable fails 
     Separable { firs: [by_bin(giving(m, along, 3, 64)?.of)], step: step, mix: mixer(giving(m, mix, 64, 64)?) }
 }
 
-/// The FIR. `x` has the bins between two rows of zeros, and `y` has no such rows.
-fn Separable.along(l: Separable, x: [f32], mut y: [f32]) {
-    for k in 0..l.firs.len() { fir(l.firs[k], x, l.step, mut y, l.firs.len(), k) }
+/// `x` has the bins between two rows of zeros, and `y` has no such rows. It goes a few rows at a time, so that what the FIR
+/// give is still in the nearest memory when the mixer reads it.
+fn Separable.run(l: Separable, x: [f32], mut work: Work, mut y: [f32]) {
+    let (every, rows, first) = (l.firs.len(), y.len() / 64, 0u64)
+    while first < rows {
+        let some = std.num.min(24, rows - first)
+        let (from, to) = (first / every * l.step, (first + some) / every * l.step + 2)
+        for k in 0..every { fir(l.firs[k], x[from * 64..to * 64], l.step, mut work.a[0..some * 64], every, k) }
+        l.mix.run(work.a[0..some * 64], mut work.whole, mut y[first * 64..(first + some) * 64])
+        first += some
+    }
 }
 
 /// The convolutions at the start of a network.
@@ -130,9 +138,9 @@ fn Encoder.run(mut e: Encoder, x: [f32], mut work: Work) {
     let n = e.found[0].len()
     e.front.run(x, mut work, mut e.found[0][64..n - 64])
     for k in 0..e.steps.len() {
-        let n = e.found[k + 1].len() - 128
-        e.steps[k].along(e.found[k], mut work.a[0..n])
-        e.steps[k].mix.run(work.a[0..n], mut work.whole, mut e.found[k + 1][64..64 + n])
+        let y = std.mem.take(mut e.found[k + 1])
+        e.steps[k].run(e.found[k], mut work, mut y[64..y.len() - 64])
+        e.found[k + 1] = move y
     }
 }
 
@@ -206,14 +214,15 @@ fn GainsDecoder.run(mut d: GainsDecoder, x: [f32], found: [Vec<f32>], mut work: 
         let to = d.rows[k].len() - 64
         add_scaled(d.short[k].of, d.short[k].bias, found[found.len() - 1 - k][64..to], mut d.rows[k][64..to])
         if k < d.wider.len() {
-            let n = d.rows[k + 1].len() - 128
-            d.wider[k].along(d.rows[k], mut work.a[0..n])
-            d.wider[k].mix.run(work.a[0..n], mut work.whole, mut d.rows[k + 1][64..64 + n])
+            let y = std.mem.take(mut d.rows[k + 1])
+            d.wider[k].run(d.rows[k], mut work, mut y[64..y.len() - 64])
+            d.rows[k + 1] = move y
         }
     }
-    let n = d.gains.len() * 64
-    fir(d.last.of, d.rows[d.wider.len()], 1, mut work.a[0..n], 1, 0)
-    totals(work.a[0..n], mut d.gains)
+    for i in 0..d.gains.len() / 16 {
+        fir(d.last.of, d.rows[d.wider.len()][i * 1024..i * 1024 + 1152], 1, mut work.a[0..1024], 1, 0)
+        totals(work.a[0..1024], mut d.gains[i * 16..i * 16 + 16])
+    }
     for i in 0..d.gains.len() { d.gains[i] += d.last.bias[0] }
     sigmoid(mut d.gains)
 }
