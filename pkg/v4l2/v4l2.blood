@@ -76,6 +76,8 @@ pub struct Output {
     priv path: str
     priv bytes: u64
     priv colors: Colors
+    /// Its frames in a second.
+    priv rate: u32
     /// Whether the driver says who looks.
     priv tells: bool
 }
@@ -333,11 +335,17 @@ pub fn Output.open(path: str, mode: Mode, colors: Colors) -> Output needs { Nati
     if f.pixels != NV12 || f.width != mode.width || f.height != mode.height {
         fail Error { doing: "starting $path", message: "it does not take ${mode.width}x${mode.height} in NV12: is another program using it with another size?" }
     }
-    let r = Rate { kind: OUTPUT, numerator: mode.numerator, denominator: mode.denominator }
-    let _ = Native.rate(fd, both_ways<Rate>(22), mut r) catch { std.os.Errno { .. } => 0 }
+    let rate = std.num.max(1, (mode.fps() + 0.5).to_u32())
+    say_rate(fd, rate)
     let s = Subscription { kind: LOOKERS, flags: SEND_INITIAL }
     let answer = Native.subscribe(fd, write_only<Subscription>(90), mut s) catch { std.os.Errno { .. } => -1 }
-    Output { fd, path: path.clone(), bytes: bytes.to_u64(), colors, tells: answer == 0 }
+    Output { fd, path: path.clone(), bytes: bytes.to_u64(), colors, rate, tells: answer == 0 }
+}
+
+/// Firefox takes a camera of PipeWire only when its rate is a whole number, written as N/1.
+priv fn say_rate(fd: i32, rate: u32) needs { Native } {
+    let r = Rate { kind: OUTPUT, numerator: 1, denominator: rate }
+    let _ = Native.rate(fd, both_ways<Rate>(22), mut r) catch { std.os.Errno { .. } => 0 }
 }
 
 pub fn Output.path(o: Output) -> str { o.path.clone() }
@@ -367,6 +375,8 @@ pub fn Output.news(o: Output) -> Option<bool> needs { Native } {
         let _ = Native.event(o.fd, read_only<Event>(89), mut e) catch { std.os.Errno { .. } => return out }
         if e.kind == LOOKERS { out = .Some(e.count > 0) }
     }
+    // Chrome writes it as 300000/10000, and it stays so for those that come later.
+    if out is .Some(_) { say_rate(o.fd, o.rate) }
     out
 }
 
