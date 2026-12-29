@@ -13,19 +13,28 @@ fn is_usable(m: v4l2.Mode) -> bool { m.width % 4 == 0 && m.height % 2 == 0 && m.
 /// While this program writes to it, it looks like any other camera.
 fn is_ours(d: v4l2.Device) -> bool { d.name.lower() == "bloodcam" }
 
-fn cameras(all: [v4l2.Device]) -> Vec<u64> { [i for i in 0..all.len() if !all[i].output && !is_ours(all[i]) && all[i].modes.any { m => is_usable(m) }] }
+/// The real cameras that can be used, and after them those that other programs leave no room to look at.
+fn cameras(all: [v4l2.Device]) -> Vec<u64> {
+    let found = [i for i in 0..all.len() if !all[i].output && !is_ours(all[i]) && all[i].modes.any { m => is_usable(m) }]
+    for i in 0..all.len() { if all[i].is_busy() && !is_ours(all[i]) { found.push(i) } }
+    found
+}
 
 priv fn is_called(d: v4l2.Device, wanted: str) -> bool { d.path == wanted || d.name.lower().contains(wanted.lower()) }
 
-/// The camera whose path is `wanted` or whose name contains it. Without one, the first one.
-fn pick_camera(all: [v4l2.Device], wanted: Option<str>) -> u64 fails { Problem } {
+/// The one of [[cameras]] whose path is `wanted` or whose name contains it. Without one, the first one.
+fn find_camera(all: [v4l2.Device], wanted: Option<str>) -> Option<u64> {
     let found = cameras(all)
     let name = wanted ?? ""
-    for i in found { if is_called(all[i], name) { return i } }
-    // It is there, so no other camera takes its place.
-    for d in all { if d.problem != "" && !is_ours(d) && is_called(d, name) { fail problem("${d.name}: ${d.problem}") } }
-    if found.is_empty() { fail problem("there is no camera that gives NV12, I420, YUYV or MJPEG") }
-    found[0]
+    for i in found { if is_called(all[i], name) { return .Some(i) } }
+    if found.is_empty() { .None } else { .Some(found[0]) }
+}
+
+/// The same, if it can be used now. No other camera takes the place of one that is in use.
+fn pick_camera(all: [v4l2.Device], wanted: Option<str>) -> u64 fails { Problem } {
+    let .Some(i) = find_camera(all, wanted) else { fail problem("there is no camera that gives NV12, I420, YUYV or MJPEG") }
+    if all[i].is_busy() { fail problem("${all[i].name}: ${all[i].problem}") }
+    i
 }
 
 /// The virtual camera at `wanted`, or the one called as this program, or the first one that is free.

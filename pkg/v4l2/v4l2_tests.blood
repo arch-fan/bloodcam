@@ -51,4 +51,7 @@ test "a camera that lets no more programs in stays as it was" {
     for d in [unopened("/dev/video5", "Loopback", "busy", []), unopened("/dev/video5", "Webcam", "busy", known)] {
         assert d.problem == "busy" && d.modes.is_empty() && !d.output
     }
+    // What was wrong the last time can be something else now.
+    let odd = Device { path: "/dev/video5", name: "Loopback", output: false, problem: "odd" }
+    assert unopened("/dev/video5", "Loopback", "another program is using it", [odd]).is_busy()
 }

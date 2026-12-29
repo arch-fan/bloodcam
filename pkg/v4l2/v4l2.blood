@@ -94,9 +94,15 @@ priv fn pixels_of(code: u32) -> Option<Pixels> {
 priv const READ_WRITE: i32 = 2
 priv const CLOSE_ON_EXEC: i32 = 0x80000
 
+/// Why a device cannot be used, when it is because of other programs.
+priv const BUSY: str = "another program is using it"
+
+/// Whether other programs leave no room to look at it, and nobody knows what it can do.
+pub fn Device.is_busy(d: Device) -> bool { d.problem == BUSY }
+
 priv fn failed(path: str, doing: str, e: std.os.Errno) -> Error {
     let kind = std.sys.io_of(e.code, path).kind
-    Error { doing: "$doing $path", message: match kind { .Other { code: 16 } => "another program is using it", .Other { code: 19 } => "it is not connected any more", _ => kind.message() } }
+    Error { doing: "$doing $path", message: match kind { .Other { code: 16 } => BUSY, .Other { code: 19 } => "it is not connected any more", _ => kind.message() } }
 }
 
 priv fn open_device(path: str) -> i32 needs { Native } fails { Error } {
@@ -157,7 +163,7 @@ priv fn modes(fd: i32) -> Vec<Mode> needs { Native } {
 /// What to say of the device at `path` while it cannot be opened: what it was in `known`, or only its name and
 /// why. The number can be of another one now, but not with the same name.
 priv fn unopened(path: str, name: str, why: str, known: [Device]) -> Device {
-    for d in known { if d.path == path && d.name == name { return d.clone() } }
+    for d in known { if d.path == path && d.name == name && d.problem == "" { return d.clone() } }
     Device { path: path.clone(), name: name.clone(), output: false, problem: why.clone() }
 }
 

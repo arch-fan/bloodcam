@@ -110,7 +110,7 @@ priv const SMALLEST: ui.Size = ui.Size { w: SIDE, h: 540.0 }
 /// The camera that is running, or the one that would be.
 fn Panel.device(p: Panel) -> Option<u64> {
     for i in cameras(p.devices) { if p.devices[i].path == p.report.camera { return .Some(i) } }
-    try pick_camera(p.devices, p.choices.camera)
+    find_camera(p.devices, p.choices.camera)
 }
 
 /// Which picture of the gallery is behind the person.
@@ -213,10 +213,15 @@ priv fn on(mut p: Panel, move msg: Msg) {
             let found = cameras(p.devices)
             if index >= found.len() { return }
             let (i, d) = (found[index], p.devices[found[index]].clone())
+            // The one that works does not end for one that cannot be used.
+            if d.is_busy() {
+                p.trouble = "${d.name}: ${d.problem}. Close that program first, and then choose it here."
+                return
+            }
             // To say the same with other words would start it again, and some need 20 seconds.
-            if (try pick_camera(p.devices, p.choices.camera)) is .Ok(now) && now == i { return }
+            if find_camera(p.devices, p.choices.camera) == .Some(i) { return }
             // By its name when that is enough, because its number is another one each time that it is plugged in.
-            let named = (try pick_camera(p.devices, .Some(d.name.clone()))) is .Ok(first) && first == i
+            let named = find_camera(p.devices, .Some(d.name.clone())) == .Some(i)
             p.choices.camera = .Some(if named { d.name.clone() } else { d.path.clone() })
             // Another camera has other modes. Not as nothing, for the same reason as the microphone.
             if (try pick_mode(d.modes, .None)) is .Ok(mode) { p.choices.mode = .Some(mode_name(mode)) }

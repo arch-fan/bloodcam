@@ -1,0 +1,14 @@
+namespace bloodcam
+
+test "a camera that is in use can be seen in the list, and choosing it leaves the one that works" {
+    let mode = v4l2.Mode { pixels: .Nv12, width: 1280, height: 720, numerator: 1, denominator: 30 }
+    let works = v4l2.Device { path: "/dev/video0", name: "Webcam", output: false, modes: [mode] }
+    let busy = v4l2.Device { path: "/dev/video5", name: "Loopback", output: false, problem: "another program is using it" }
+    let p = Panel { choices: Choices {}, devices: [busy, works] }
+    assert p.device() == .Some(1)
+    on(mut p, .Camera { index: 1 })
+    assert p.trouble.starts_with("Loopback: another program is using it") && !p.todo.tell && p.choices.camera is .None
+    // When there is no other one, it is the one that the program waits for.
+    p.devices = [p.devices[0].clone()]
+    assert p.device() == .Some(0)
+}

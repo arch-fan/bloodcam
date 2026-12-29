@@ -33,8 +33,19 @@ test "a camera that cannot be opened now is not one that is not there" {
     all.push(v4l2.Device { path: "/dev/video5", name: "Loopback", output: false, problem: "another program is using it" })
     assert (try pick_camera(all, .Some("loopback"))) is .Err(Problem { text: "Loopback: another program is using it" })
     assert (try pick_camera([all[5].clone()], .None)) is .Err(Problem { text: "Loopback: another program is using it" })
-    // Nobody asked for it.
-    assert pick_camera(all, .None)? == 2 && cameras(all) == [2, 4]
+    // It is in the list, after those that can be used, and nobody asked for it.
+    assert cameras(all) == [2, 4, 5]
+    assert pick_camera(all, .None)? == 2
+    assert find_camera([all[5].clone()], .None) == .Some(0)
+}
+
+test "only a camera that is in use counts among those that cannot be opened" {
+    let odd = v4l2.Device { path: "/dev/video0", name: "Odd", output: false, problem: "permission denied" }
+    let busy = v4l2.Device { path: "/dev/video5", name: "Loopback", output: false, problem: "another program is using it" }
+    assert (try pick_camera([odd.clone(), busy.clone()], .None)) is .Err(Problem { text: "Loopback: another program is using it" })
+    assert (try pick_camera([odd.clone()], .Some("odd"))) is .Err(p) && p.text.starts_with("there is no camera")
+    // Ours is full when many programs look at it.
+    assert cameras([odd.clone(), v4l2.Device { name: "Bloodcam", ..busy.clone() }]).is_empty()
 }
 
 test "the virtual camera is the one with our name before any other" {
