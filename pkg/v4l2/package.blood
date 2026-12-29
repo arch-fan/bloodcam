@@ -1,0 +1,6 @@
+/// `v4l2`: the cameras of Linux, real and virtual: what they offer, frames from one and frames to another.
+Package {
+    name: "v4l2"
+    caps: []
+    ffi: Ffi { symbols: ["ioctl", "open", "close", "mmap", "munmap", "poll", "write", "memcpy"] }
+}

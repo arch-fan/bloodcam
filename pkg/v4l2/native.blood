@@ -1,0 +1,158 @@
+/// The part of `linux/videodev2.h` that this package uses, for 64-bit Linux.
+namespace v4l2
+
+@repr(C)
+priv struct Capability {
+    driver: [u8; 16] = [0; 16]
+    card: [u8; 32] = [0; 32]
+    bus: [u8; 32] = [0; 32]
+    version: u32 = 0
+    capabilities: u32 = 0
+    device_caps: u32 = 0
+    reserved: [u32; 3] = [0; 3]
+}
+
+@derive(Copy) @repr(C)
+priv struct FormatDesc {
+    index: u32
+    kind: u32 = CAPTURE
+    flags: u32 = 0
+    description: [u8; 32] = [0; 32]
+    pixels: u32 = 0
+    bus_code: u32 = 0
+    reserved: [u32; 3] = [0; 3]
+}
+
+/// `data` is the size, or the smallest, largest and step of the width and then of the height.
+@derive(Copy) @repr(C)
+priv struct SizeDesc { index: u32, pixels: u32, kind: u32 = 0, data: [u32; 6] = [0; 6], reserved: [u32; 2] = [0; 2] }
+
+/// `data` is the time between frames as a fraction, or the shortest, longest and step.
+@derive(Copy) @repr(C)
+priv struct IntervalDesc {
+    index: u32
+    pixels: u32
+    width: u32
+    height: u32
+    kind: u32 = 0
+    data: [u32; 6] = [0; 6]
+    reserved: [u32; 2] = [0; 2]
+}
+
+@repr(C)
+priv struct PictureFormat {
+    kind: u32
+    padding: u32 = 0
+    width: u32 = 0
+    height: u32 = 0
+    pixels: u32 = 0
+    field: u32 = 1
+    row_bytes: u32 = 0
+    bytes: u32 = 0
+    colorspace: u32 = 0
+    magic: u32 = 0xfeedcafe
+    flags: u32 = 0
+    encoding: u32 = 0
+    range: u32 = 0
+    transfer: u32 = 0
+    rest: [u32; 38] = [0; 38]
+}
+
+@derive(Copy) @repr(C)
+priv struct BufferRequest { count: u32, kind: u32 = CAPTURE, memory: u32 = MEMORY_MAP, capabilities: u32 = 0, flags: u32 = 0 }
+
+@repr(C)
+priv struct BufferDesc {
+    index: u32 = 0
+    kind: u32 = CAPTURE
+    used: u32 = 0
+    flags: u32 = 0
+    field: u32 = 0
+    padding: u32 = 0
+    seconds: i64 = 0
+    micros: i64 = 0
+    timecode: [u32; 4] = [0; 4]
+    sequence: u32 = 0
+    memory: u32 = MEMORY_MAP
+    offset: u64 = 0
+    length: u32 = 0
+    reserved: u32 = 0
+    request: u32 = 0
+    end: u32 = 0
+}
+
+@repr(C)
+priv struct Rate {
+    kind: u32
+    capability: u32 = 0
+    mode: u32 = 0
+    numerator: u32 = 0
+    denominator: u32 = 0
+    rest: [u32; 46] = [0; 46]
+}
+
+@derive(Copy) @repr(C)
+priv struct Waiting { fd: i32, events: i16 = CAN_READ, returned: i16 = 0 }
+
+priv const CAN_READ: i16 = 1
+/// That there is an event, which goes before any data.
+priv const HAS_EVENT: i16 = 2
+
+@derive(Copy) @repr(C)
+priv struct Subscription { kind: u32, id: u32 = 0, flags: u32 = 0, reserved: [u32; 5] = [0; 5] }
+
+/// Of the data of an event, `count` is what [[LOOKERS]] has.
+@repr(C)
+priv struct Event {
+    kind: u32 = 0
+    padding: u32 = 0
+    count: u32 = 0
+    rest: [u32; 15] = [0; 15]
+    pending: u32 = 0
+    sequence: u32 = 0
+    seconds: i64 = 0
+    nanos: i64 = 0
+    id: u32 = 0
+    reserved: [u32; 9] = [0; 9]
+}
+
+/// How many programs take frames from a virtual camera. It is not of Linux but of v4l2loopback since 0.13,
+/// `V4L2_EVENT_PRI_CLIENT_USAGE`, and only for who writes the frames.
+priv const LOOKERS: u32 = 0x10e00001
+/// To have an event at once, with how it is now.
+priv const SEND_INITIAL: u32 = 1
+
+priv const CAPTURE: u32 = 1
+priv const OUTPUT: u32 = 2
+priv const MEMORY_MAP: u32 = 1
+priv const HAS_CAPTURE: u32 = 0x1
+priv const HAS_OUTPUT: u32 = 0x2
+priv const HAS_DEVICE_CAPS: u32 = 0x80000000
+
+/// The number of a request that gives a `T` to the driver and takes it back, as `_IOWR('V', nr, T)`.
+priv fn both_ways<T>(nr: u64) -> u64 { 3 << 30 | std.mem.size_of<T>() << 16 | 0x5600 | nr }
+
+/// The same for one that only takes it back, and for one that only gives it.
+priv fn read_only<T>(nr: u64) -> u64 { 2 << 30 | std.mem.size_of<T>() << 16 | 0x5600 | nr }
+priv fn write_only<T>(nr: u64) -> u64 { 1 << 30 | std.mem.size_of<T>() << 16 | 0x5600 | nr }
+
+pub shareable extern service Native {
+    priv fn open(path: std.ffi.CStr, flags: i32) -> i32 fails { std.os.Errno } = "open"
+    priv fn close(fd: i32) -> i32 = "close"
+    priv fn capability(fd: i32, request: u64, ...mut x: Capability) -> i32 fails { std.os.Errno } = "ioctl"
+    priv fn format_desc(fd: i32, request: u64, ...mut x: FormatDesc) -> i32 fails { std.os.Errno } = "ioctl"
+    priv fn size_desc(fd: i32, request: u64, ...mut x: SizeDesc) -> i32 fails { std.os.Errno } = "ioctl"
+    priv fn interval_desc(fd: i32, request: u64, ...mut x: IntervalDesc) -> i32 fails { std.os.Errno } = "ioctl"
+    priv fn picture_format(fd: i32, request: u64, ...mut x: PictureFormat) -> i32 fails { std.os.Errno } = "ioctl"
+    priv fn buffer_request(fd: i32, request: u64, ...mut x: BufferRequest) -> i32 fails { std.os.Errno } = "ioctl"
+    priv fn buffer_desc(fd: i32, request: u64, ...mut x: BufferDesc) -> i32 fails { std.os.Errno } = "ioctl"
+    priv fn rate(fd: i32, request: u64, ...mut x: Rate) -> i32 fails { std.os.Errno } = "ioctl"
+    priv fn stream(fd: i32, request: u64, ...mut kind: i32) -> i32 fails { std.os.Errno } = "ioctl"
+    priv fn mmap(at: u64, n: std.ffi.CSize, protection: i32, flags: i32, fd: i32, offset: i64) -> u64 = "mmap"
+    priv fn copy(@ptr mut to: [u8], from: u64, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn munmap(at: u64, n: std.ffi.CSize) -> i32 = "munmap"
+    priv fn subscribe(fd: i32, request: u64, ...mut x: Subscription) -> i32 fails { std.os.Errno } = "ioctl"
+    priv fn event(fd: i32, request: u64, ...mut x: Event) -> i32 fails { std.os.Errno } = "ioctl"
+    priv fn poll(@ptr mut w: [Waiting], count: u64, millis: i32) -> i32 fails { std.os.Errno } = "poll"
+    priv fn write(fd: i32, @ptr from: [u8], n: std.ffi.CSize) -> i64 fails { std.os.Errno } = "write"
+}

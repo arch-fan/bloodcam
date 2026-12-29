@@ -1,0 +1,43 @@
+namespace v4l2
+
+priv fn colors_with(colorspace: u32, encoding: u32 = 0, range: u32 = 0) -> Colors { colors_of(PictureFormat { kind: CAPTURE, colorspace, encoding, range }) }
+
+/// The numbers are those of `linux/videodev2.h`.
+test "the colors are what the driver says, and what Linux says when it says nothing" {
+    let (bt601, srgb, rec709, jpeg): (u32, u32, u32, u32) = (1, 8, 3, 7)
+    let usual = Colors { rec709: false, full: false }
+    // Most webcams: sRGB, and nothing about the rest.
+    assert colors_with(srgb) == usual
+    assert colors_with(bt601) == usual
+    assert colors_with(0) == usual
+    assert colors_with(rec709) == Colors { rec709: true, full: false }
+    assert colors_with(jpeg) == Colors { rec709: false, full: true }
+    // What it does say goes before what comes with the colorspace.
+    assert colors_with(rec709, 1, 1) == Colors { rec709: false, full: true }
+    assert colors_with(jpeg, 2, 2) == Colors { rec709: true, full: false }
+}
+
+test "the time between two frames is a rate, also when a driver says none" {
+    let mode = Mode { pixels: .Nv12, width: 2, height: 2, numerator: 1001, denominator: 30000 }
+    assert std.f64.abs(mode.fps() - 29.97) < 0.001
+    assert Mode { numerator: 0, ..mode }.fps() == 0.0
+}
+
+/// The number of a request has the size of what goes with it. With another one the driver only says that it does not
+/// know the question, and for some of them that is taken as an answer.
+test "each request has the number that it has in C" {
+    let all = [
+        (read_only<Capability>(0), 0x80685600u64)
+        (both_ways<FormatDesc>(2), 0xc0405602)
+        (both_ways<PictureFormat>(5), 0xc0d05605)
+        (both_ways<BufferRequest>(8), 0xc0145608)
+        (both_ways<BufferDesc>(17), 0xc0585611)
+        (write_only<i32>(18), 0x40045612)
+        (both_ways<Rate>(22), 0xc0cc5616)
+        (both_ways<SizeDesc>(74), 0xc02c564a)
+        (both_ways<IntervalDesc>(75), 0xc034564b)
+        (read_only<Event>(89), 0x80885659)
+        (write_only<Subscription>(90), 0x4020565a)
+    ]
+    for (ours, theirs) in all { assert ours == theirs }
+}

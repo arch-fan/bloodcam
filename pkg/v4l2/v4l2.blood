@@ -1,0 +1,344 @@
+/// Cameras of Linux, real and virtual.
+namespace v4l2
+
+@derive(Eq, Show)
+pub struct Error { pub doing: str, pub message: str }
+
+/// How the pixels of a frame are in memory. These are the ones that this package gives a name to: a
+/// camera can have others, that [[list]] leaves out.
+@derive(Copy, Eq, Show)
+pub enum Pixels {
+    /// The light of each pixel, and then the colour of each 2x2.
+    Nv12
+    /// The same, with the two parts of the colour apart.
+    I420
+    /// The light of two pixels and their colour, in four bytes.
+    Yuyv
+    /// Each frame is a JPEG. Many USB cameras only have their large sizes like this.
+    Mjpeg
+}
+
+/// A way in which a camera can give frames, as its driver says.
+@derive(Copy, Eq)
+pub struct Mode {
+    pub pixels: Pixels
+    pub width: u32
+    pub height: u32
+    /// The time between two frames, as a fraction of a second.
+    pub numerator: u32
+    pub denominator: u32
+}
+
+pub fn Mode.fps(m: Mode) -> f64 { if m.numerator == 0 { 0.0 } else { m.denominator.to_f64() / m.numerator.to_f64() } }
+
+/// How the colours of a frame are written.
+@derive(Copy, Eq, Show)
+pub struct Colors {
+    /// Whether the light and the colour are mixed as in Rec. 709, and not as in Rec. 601.
+    pub rec709: bool = false
+    /// Whether they use the 256 values, and not from 16 to 235.
+    pub full: bool = false
+}
+
+@derive(Eq)
+pub struct Device {
+    pub path: str
+    pub name: str
+    /// Whether it takes frames, as a virtual camera does, and does not give them.
+    pub output: bool
+    pub modes: Vec<Mode> = []
+}
+
+@derive(Copy)
+priv struct Mapped { at: u64, size: u64 }
+
+/// A camera that is giving frames.
+pub struct Camera {
+    pub mode: Mode
+    pub colors: Colors
+    /// The bytes of a row of the picture, which can be more than its pixels need. A JPEG has none.
+    pub row_bytes: u32
+    pub bytes: u32
+    priv path: str
+    priv fd: i32
+    priv buffers: Vec<Mapped> = []
+}
+
+/// A frame of a [[Camera]]: `bytes` of C memory at `at`, until it is given back.
+@derive(Copy)
+pub struct Shot { pub at: u64, pub bytes: u64, priv index: u32 }
+
+/// A virtual camera to which frames are written.
+pub struct Output {
+    priv fd: i32
+    priv path: str
+    priv bytes: u64
+    priv colors: Colors
+    /// Whether the driver says who looks.
+    priv tells: bool
+}
+
+priv const NV12: u32 = 0x3231564e
+priv const YU12: u32 = 0x32315559
+priv const YUYV: u32 = 0x56595559
+priv const MJPG: u32 = 0x47504a4d
+
+priv fn code(p: Pixels) -> u32 { match p { .Nv12 => NV12, .I420 => YU12, .Yuyv => YUYV, .Mjpeg => MJPG } }
+
+priv fn pixels_of(code: u32) -> Option<Pixels> {
+    match code { NV12 => .Some(.Nv12), YU12 => .Some(.I420), YUYV => .Some(.Yuyv), MJPG => .Some(.Mjpeg), _ => .None }
+}
+
+priv const READ_WRITE: i32 = 2
+priv const CLOSE_ON_EXEC: i32 = 0x80000
+
+priv fn failed(path: str, doing: str, e: std.os.Errno) -> Error {
+    let kind = std.sys.io_of(e.code, path).kind
+    Error { doing: "$doing $path", message: match kind { .Other { code: 16 } => "another program is using it", .Other { code: 19 } => "it is not connected any more", _ => kind.message() } }
+}
+
+priv fn open_device(path: str) -> i32 needs { Native } fails { Error } {
+    provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(path) catch { _ => fail Error { doing: "opening a camera", message: "its path has a zero in it" } }
+        Native.open(name, READ_WRITE | CLOSE_ON_EXEC) catch { e => fail failed(path, "opening", e) }
+    }
+}
+
+priv fn text(bytes: [u8]) -> str {
+    let n: u64 = 0
+    while n < bytes.len() && bytes[n] != 0 { n += 1 }
+    std.text.from_utf8_lossy(bytes[0..n])
+}
+
+/// What the driver says about the device, or nothing when it is not a camera.
+priv fn describe(fd: i32) -> Option<Capability> needs { Native } {
+    let c = Capability {}
+    let _ = Native.capability(fd, read_only<Capability>(0), mut c) catch { std.os.Errno { .. } => return .None }
+    if c.capabilities & HAS_DEVICE_CAPS == 0 { c.device_caps = c.capabilities }
+    .Some(c)
+}
+
+priv fn intervals(fd: i32, pixels: Pixels, width: u32, height: u32, mut out: Vec<Mode>) needs { Native } {
+    let i: u32 = 0
+    loop {
+        let d = IntervalDesc { index: i, pixels: code(pixels), width, height }
+        let _ = Native.interval_desc(fd, both_ways<IntervalDesc>(75), mut d) catch { std.os.Errno { .. } => return }
+        // When the driver gives a range, the shortest time is the one of its most frames.
+        out.push(Mode { pixels, width, height, numerator: d.data[0], denominator: d.data[1] })
+        if d.kind != 1 { return }
+        i += 1
+    }
+}
+
+priv fn modes(fd: i32) -> Vec<Mode> needs { Native } {
+    let out: Vec<Mode> = []
+    let f: u32 = 0
+    loop {
+        let format = FormatDesc { index: f }
+        let _ = Native.format_desc(fd, both_ways<FormatDesc>(2), mut format) catch { std.os.Errno { .. } => return out }
+        f += 1
+        let .Some(pixels) = pixels_of(format.pixels) else { continue }
+        let s: u32 = 0
+        loop {
+            let size = SizeDesc { index: s, pixels: format.pixels }
+            let _ = Native.size_desc(fd, both_ways<SizeDesc>(74), mut size) catch { std.os.Errno { .. } => break }
+            if size.kind == 1 { intervals(fd, pixels, size.data[0], size.data[1], mut out) } else {
+                // The driver accepts any size of a range: its largest one is what it is made for.
+                intervals(fd, pixels, size.data[1], size.data[4], mut out)
+                break
+            }
+            s += 1
+        }
+    }
+}
+
+/// The cameras of this computer, real and virtual, by their number.
+pub fn list() -> Vec<Device> needs { Native, std.sys.Fs } {
+    let numbers: Vec<u64> = []
+    for e in std.sys.Fs.list("/dev") catch { std.sys.IoError { .. } => return [] } {
+        if e.name.starts_with("video") && (try std.num.parse_u64(e.name[5..])).ok() is .Some(n) { numbers.push(n) }
+    }
+    numbers.sort()
+    let out: Vec<Device> = []
+    for n in numbers {
+        let path = "/dev/video$n"
+        let fd = open_device(path) catch { Error { .. } => continue }
+        if describe(fd) is .Some(c) {
+            let output = c.device_caps & HAS_OUTPUT != 0 && c.device_caps & HAS_CAPTURE == 0
+            let found = if output { [] } else { modes(fd) }
+            if output || found.len() > 0 { out.push(Device { path, name: text(c.card), output, modes: found }) }
+        }
+        let _ = Native.close(fd)
+    }
+    out
+}
+
+priv fn colors_of(f: PictureFormat) -> Colors {
+    // What `V4L2_MAP_YCBCR_ENC_DEFAULT` and `V4L2_MAP_QUANTIZATION_DEFAULT` say when the driver does not.
+    Colors {
+        rec709: f.encoding == 2 || (f.encoding == 0 && f.colorspace == 3)
+        full: f.range == 1 || (f.range == 0 && f.colorspace == 7)
+    }
+}
+
+/// The colors that the camera at `path` has in `mode`, without starting it.
+pub fn colors(path: str, mode: Mode) -> Colors needs { Native } fails { Error } {
+    let fd = open_device(path)?
+    let f = PictureFormat { kind: CAPTURE, width: mode.width, height: mode.height, pixels: code(mode.pixels) }
+    // Every driver should know this question. Of one that does not, they are the usual ones.
+    let out = try {
+        let _ = Native.picture_format(fd, both_ways<PictureFormat>(64), mut f)?
+        colors_of(f)
+    } catch { std.os.Errno { .. } => Colors {} }
+    let _ = Native.close(fd)
+    out
+}
+
+/// Opens the camera at `path` and starts it.
+pub fn Camera.open(path: str, mode: Mode) -> Camera needs { Native } fails { Error } {
+    let fd = open_device(path)?
+    let out = Camera { mode, colors: Colors {}, row_bytes: 0, bytes: 0, path: path.clone(), fd }
+    // What it has mapped stays in memory until somebody says otherwise, also with the camera closed.
+    errdefer out.close()
+    try {
+        let f = PictureFormat { kind: CAPTURE, width: mode.width, height: mode.height, pixels: code(mode.pixels) }
+        let _ = Native.picture_format(fd, both_ways<PictureFormat>(5), mut f)?
+        if f.pixels != code(mode.pixels) || f.width != mode.width || f.height != mode.height {
+            fail Error { doing: "starting $path", message: "it does not give ${mode.width}x${mode.height} in this format now" }
+        }
+        out.colors = colors_of(f)
+        out.row_bytes = f.row_bytes
+        out.bytes = f.bytes
+        // Not every driver lets the rate be chosen, and then it is the one that it has.
+        let r = Rate { kind: CAPTURE, numerator: mode.numerator, denominator: mode.denominator }
+        let _ = Native.rate(fd, both_ways<Rate>(22), mut r) catch { std.os.Errno { .. } => 0 }
+        let request = BufferRequest { count: 4 }
+        let _ = Native.buffer_request(fd, both_ways<BufferRequest>(8), mut request)?
+        for i in 0..request.count {
+            let b = BufferDesc { index: i }
+            let _ = Native.buffer_desc(fd, both_ways<BufferDesc>(9), mut b)?
+            let at = Native.mmap(0, std.ffi.CSize.from_u64(b.length.to_u64()), 3, 1, fd, b.offset.to_i64())
+            if at == std.u64.MAX { fail std.os.Errno { code: 12 } }
+            out.buffers.push(Mapped { at, size: b.length.to_u64() })
+            let _ = Native.buffer_desc(fd, both_ways<BufferDesc>(15), mut b)?
+        }
+        let kind = CAPTURE.to_i32()
+        let _ = Native.stream(fd, write_only<i32>(18), mut kind)?
+        out
+    } catch {
+        std.os.Errno { code } => fail failed(path, "starting", std.os.Errno { code })
+        e => fail e
+    }
+}
+
+pub fn Camera.path(c: Camera) -> str { c.path.clone() }
+
+/// Waits up to `millis` for one of `all`, or for ever if it is negative. Answers whether there is one.
+priv fn is_ready(move all: Vec<Waiting>, millis: i32) -> bool needs { Native } {
+    let count = all.len()
+    let n = Native.poll(mut all, count, millis) catch { std.os.Errno { .. } => 0 }
+    n > 0
+}
+
+priv fn take(c: Camera) -> Shot needs { Native } fails { std.os.Errno } {
+    let b = BufferDesc {}
+    let _ = Native.buffer_desc(c.fd, both_ways<BufferDesc>(17), mut b)?
+    Shot { at: c.buffers[b.index.to_u64()].at, bytes: std.num.min(b.used.to_u64(), c.buffers[b.index.to_u64()].size), index: b.index }
+}
+
+/// The last frame of the camera: those before it that nobody has taken are lost, so that what is
+/// seen is never late. Waits if there is none yet, and answers nothing after `millis`.
+pub fn Camera.next(c: Camera, millis: i32) -> Option<Shot> needs { Native } fails { Error } {
+    if !is_ready([Waiting { fd: c.fd }], millis) { return .None }
+    let shot = take(c) catch { e => fail failed(c.path, "reading", e) }
+    while is_ready([Waiting { fd: c.fd }], 0) {
+        c.give_back(shot)?
+        shot = take(c) catch { e => fail failed(c.path, "reading", e) }
+    }
+    .Some(shot)
+}
+
+/// Puts a copy of the bytes of a frame in `out`.
+pub fn Shot.read_into(s: Shot, mut out: Vec<u8>) needs { Native } {
+    out.resize_u8(s.bytes, 0)
+    let _ = Native.copy(mut out, s.at, std.ffi.CSize.from_u64(s.bytes))
+}
+
+/// Lets the camera write over a frame.
+pub fn Camera.give_back(c: Camera, s: Shot) needs { Native } fails { Error } {
+    let b = BufferDesc { index: s.index }
+    let _ = Native.buffer_desc(c.fd, both_ways<BufferDesc>(15), mut b) catch { e => fail failed(c.path, "reading", e) }
+}
+
+pub fn Camera.close(c: Camera) needs { Native } {
+    let kind = CAPTURE.to_i32()
+    let _ = Native.stream(c.fd, write_only<i32>(19), mut kind) catch { std.os.Errno { .. } => 0 }
+    for b in c.buffers { let _ = Native.munmap(b.at, std.ffi.CSize.from_u64(b.size)) }
+    let _ = Native.close(c.fd)
+}
+
+/// Opens the virtual camera at `path`, for NV12 frames with the size and the rate of `mode`.
+pub fn Output.open(path: str, mode: Mode, colors: Colors) -> Output needs { Native } fails { Error } {
+    let fd = open_device(path)?
+    errdefer { let _ = Native.close(fd) }
+    let bytes = mode.width * mode.height * 3 / 2
+    let f = PictureFormat {
+        kind: OUTPUT
+        width: mode.width
+        height: mode.height
+        pixels: NV12
+        row_bytes: mode.width
+        bytes
+        colorspace: 3
+        encoding: if colors.rec709 { 2 } else { 1 }
+        range: if colors.full { 1 } else { 2 }
+    }
+    let _ = Native.picture_format(fd, both_ways<PictureFormat>(5), mut f) catch { e => fail failed(path, "starting", e) }
+    if f.pixels != NV12 || f.width != mode.width || f.height != mode.height {
+        fail Error { doing: "starting $path", message: "it does not take ${mode.width}x${mode.height} in NV12: is another program using it with another size?" }
+    }
+    let r = Rate { kind: OUTPUT, numerator: mode.numerator, denominator: mode.denominator }
+    let _ = Native.rate(fd, both_ways<Rate>(22), mut r) catch { std.os.Errno { .. } => 0 }
+    let s = Subscription { kind: LOOKERS, flags: SEND_INITIAL }
+    let answer = Native.subscribe(fd, write_only<Subscription>(90), mut s) catch { std.os.Errno { .. } => -1 }
+    Output { fd, path: path.clone(), bytes: bytes.to_u64(), colors, tells: answer == 0 }
+}
+
+pub fn Output.path(o: Output) -> str { o.path.clone() }
+
+/// Writes a frame in NV12, of the size that it was opened with.
+pub fn Output.write(o: Output, frame: [u8]) needs { Native } fails { Error } {
+    let _ = Native.write(o.fd, frame, std.ffi.CSize.from_u64(std.num.min(frame.len(), o.bytes))) catch { e => fail failed(o.path, "writing to", e) }
+}
+
+/// Writes a black frame. Without any frame the other programs do not see a camera, and who starts to look
+/// gets the last one that there was.
+pub fn Output.blank(o: Output) needs { Native } fails { Error } {
+    let light = o.bytes / 3 * 2
+    let frame: Vec<u8> = Vec.filled(light, if o.colors.full { 0 } else { 16 })
+    frame.resize_u8(o.bytes, 128)
+    o.write(frame)?
+}
+
+/// Whether other programs look at it, if that has changed since the last time that this was asked. When the
+/// driver does not say, somebody always looks.
+pub fn Output.news(o: Output) -> Option<bool> needs { Native } {
+    if !o.tells { return .Some(true) }
+    let out: Option<bool> = .None
+    while is_ready([Waiting { fd: o.fd, events: HAS_EVENT }], 0) {
+        let e = Event {}
+        let _ = Native.event(o.fd, read_only<Event>(89), mut e) catch { std.os.Errno { .. } => return out }
+        if e.kind == LOOKERS { out = .Some(e.count > 0) }
+    }
+    out
+}
+
+/// Waits until there may be [[Output.news]] or the descriptor `bell` can be read, up to `millis`, or for ever
+/// if it is negative.
+pub fn wait(o: Option<Output>, bell: i32, millis: i32) needs { Native } {
+    let all: Vec<Waiting> = [Waiting { fd: bell }]
+    if o is .Some(x) && x.tells { all.push(Waiting { fd: x.fd, events: HAS_EVENT }) }
+    let _ = is_ready(move all, millis)
+}
+
+pub fn Output.close(o: Output) needs { Native } { let _ = Native.close(o.fd) }
