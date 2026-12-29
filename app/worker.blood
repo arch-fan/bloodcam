@@ -391,8 +391,8 @@ priv fn Worker.work(mut w: Worker, mut s: Stage, place: Place, opened: Eye) -> E
     let (since, frames, busy): (u64, u64, u64) = (std.sys.Clock.now(), 0, 0)
     // The last picture of the camera, and the last time that somebody looked.
     let (last, seen_at) = (since, since)
-    // Whether this scene has given a picture.
-    let started = false
+    // Whether this scene has given a picture, and whether the last one had a preview.
+    let (started, preview) = (false, false)
     loop {
         let (quit, version, flow) = std.sync.Shared.with_mutex(w.wishes) { mut x => (x.quit, x.version, x.flow()) }
         if quit { return .Quit }
@@ -413,7 +413,7 @@ priv fn Worker.work(mut w: Worker, mut s: Stage, place: Place, opened: Eye) -> E
         }
         let time = std.sys.Clock.now()
         if w.is_seen() { seen_at = time } else if time - seen_at > REST { return .Alone }
-        let (preview, backdrop) = std.sync.Shared.with_mutex(w.board) { mut b => (b.watched && !b.fresh, std.mem.replace(mut b.backdrop, .None)) }
+        let backdrop = std.sync.Shared.with_mutex(w.board) { mut b => std.mem.replace(mut b.backdrop, .None) }
         if backdrop is .Some(b) { s.take(b)? }
         if version != seen {
             let now = std.sync.Shared.with_mutex(w.wishes) { mut x => x.clone() }
@@ -453,6 +453,8 @@ priv fn Worker.work(mut w: Worker, mut s: Stage, place: Place, opened: Eye) -> E
             if std.sys.Clock.now() - last > PATIENCE { fail v4l2.Error { doing: "reading ${report.camera}", message: v4l2.UNREADABLE } }
             continue
         }
+        // Not before, because the window needs some time to take the last one, and would only have every other picture.
+        preview = std.sync.Shared.with_mutex(w.board) { mut b => b.watched && !b.fresh }
         if !w.give(mut s, preview)? { continue }
         started = true
         if !report.live {

@@ -188,8 +188,9 @@ fn Scene.record_next(mut s: Scene, preview: bool) needs { rvm.Native } fails { r
     if s.record(preview, .None)? is .Some(c) { s.next = .Some((c, preview)) }
 }
 
-/// Runs a frame and waits for it: the one of [[Scene.record_next]], if there is one.
+/// Runs a frame and waits for it: the one of [[Scene.record_next]], if it can be that one.
 fn Scene.run(mut s: Scene, preview: bool, times: Option<wgpu.Timer> = .None) needs { rvm.Native } fails { rvm.Error, wgpu.Error } {
+    if times is .None { s.record_next(preview)? }
     let c = match std.mem.replace(mut s.next, .None) {
         .Some((c, _)) => c
         .None => { s.record(preview, times)? ?? return }
