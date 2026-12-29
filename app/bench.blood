@@ -21,7 +21,8 @@ fn bench(c: Choices, steps: bool) needs { rvm.Native, pipewire.Native, voice.Nat
     let models: Vec<onnx.Model> = []
     for path in paths { models.push(read_model(path)?) }
     let engines = find_engines()
-    if c.engine is .Some(name) {
+    // `save` and `fast` are ways to choose among all of them.
+    if c.engine is .Some(name) && name != SAVE && name != FAST {
         let all = rvm.engines()
         let .Some(i) = find_engine(all, name) else { fail problem("there is no engine called `$name`: see `bloodcam devices`") }
         engines = [all[i].clone()]
