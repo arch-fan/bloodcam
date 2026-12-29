@@ -48,16 +48,16 @@ pub fn state<Msg>(mut v: ui.View<Msg>, key: str, tone: Tone, word: str, line: st
     }
 }
 
-/// The drawing of a tone, that says the same without its color: a ring, a tick, a triangle and a cross. `now` is
-/// for what is being done.
+/// The drawing of a tone, that says the same without its color: a ring, a tick, a triangle and a cross. With
+/// `now`, which is for what is being done, the ring is open and turns.
 pub fn mark<Msg>(mut v: ui.View<Msg>, key: str, tone: Tone, now: bool = false) {
     let ink = if now { RED_INK } else { tone.color() }
     v.canvas_static(key, ui.Size { w: 14.0, h: 16.0 }) { mut c =>
         let thin = ui.canvas.StrokeStyle { width: 1.6, ink, caps: ui.CAP_ROUND }
         match tone {
             .Calm => {
-                c.arc(at(7.0, 8.0), 4.6, 0.0, 6.2832, thin)
-                if now { c.line(at(7.0, 7.99), at(7.0, 8.01), ui.canvas.StrokeStyle { width: 4.5, ..thin }) }
+                let turn = if now { ui.canvas.Drift.Spin { rad_per_s: 5.0 } } else { ui.canvas.Drift.Still }
+                c.arc(at(7.0, 8.0), 4.6, 0.0, if now { 4.4 } else { 6.2832 }, ui.canvas.StrokeStyle { drift: turn, ..thin })
             }
             .Good => {
                 c.line(at(2.4, 8.6), at(5.6, 11.8), ui.canvas.StrokeStyle { width: 2.0, ..thin })

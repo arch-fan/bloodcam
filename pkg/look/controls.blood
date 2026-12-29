@@ -57,22 +57,24 @@ pub fn switch<Msg>(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg
     }
 }
 
-/// How much of something that takes long is done. With `part` as nothing, it goes on and nobody knows how much is
-/// left. `line` says it in words.
+/// How much of something that takes long is done, from 0 to 1. With `part` as nothing, it goes on and nobody knows how
+/// much is left. `line` says it in words.
 pub fn progress<Msg>(mut v: ui.View<Msg>, key: str, line: str, part: Option<f32>) {
     v.col(key, ui.Box { gap: 6.0 }) { mut v =>
         v.row("words", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            if part is .None { mark(mut v, "mark", .Calm, true) }
             v.text_box("line", line, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(12.0, TEXT), color: .Some(SOFT) }))
             v.describe_live_polite()
             if part is .Some(x) { v.text("much", "${std.f32.floor(ui.clamp01(x) * 100.0).to_u64()} %", v.style(ui.Style { font: ui.Font.sized(12.0, STRONG), color: .Some(INK) })) }
         }
-        let done = std.f32.max(ui.clamp01(part ?? 0.0), 0.001)
+        let .Some(x) = part else { return }
+        let done = std.f32.max(ui.clamp01(x), 0.001)
         let rail = v.style(ui.Style { corners: .Capsule, bg: .Some(LINE), clip_children: true })
         v.grid("rail", ui.Box { h: .Fixed { pt: 6.0 }, style: rail }, [.Fr { n: done }, .Fr { n: 1.0 - done + 0.001 }]) { mut v =>
             v.rect("done", ui.Box { h: .Fixed { pt: 6.0 }, style: v.style(ui.Style { corners: .Capsule, gradient: .Some(ui.Gradient { from: ui.Color.from_rgb(0x9c1026, 1.0), to: RED }) }) })
             v.spacer("rest", .Fill, .Fixed { pt: 6.0 })
         }
-        if part is .Some(x) { v.describe_range(ui.clamp01(x) * 100.0, 0.0, 100.0) }
+        v.describe_range(ui.clamp01(x) * 100.0, 0.0, 100.0)
     }
 }
 
