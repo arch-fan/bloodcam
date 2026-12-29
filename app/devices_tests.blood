@@ -28,6 +28,15 @@ test "the camera is the one that is asked for, or the first that can be used" {
     assert (try pick_camera([], .None)) is .Err(_)
 }
 
+test "a camera that cannot be opened now is not one that is not there" {
+    let all = some_devices()
+    all.push(v4l2.Device { path: "/dev/video5", name: "Loopback", output: false, problem: "another program is using it" })
+    assert (try pick_camera(all, .Some("loopback"))) is .Err(Problem { text: "Loopback: another program is using it" })
+    assert (try pick_camera([all[5].clone()], .None)) is .Err(Problem { text: "Loopback: another program is using it" })
+    // Nobody asked for it.
+    assert pick_camera(all, .None)? == 2 && cameras(all) == [2, 4]
+}
+
 test "the virtual camera is the one with our name before any other" {
     let all = some_devices()
     assert pick_output(all, .None) == .Some("/dev/video3")

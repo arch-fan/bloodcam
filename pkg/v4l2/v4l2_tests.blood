@@ -41,3 +41,14 @@ test "each request has the number that it has in C" {
     ]
     for (ours, theirs) in all { assert ours == theirs }
 }
+
+/// A browser in a call has a virtual camera open seven times, and v4l2loopback lets ten in.
+test "a camera that lets no more programs in stays as it was" {
+    let camera = Device { path: "/dev/video5", name: "Loopback", output: false, modes: [Mode { pixels: .Nv12, width: 1920, height: 1080, numerator: 1, denominator: 30 }] }
+    let known = [Device { path: "/dev/video1", name: "Other", output: true }, camera.clone()]
+    assert unopened("/dev/video5", "Loopback", "another program is using it", known) == camera
+    // One that nobody has seen, and another one that has its number now.
+    for d in [unopened("/dev/video5", "Loopback", "busy", []), unopened("/dev/video5", "Webcam", "busy", known)] {
+        assert d.problem == "busy" && d.modes.is_empty() && !d.output
+    }
+}

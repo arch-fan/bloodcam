@@ -14,12 +14,16 @@ const VIRTUAL: str = "bloodcam"
 
 fn cameras(all: [v4l2.Device]) -> Vec<u64> { [i for i in 0..all.len() if !all[i].output && all[i].name != VIRTUAL && all[i].modes.any { m => is_usable(m) }] }
 
+priv fn is_called(d: v4l2.Device, wanted: str) -> bool { d.path == wanted || d.name.lower().contains(wanted.lower()) }
+
 /// The camera whose path is `wanted` or whose name contains it. Without one, the first one.
 fn pick_camera(all: [v4l2.Device], wanted: Option<str>) -> u64 fails { Problem } {
     let found = cameras(all)
-    if found.is_empty() { fail problem("there is no camera that gives NV12, I420, YUYV or MJPEG") }
     let name = wanted ?? ""
-    for i in found { if all[i].path == name || all[i].name.lower().contains(name.lower()) { return i } }
+    for i in found { if is_called(all[i], name) { return i } }
+    // It is there, so no other camera takes its place.
+    for d in all { if d.problem != "" && d.name != VIRTUAL && is_called(d, name) { fail problem("${d.name}: ${d.problem}") } }
+    if found.is_empty() { fail problem("there is no camera that gives NV12, I420, YUYV or MJPEG") }
     found[0]
 }
 

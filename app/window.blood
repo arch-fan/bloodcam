@@ -195,6 +195,8 @@ priv fn on(mut p: Panel, move msg: Msg) {
             let found = cameras(p.devices)
             if index >= found.len() { return }
             let (i, d) = (found[index], p.devices[found[index]].clone())
+            // To say the same with other words would start it again, and some need 20 seconds.
+            if (try pick_camera(p.devices, p.choices.camera)) is .Ok(now) && now == i { return }
             // By its name when that is enough, because its number is another one each time that it is plugged in.
             let named = (try pick_camera(p.devices, .Some(d.name.clone()))) is .Ok(first) && first == i
             p.choices.camera = .Some(if named { d.name.clone() } else { d.path.clone() })
@@ -286,8 +288,8 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
             r.invalidate(ui.app.MAIN)
         }
         if todo.list {
-            p.devices = v4l2.list()
-            std.sync.Shared.with_mutex(board) { mut b => b.devices = p.devices.clone() }
+            p.devices = look_for_cameras(board)
+            r.invalidate(ui.app.MAIN)
         }
         if todo.choose { p.choose(mut chooser) }
         if todo.answer {

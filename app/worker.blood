@@ -279,6 +279,14 @@ priv fn Worker.work(mut w: Worker, mut s: Stage, place: Place, opened: Eye) -> E
     }
 }
 
+/// Looks again for the cameras that there are, and says so on the board.
+fn look_for_cameras(board: view std.sync.Shared<std.sync.Mutex<Board>>) -> Vec<v4l2.Device> needs { v4l2.Native, std.sys.Fs } {
+    let known = std.sync.Shared.with_mutex(board) { mut b => b.devices.clone() }
+    let now = v4l2.list(known)
+    std.sync.Shared.with_mutex(board) { mut b => b.devices = now.clone() }
+    now
+}
+
 /// How long to wait before the next try when something fails, in milliseconds: while somebody looks, and
 /// while nobody does.
 const SOON: i32 = 2000
@@ -301,8 +309,7 @@ priv fn Worker.is_over(w: Worker, place: Place) -> Option<End> {
 /// Keeps the virtual camera of `place` with a black picture, and opens the rest each time that somebody looks.
 /// What fails then is tried again without closing it, because who looks would lose it.
 priv fn Worker.attend(mut w: Worker, place: Place) -> End needs { Machine } fails { Problem, v4l2.Error } {
-    let devices = v4l2.list()
-    std.sync.Shared.with_mutex(w.board) { mut b => b.devices = devices.clone() }
+    let devices = look_for_cameras(w.board)
     let device = pick_camera(devices, place.camera)?
     let (path, mode) = (devices[device].path.clone(), pick_mode(devices[device].modes, place.mode)?)
     w.others = false
@@ -348,7 +355,7 @@ priv fn Worker.attend(mut w: Worker, place: Place) -> End needs { Machine } fail
         // It can have been plugged in again with another number. Another camera never takes its place by itself:
         // nobody expects that one to be on.
         let name = devices[device].name
-        let now = v4l2.list()
+        let now = look_for_cameras(w.board)
         if !now.any({ d => d.path == path }) && now.any({ d => d.name == name && !d.output }) { return .Moved }
     }
 }

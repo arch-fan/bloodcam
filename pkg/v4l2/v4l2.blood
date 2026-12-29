@@ -47,6 +47,8 @@ pub struct Device {
     /// Whether it takes frames, as a virtual camera does, and does not give them.
     pub output: bool
     pub modes: Vec<Mode> = []
+    /// Why nothing more is known of it, or nothing.
+    pub problem: str = ""
 }
 
 @derive(Copy)
@@ -152,8 +154,17 @@ priv fn modes(fd: i32) -> Vec<Mode> needs { Native } {
     }
 }
 
-/// The cameras of this computer, real and virtual, by their number.
-pub fn list() -> Vec<Device> needs { Native, std.sys.Fs } {
+/// What to say of the device at `path` while it cannot be opened: what it was in `known`, or only its name and
+/// why. The number can be of another one now, but not with the same name.
+priv fn unopened(path: str, name: str, why: str, known: [Device]) -> Device {
+    for d in known { if d.path == path && d.name == name { return d.clone() } }
+    Device { path: path.clone(), name: name.clone(), output: false, problem: why.clone() }
+}
+
+/// The cameras of this computer, real and virtual, by their number. `known` is what this said the last time: a
+/// virtual camera only lets some programs in, and one browser can open it seven times, so one that is there and
+/// works can have no room to be looked at again.
+pub fn list(known: [Device]) -> Vec<Device> needs { Native, std.sys.Fs } {
     let numbers: Vec<u64> = []
     for e in std.sys.Fs.list("/dev") catch { std.sys.IoError { .. } => return [] } {
         if e.name.starts_with("video") && (try std.num.parse_u64(e.name[5..])).ok() is .Some(n) { numbers.push(n) }
@@ -162,7 +173,14 @@ pub fn list() -> Vec<Device> needs { Native, std.sys.Fs } {
     let out: Vec<Device> = []
     for n in numbers {
         let path = "/dev/video$n"
-        let fd = open_device(path) catch { Error { .. } => continue }
+        let fd = open_device(path) catch {
+            Error { message, .. } => {
+                // Linux says the name without opening it, and only while it is connected.
+                let name = std.sys.Fs.read("/sys/class/video4linux/video$n/name") catch { std.sys.IoError { .. } => continue }
+                out.push(unopened(path, std.text.from_utf8_lossy(name).trim(), message, known))
+                continue
+            }
+        }
         if describe(fd) is .Some(c) {
             let output = c.device_caps & HAS_OUTPUT != 0 && c.device_caps & HAS_CAPTURE == 0
             let found = if output { [] } else { modes(fd) }

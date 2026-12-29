@@ -156,8 +156,8 @@ fn start(options: Choices, no_window: bool) needs { rvm.Native, v4l2.Native, pip
 }
 
 fn show_devices() needs { rvm.Native, v4l2.Native, pipewire.Native, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
-    for d in v4l2.list() {
-        say("${d.path}  ${d.name}${if d.output { "  (virtual camera, free)" } else { "" }}")
+    for d in v4l2.list([]) {
+        say("${d.path}  ${d.name}${if d.output { "  (virtual camera, free)" } else if d.problem != "" { "  (${d.problem})" } else { "" }}")
         for m in worth(d.modes) { say("    ${mode_name(m)}") }
     }
     show_microphones()
