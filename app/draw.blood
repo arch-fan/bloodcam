@@ -54,9 +54,30 @@ priv fn draw_picture(p: Panel, t: ui.Theme, mut v: ui.View<Msg>, room: ui.Size) 
     let size = ui.Size { w: w * scale, h: h * scale }
     let frame = v.style(ui.Style { bg: .Some(t.surface), radius: 14.0, clip_children: true })
     v.col("frame", ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h }, align: .Center, justify: .Center, style: frame }) { mut v =>
-        if p.picture.is_none() { v.text("waiting", if p.report.problem == "" { "Starting the camera…" } else { "No picture" }, v.style(ui.Style { color: .Some(t.muted) })) } else { v.image("picture", size, p.picture) }
+        if p.is_off() {
+            v.col("off", ui.Box { h: .Hug, w: .Hug, gap: GAP, align: .Center }) { mut v =>
+                v.text("waiting", "The camera is off", v.style(ui.Style { color: .Some(t.muted) }))
+                ui.kit.button(mut v, "on", "Turn on", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, Msg.CameraOn { to: true })
+            }
+        } else if p.frozen {
+            v.stack("frozen", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                if !p.picture.is_none() { v.image("picture", size, p.picture) }
+                v.col("over", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets.all(EDGE) }) { mut v =>
+                    v.row("mark", ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { bg: .Some(t.bg), radius: 8.0, pad: ui.Insets.xy(10.0, 5.0) }) }) { mut v =>
+                        v.text("word", "Frozen", v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(CARE) }))
+                    }
+                }
+            }
+        } else if p.picture.is_none() {
+            v.text("waiting", if p.report.problem == "" { "Starting the camera…" } else { "No picture" }, v.style(ui.Style { color: .Some(t.muted) }))
+        } else { v.image("picture", size, p.picture) }
     }
 }
+
+priv fn Panel.is_off(p: Panel) -> bool { p.choices.camera_off == .Some(true) }
+
+/// The button that turns one of the two on or off.
+priv fn power(mut v: ui.View<Msg>, off: bool, turn: |bool| -> Msg) { ui.kit.button(mut v, "power", if off { "Turn on" } else { "Turn off" }, ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, turn(off)) }
 
 priv fn draw_side(p: Panel, t: ui.Theme, mut v: ui.View<Msg>) {
     let settings = p.page == .Settings
@@ -135,8 +156,10 @@ priv fn hint(mut v: ui.View<Msg>, key: str, text: str, color: ui.Color) {
 /// Whether others can see the picture, and what to do for it.
 priv fn Panel.camera_state(p: Panel, t: ui.Theme) -> State {
     let r = p.report
+    if p.is_off() { return State { color: t.subtle, word: "Off", line: "The other programs get a dark picture." } }
+    if p.frozen { return State { color: CARE, word: "Frozen", line: "The other programs go on with this picture." } }
     if r.problem != "" { return State { color: BAD, word: "Not working", line: sentence(r.problem) } }
-    if r.camera == "" { return State { color: t.subtle, word: "Starting", line: "One moment…" } }
+    if !r.live { return State { color: t.subtle, word: "Starting", line: "One moment. Some cameras need 20 seconds." } }
     let .Some(path) = r.output else { return State { color: CARE, word: "Only you see it", line: "Your calls need a virtual camera to see it: the README says how to add one." } }
     let name = if p.devices.find({ d => d.path == path }) is .Some(d) { d.name } else { path }
     State { color: GOOD, word: "Ready", line: "In your calls, choose the camera “$name”." }
@@ -145,6 +168,7 @@ priv fn Panel.camera_state(p: Panel, t: ui.Theme) -> State {
 /// Whether others can hear the microphone, and that there is nothing to do for it.
 priv fn Panel.microphone_state(p: Panel, t: ui.Theme) -> State {
     let h = p.heard
+    if p.choices.microphone_off == .Some(true) { return State { color: t.subtle, word: "Off", line: "The other programs hear silence." } }
     let wanted = p.choices.noise ?? NOISE
     if h.from == "" { return if h.problem == "" { State { color: t.subtle, word: "Starting", line: "One moment…" } } else { State { color: BAD, word: "Not working", line: sentence(h.problem) } } }
     if h.problem != "" { return State { color: CARE, word: "Noise not removed", line: sentence(h.problem) } }
@@ -163,6 +187,11 @@ priv fn Panel.microphone_state(p: Panel, t: ui.Theme) -> State {
 priv fn draw_camera(p: Panel, t: ui.Theme, mut v: ui.View<Msg>) {
     let c = p.choices
     title(t, mut v, true, .Some(p.camera_state(t)))
+    v.row("switches", ui.Box { h: .Hug, gap: GAP }) { mut v =>
+        power(mut v, p.is_off(), { to => Msg.CameraOn { to } })
+        // Without a picture there is nothing to freeze.
+        if !p.is_off() && (p.frozen || p.report.live) { ui.kit.button(mut v, "freeze", if p.frozen { "Unfreeze" } else { "Freeze" }, ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, Msg.Freeze { to: !p.frozen }) }
+    }
     let found = cameras(p.devices)
     let here = p.device()
     ui.kit.select(mut v, "which", "No camera", [p.devices[i].name.clone() for i in found], found.find_index({ i => here == .Some(i) }), p.menu == .Camera, .Dark, Msg.Open { menu: .Camera }, { index => Msg.Camera { index } })
@@ -189,6 +218,7 @@ priv fn draw_camera(p: Panel, t: ui.Theme, mut v: ui.View<Msg>) {
 
 priv fn draw_microphone(p: Panel, t: ui.Theme, mut v: ui.View<Msg>) {
     title(t, mut v, false, .Some(p.microphone_state(t)))
+    v.row("switches", ui.Box { h: .Hug }) { mut v => power(mut v, p.choices.microphone_off == .Some(true), { to => Msg.MicrophoneOn { to } }) }
     let sources = p.heard.sources
     let names: Vec<str> = []
     if sources.find({ s => s.default }) is .Some(s) { names.push("Default: ${s.description}") } else if sources.len() > 0 { names.push("Default") }
@@ -329,7 +359,7 @@ priv fn draw_camera_settings(p: Panel, t: ui.Theme, mut v: ui.View<Msg>) {
         ui.kit.select(mut v, "engine", "", ways, .Some(at), p.menu == .Engine, .Dark, Msg.Open { menu: .Engine }, { index => Msg.Engine { index } })
         if p.report.engine_note != "" { hint(mut v, "engine-note", sentence(p.report.engine_note), CARE) }
     }
-    if p.report.delay > 0.0 { hint(mut v, "now", "Now: ${p.report.engine_name}, ${whole(p.report.delay)} ms for each picture, ${whole(p.report.fps)} pictures a second.", t.muted) }
+    if p.report.delay > 0.0 && !p.frozen { hint(mut v, "now", "Now: ${p.report.engine_name}, ${whole(p.report.delay)} ms for each picture, ${whole(p.report.fps)} pictures a second.", t.muted) }
 
     label(t, mut v, "What is sent")
     let view = c.view ?? .Composition

@@ -27,6 +27,11 @@ enum Msg {
     /// Takes the chosen picture out of the gallery. It has to be said twice.
     Remove
     Open { menu: Menu }
+    /// Turns one of the two on or off.
+    CameraOn { to: bool }
+    MicrophoneOn { to: bool }
+    /// Leaves the picture that the others see as it is, or lets it go on.
+    Freeze { to: bool }
     Camera { index: u64 }
     Mode { index: u64 }
     Model { index: u64 }
@@ -39,6 +44,8 @@ enum Msg {
 
 struct Panel {
     choices: Choices
+    /// Whether the picture has to stay as it is.
+    frozen: bool = false
     report: Report = Report {}
     heard: Heard = Heard {}
     devices: Vec<v4l2.Device> = []
@@ -83,6 +90,7 @@ struct Todo {
     look: bool = false
     /// The worker has to be told of the choices.
     tell: bool = false
+    freeze: Option<bool> = .None
     /// Look again at which cameras there are.
     list: bool = false
     choose: bool = false
@@ -149,6 +157,9 @@ priv fn on(mut p: Panel, move msg: Msg) {
         .View { to } => p.choices.view = .Some(to)
         .Framing { to } => p.choices.framing = .Some(to)
         .Blur { to } => p.choices.blur = .Some(to)
+        .CameraOn { to } => p.choices.camera_off = .Some(!to)
+        .MicrophoneOn { to } => p.choices.microphone_off = .Some(!to)
+        .Freeze { to } => p.todo.freeze = .Some(to)
         // By its id, because two can have the same name.
         .Engine { index } => {
             let ids: Vec<str> = [SAVE, FAST]
@@ -256,8 +267,11 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
         let changed = false
         if todo.look {
             hush(bells.window)
-            let (over, version, stays) = std.sync.Shared.with_mutex(wishes) { mut w => (w.quit || w.open, w.version, w.icon) }
-            p.stays = stays
+            let (over, version) = std.sync.Shared.with_mutex(wishes) { mut w =>
+                p.stays = w.icon
+                p.frozen = w.frozen
+                (w.quit || w.open, w.version)
+            }
             if over { r.request_quit() }
             // The tray changed something. If the user did too, here and now, this window wins.
             if version != known && !todo.tell {
@@ -315,7 +329,10 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
         }
         if todo.tell || p.todo.tell {
             p.todo.tell = false
-            known = change(wishes, bells) { mut w => w.choices = p.choices.clone() }
+            known = change(wishes, bells) { mut w =>
+                w.choices = p.choices.clone()
+                if todo.freeze is .Some(to) { w.frozen = to }
+            }
             changed = true
         }
         // Now, because the end of the session does not wait for the window to be closed.
