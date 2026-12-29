@@ -92,7 +92,7 @@ printf '#!/bin/sh\nexec /usr/bin/clang --config=%%s "$@"\n' "$PWD/cc/clang.cfg" 
 chmod +x cc/bin/clang
 export PATH=$PWD/blood:$PATH BLOOD_CC=$PWD/cc/bin/clang BLOOD_PKG_CACHE=%{_sourcedir}/packages BLOOD_OFFLINE=1
 cd source
-blood build bloodcam.main -o ../bloodcam
+blood build bloodcam.main --opt s --lto full -o ../bloodcam
 chrpath --delete ../bloodcam
 
 %install

@@ -33,6 +33,13 @@ buildBloodPackage {
     ];
   };
   entry = "bloodcam.main";
+  # As in packaging/fedora/bloodcam.spec: a quarter smaller, and as fast.
+  extraBuildFlags = [
+    "--opt"
+    "s"
+    "--lto"
+    "full"
+  ];
   # The flake does it apart, so that who installs it does not wait for the tests.
   doCheck = false;
   env.BLOOD_CC = "${native.cc}/bin/clang";

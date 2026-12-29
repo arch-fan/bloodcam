@@ -14,8 +14,9 @@ packaging/build          # The rpm and the archive, in dist/. It only needs dock
 ```
 
 `blood run` builds and runs it at once. `blood build bloodcam.main -o bloodcam` takes longer and gives the
-fast one. The compiler, and how the package is built, come from
-[blood-nix](https://github.com/grisetio/blood-nix).
+fast one. The packages add `--opt s --lto full`, which takes most of a minute more, and gives one a quarter
+smaller and as fast. Blood does not unroll loops there, so the curves of `pkg/voice` are written step by step.
+The compiler, and how the package is built, come from [blood-nix](https://github.com/grisetio/blood-nix).
 
 - Tests are in `*_tests.blood`, beside what they test. They run where there is no GPU, camera or sound
   card, so what needs one is tried by hand. Say in the pull request with which hardware you tried it.
