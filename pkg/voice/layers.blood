@@ -132,9 +132,9 @@ fn Encoder.new(bins: u64, move front: Front, move steps: Vec<Separable>) -> Enco
 }
 
 /// Leaves its weights in 8 bits, as [[Products.shrink]].
-fn Encoder.shrink(mut e: Encoder) {
-    e.front.l.shrink()
-    for l in mut e.steps { l.mix.shrink() }
+fn Encoder.shrink(mut e: Encoder, largest: f32) {
+    e.front.l.shrink(largest)
+    for l in mut e.steps { l.mix.shrink(largest) }
 }
 
 /// Memory for the bins between two rows of zeros.
@@ -174,9 +174,9 @@ fn Gru.run(mut g: Gru, x: [f32], mut work: Work) needs { Native } {
     }
 }
 
-fn Gru.shrink(mut g: Gru) {
-    g.from.shrink()
-    g.own.shrink()
+fn Gru.shrink(mut g: Gru, largest: f32) {
+    g.from.shrink(largest)
+    g.own.shrink(largest)
 }
 
 /// A dense layer down to 256 numbers, and then GRU, one after the other: where a network remembers the voice.
@@ -195,9 +195,9 @@ fn Memory.run(mut m: Memory, x: [f32], mut work: Work) needs { Native } {
     }
 }
 
-fn Memory.shrink(mut m: Memory) {
-    m.start.shrink()
-    for g in mut m.grus { g.shrink() }
+fn Memory.shrink(mut m: Memory, largest: f32) {
+    m.start.shrink(largest)
+    for g in mut m.grus { g.shrink(largest) }
 }
 
 /// From what is known of a hop to how much of each band is voice.
@@ -243,17 +243,17 @@ fn GainsDecoder.run(mut d: GainsDecoder, x: [f32], found: [Vec<f32>], mut work: 
     sigmoid(mut d.gains)
 }
 
-fn GainsDecoder.shrink(mut d: GainsDecoder) {
-    d.memory.shrink()
-    d.end.shrink()
+fn GainsDecoder.shrink(mut d: GainsDecoder, largest: f32) {
+    d.memory.shrink(largest)
+    d.end.shrink(largest)
     d.more = match move d.more {
         .Some(l) => {
-            l.shrink()
+            l.shrink(largest)
             .Some(l)
         }
         .None => .None
     }
-    for l in mut d.wider { l.mix.shrink() }
+    for l in mut d.wider { l.mix.shrink(largest) }
 }
 
 /// From what is known of a hop to the filter over time of the lowest bins.
@@ -282,11 +282,11 @@ fn FilterDecoder.run(mut d: FilterDecoder, x: [f32], found: [f32], mut work: Wor
     for g in 0..16 { add_to(work.b[g * 64..g * 64 + 60], mut d.by[g * 60..g * 60 + 60]) }
 }
 
-fn FilterDecoder.shrink(mut d: FilterDecoder) {
-    d.memory.shrink()
-    d.skip.shrink()
-    d.end.shrink()
-    d.path.shrink()
+fn FilterDecoder.shrink(mut d: FilterDecoder, largest: f32) {
+    d.memory.shrink(largest)
+    d.skip.shrink(largest)
+    d.end.shrink(largest)
+    d.path.shrink(largest)
 }
 
 /// Two layers in one: the sum over five hops, `over`, has ten channels, each from half of the 64; and `mix` has ten from ten.

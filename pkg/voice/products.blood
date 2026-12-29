@@ -28,8 +28,8 @@ pub struct Products {
     priv ins: u64
     /// 0 for a layer that ends in a ReLU.
     priv least: f32
-    /// Whether the weights are in 8 bits, after [[Products.shrink]].
-    priv small: bool
+    /// After [[Products.shrink]], that leaves the weights in 8 bits, the largest that a number can be; before, 0.
+    priv largest: f32
 }
 
 /// Rows of numbers as whole numbers, on their way to a product: memory that all products share.
@@ -88,7 +88,7 @@ pub fn Products.new(groups: u64, ins: u64, outs: u64, relu: bool, weight: (u64, 
             parts.push(part)
         }
     }
-    Products { parts: parts, of: of, groups: groups, ins: n, least: if relu { 0.0 } else { std.f32.NEG_INFINITY }, small: false }
+    Products { parts: parts, of: of, groups: groups, ins: n, least: if relu { 0.0 } else { std.f32.NEG_INFINITY }, largest: 0.0 }
 }
 
 priv fn up(x: u64, to: u64) -> u64 { (x + to - 1) / to * to }
@@ -100,26 +100,27 @@ priv fn bytes(x: [f32; 64]) -> Part {
 }
 
 /// All the rows of a batch are made whole first, and then go through the weights of a tile, so that those stay near.
-pub fn Products.run(l: Products, x: [f32], mut whole: Whole, mut y: [f32]) needs { Native } { l.run_on(Native.has_dot(), x, mut whole, mut y) }
+pub fn Products.run(l: Products, x: [f32], mut whole: Whole, mut y: [f32]) needs { Native } { l.run_on(Native.largest() == 255.0, x, mut whole, mut y) }
 
-/// `native` is whether the products are made in [[Native]] or here. The same bits come out.
-fn Products.run_on(l: Products, native: bool, x: [f32], mut whole: Whole, mut y: [f32]) needs { Native } {
+/// `dot` is whether the processor makes the products with one instruction. The same bits come out.
+fn Products.run_on(l: Products, dot: bool, x: [f32], mut whole: Whole, mut y: [f32]) needs { Native } {
     let (n, tiles) = (l.groups * l.ins, l.of.len() / 4)
     let (m, each) = (tiles * 64, l.parts.len() / tiles)
-    let (rows, most, words) = (x.len() / n, whole.pairs.len() / (n / 2), l.ins / (if l.small { 4 } else { 2 }))
+    let small = l.largest > 0.0
+    let (rows, most, words) = (x.len() / n, whole.pairs.len() / (n / 2), l.ins / (if small { 4 } else { 2 }))
     let first = 0u64
     while first < rows {
         let some = std.num.min(most, rows - first)
-        if l.small {
-            Native.round(x[first * n..(first + some) * n], some * l.groups, words, mut whole.pairs, mut whole.scales, mut whole.lowest)
+        if small {
+            Native.round(x[first * n..(first + some) * n], some * l.groups, words, l.largest, mut whole.pairs, mut whole.scales, mut whole.lowest)
         } else {
             for g in 0..some * l.groups {
                 let at = first * n + g * l.ins
                 whole.scales[g] = round(x[at..at + l.ins], mut whole.pairs[g * words..g * words + words])
             }
         }
-        if native || l.small {
-            Native.product(l.small, l.parts, tiles, words, whole.pairs, l.groups, some, l.of, whole.scales, whole.lowest, l.least, mut y[first * m..(first + some) * m])
+        if dot || small {
+            Native.product(dot, small, l.parts, tiles, words, whole.pairs, l.groups, some, l.of, whole.scales, whole.lowest, l.least, mut y[first * m..(first + some) * m])
         } else {
             for t in 0..tiles {
                 for r in 0..some {

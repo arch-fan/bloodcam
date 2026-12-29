@@ -205,26 +205,26 @@ priv fn Block.run(mut b: Block, mut x: [f32], mut work: Work) needs { Native } {
     add_normal(work.a[0..n], b.end_norm.of, b.end_norm.bias, mut x)
 }
 
-priv fn Block.shrink(mut b: Block) {
-    for l in mut b.from { l.shrink() }
-    for l in mut b.own { l.shrink() }
-    b.join.shrink()
-    b.time.shrink()
-    b.end.shrink()
+priv fn Block.shrink(mut b: Block, largest: f32) {
+    for l in mut b.from { l.shrink(largest) }
+    for l in mut b.own { l.shrink(largest) }
+    b.join.shrink(largest)
+    b.time.shrink(largest)
+    b.end.shrink(largest)
 }
 
 /// Leaves all the weights in 8 bits, as [[Products.shrink]].
-fn Dpdf.shrink(mut n: Dpdf) {
-    n.bands.shrink()
-    n.low.shrink()
-    for b in mut n.over_bands.blocks { b.shrink() }
-    for b in mut n.over_low.blocks { b.shrink() }
-    n.join_bands.shrink()
-    n.join_low.shrink()
-    n.memory.shrink()
-    n.end.shrink()
-    n.gains.shrink()
-    n.filter.shrink()
+fn Dpdf.shrink(mut n: Dpdf, largest: f32) {
+    n.bands.shrink(largest)
+    n.low.shrink(largest)
+    for b in mut n.over_bands.blocks { b.shrink(largest) }
+    for b in mut n.over_low.blocks { b.shrink(largest) }
+    n.join_bands.shrink(largest)
+    n.join_low.shrink(largest)
+    n.memory.shrink(largest)
+    n.end.shrink(largest)
+    n.gains.shrink(largest)
+    n.filter.shrink(largest)
 }
 
 /// `past` has the last five hops, and `y` gets what is voice in the oldest one.
