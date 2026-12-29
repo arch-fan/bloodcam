@@ -255,6 +255,8 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
     defer r.close()
     let (choices, known) = std.sync.Shared.with_mutex(wishes) { mut w => (w.choices.clone(), w.version) }
     let saved = choices.clone()
+    // What this window and the others had the last time that they told each other.
+    let agreed = choices.clone()
     // Nobody rings for what was already on the boards.
     let p = Panel { choices, gallery: pictures.clone(), models: models.clone(), todo: Todo { look: true } }
     std.sync.Shared.with_mutex(board) { mut b =>
@@ -314,9 +316,10 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
                 (w.quit || w.open, w.version)
             }
             if over { r.request_quit() }
-            // The tray changed something. If the user did too, here and now, this window wins.
+            // The tray changed something. If the user did too, here and now, it comes below.
             if version != known && !todo.tell {
                 p.choices = std.sync.Shared.with_mutex(wishes) { mut w => w.choices.clone() }
+                agreed = p.choices.clone()
                 known = version
                 changed = true
             }
@@ -376,9 +379,12 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
         if todo.tell || p.todo.tell {
             p.todo.tell = false
             known = change(wishes, bells) { mut w =>
-                w.choices = p.choices.clone()
+                // Only what changed here: the tray can have turned something off in this moment.
+                w.choices = p.choices.merge(agreed, w.choices)
+                p.choices = w.choices.clone()
                 if todo.freeze is .Some(to) { w.frozen = to }
             }
+            agreed = p.choices.clone()
             changed = true
         }
         // Now, because the end of the session does not wait for the window to be closed.

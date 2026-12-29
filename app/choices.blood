@@ -123,15 +123,20 @@ pub struct Line { pub key: str, pub value: str }
 /// `top`, or `below` when it says nothing.
 fn first<T: std.Clone>(top: Option<T>, below: Option<T>) -> Option<T> { if top is .None { below.clone() } else { top.clone() } }
 
+/// `now` if it is not what it was `before`, or what the `others` say.
+fn newer<T: std.Clone + std.Eq>(now: Option<T>, before: Option<T>, others: Option<T>) -> Option<T> { if now == before { others.clone() } else { now.clone() } }
+
 fn add_line<T: Written>(mut out: Vec<Line>, key: str, v: Option<T>) {
     if v is .Some(x) { out.push(Line { key: key.clone(), value: Written.toml(x) }) }
 }
 
 /// A struct of options that can be put over another one, and written to a file.
-@deriver(bloodcam.derive_layer, uses: [bloodcam.first, bloodcam.add_line, bloodcam.Line])
+@deriver(bloodcam.derive_layer, uses: [bloodcam.first, bloodcam.newer, bloodcam.add_line, bloodcam.Line])
 priv trait Layer {
     /// Each option of `top`, or the one of `below` when `top` leaves it out.
     fn over(top: Self, below: Self) -> Self
+    /// `others` with what is not in `now` as it was `before`, for two that change it at once not to undo each other.
+    fn merge(now: Self, before: Self, others: Self) -> Self
     /// The options that say something.
     fn write_lines(v: Self, mut out: Vec<Line>)
 }
@@ -141,10 +146,12 @@ priv trait Layer {
 pub fn derive_layer(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
     let b = std.meta.builder(s)
     let first = std.meta.declared_use(s, "bloodcam.first")?
+    let newer = std.meta.declared_use(s, "bloodcam.newer")?
     let add_line = std.meta.declared_use(s, "bloodcam.add_line")?
     let top = std.meta.param(mut b, 0)
     let below = std.meta.param(mut b, 1)
-    let merged: Vec<std.meta.FieldInit> = []
+    let others = std.meta.param(mut b, 2)
+    let (merged, mixed): (Vec<std.meta.FieldInit>, Vec<std.meta.FieldInit>) = ([], [])
     let steps: Vec<std.meta.Step> = []
     for f in s.fields() {
         if std.meta.instance_item(s, f.ty, "std.Option") is .None {
@@ -153,13 +160,16 @@ pub fn derive_layer(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
         let field = f.name.clone()
         let key = std.meta.str_lit(mut b, f.name)
         merged.push(std.meta.FieldInit { name: f.name.clone(), value: quote { $first($top.$field, $below.$field) } })
+        mixed.push(std.meta.FieldInit { name: f.name.clone(), value: quote { $newer($top.$field, $below.$field, $others.$field) } })
         steps.push(std.meta.Step.Do { expr: quote { $add_line(mut $below, $key, $top.$field) } })
     }
     let unit = quote { () }
     let lines = std.meta.seq(mut b, steps, unit)
     let over = std.meta.quote_record(mut b, s.target, merged)
+    let merge = std.meta.quote_record(mut b, s.target, mixed)
     std.meta.emit(b, [
         std.meta.ImplFn { name: "over", overflow: .Default, body: over }
+        std.meta.ImplFn { name: "merge", overflow: .Default, body: merge }
         std.meta.ImplFn { name: "write_lines", overflow: .Default, body: lines }
     ])
 }

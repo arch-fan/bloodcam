@@ -45,6 +45,16 @@ test "every choice is there the next time, whatever its text has" {
     }
 }
 
+test "the window and the tray do not undo what the other one did in the same moment" {
+    let before = Choices { background: .Some(.Blur), blur: .Some(50) }
+    let window = Choices { blur: .Some(80), ..before.clone() }
+    let tray = Choices { camera_off: .Some(true), background: .Some(.Off), ..before.clone() }
+    assert written(window.merge(before, tray)) == written(Choices { camera_off: .Some(true), background: .Some(.Off), blur: .Some(80) })
+    // All of them, also what is taken away.
+    assert written(all_choices("a").merge(before, tray)) == written(all_choices("a"))
+    assert written(before.merge(all_choices("a"), all_choices("a"))) == written(before)
+}
+
 test "every word that the command line takes is one that the file takes" {
     provide { std.sys.MemFs, std.sys.Env.Test } {
         for (key, words) in [("background", cli.Value.choices<Background>()), ("view", cli.Value.choices<View>()), ("framing", cli.Value.choices<Framing>()), ("noise", cli.Value.choices<Noise>())] {
