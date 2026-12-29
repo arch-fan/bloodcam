@@ -65,6 +65,8 @@ if modprobe v4l2loopback; then
   systemctl enable "$unit" >&2
   systemctl restart "$unit"
   is_there || fail camera
+  # Until udev has seen it only root can open it, and the window looks for it as soon as this ends.
+  udevadm settle --timeout=10
   say ready
   exit 0
 fi
