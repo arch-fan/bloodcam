@@ -25,22 +25,29 @@ jobs:
           persist-credentials: false
           fetch-depth: 0 # For the messages of the commits.
 
-      # Blood and wgpu-native are in no public cache of Nix, and building them is most of the time.
-      # They only change with these files.
+      # What is in no public cache of Nix: above all Blood and wgpu-native, which take minutes to build. They only
+      # change with these files. Without this cache, or if something of it is wrong, Nix builds what is missing.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: cache
         with:
           path: /home/runner/nix-cache
-          key: nix-${{ runner.arch }}-${{ hashFiles('flake.lock', 'package.lock', 'workspace.blood', 'nix/native.nix', 'packaging/wgpu-native.patch') }}
+          key: nix-${{ hashFiles('flake.lock', 'package.lock', 'workspace.blood', 'nix/native.nix', 'packaging/wgpu-native.patch') }}
       - name: Make the folder of the cache before Nix does, as root
         run: mkdir -p /home/runner/nix-cache/nar
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
         with:
-          extra_nix_config: extra-substituters = file:///home/runner/nix-cache?trusted=true
+          extra_nix_config: |
+            extra-substituters = file:///home/runner/nix-cache?trusted=true
+            fallback = true
       # Before the checks, so that it is not lost when they fail.
-      - name: Fill the cache with all that the dev shell has
+      - name: Fill the cache with what the dev shell and the package need, and cache.nixos.org does not have
         if: steps.cache.outputs.cache-hit != 'true'
-        run: nix copy --to 'file:///home/runner/nix-cache?compression=zstd' .#devShells.x86_64-linux.default.inputDerivation
+        run: |
+          nix copy --to 'file:///home/runner/nix-cache?compression=none' .#{devShells,packages}.x86_64-linux.default.inputDerivation
+          cd /home/runner/nix-cache
+          grep --files-with-matches '^Sig: cache.nixos.org-1:' ./*.narinfo | while read -r info; do
+            rm -f "$(sed -n 's/^URL: //p' "$info")" "$info"
+          done
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: steps.cache.outputs.cache-hit != 'true'
         with:
