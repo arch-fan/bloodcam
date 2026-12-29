@@ -86,7 +86,9 @@ jobs:
     needs: [version, check, packages]
     if: ${{ !failure() && !cancelled() && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
+    # It has the subkeys that sign, and only gives them to main.
+    environment: release
     permissions:
       # To push the commit and the tag, and to publish the release.
       contents: write
@@ -99,6 +101,12 @@ jobs:
         with:
           name: packages
           path: dist
+      - name: Sign
+        env:
+          SIGNING_SUBKEY_HYBRID: ${{ secrets.SIGNING_SUBKEY_HYBRID }}
+          SIGNING_SUBKEY_CLASSIC: ${{ secrets.SIGNING_SUBKEY_CLASSIC }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: packaging/sign "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/"
 
       # All or nothing, and only forward: if somebody has pushed to main meanwhile, nothing is published. This push
       # does not start other workflows, because it is made with the token of this one.
@@ -114,3 +122,19 @@ jobs:
           gh auth setup-git
           git push --atomic origin FETCH_HEAD:refs/heads/main FETCH_HEAD:refs/heads/stable "FETCH_HEAD:refs/tags/$TAG"
           base64 --decode <<<"$NOTES" | gh release create "$TAG" --verify-tag --notes-file - dist/*
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: site
+
+  # The repository where Fedora finds the new versions, once the rpm that it names is there.
+  repository:
+    needs: publish
+    if: ${{ !failure() && !cancelled() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: github-pages
+    permissions:
+      pages: write
+      id-token: write # GitHub Pages asks for it, to know who publishes.
+    steps:
+      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

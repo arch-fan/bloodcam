@@ -64,7 +64,8 @@ It needs a desktop with Wayland, as those of GNOME and KDE are now.
 For Fedora 44 and later, on a computer with an Intel or AMD processor:
 
 ```sh
-sudo dnf install https://github.com/arch-fan/bloodcam/releases/latest/download/bloodcam.x86_64.rpm
+sudo dnf config-manager addrepo --from-repofile=https://arch-fan.github.io/bloodcam/rpm/bloodcam.repo
+sudo dnf install bloodcam
 ```
 
 Then open **Bloodcam** from the menu. The microphone already works. For the camera, press **Add the virtual camera** and
@@ -73,8 +74,8 @@ write your password: it takes some minutes, and it is only done once.
 If your computer has Secure Boot, the window then says how to accept the driver of the camera, with one restart.
 [What the button does](docs/settings.md#the-virtual-camera-on-fedora).
 
-To get a new version, run the same command again. If you prefer not to use a terminal, download
-[that file](https://github.com/arch-fan/bloodcam/releases/latest/download/bloodcam.x86_64.rpm) and open it.
+New versions come with the updates of your system. If you prefer not to use a terminal, download
+[the rpm](https://github.com/arch-fan/bloodcam/releases/latest/download/bloodcam.x86_64.rpm) and open it.
 
 ### Nix and NixOS
 

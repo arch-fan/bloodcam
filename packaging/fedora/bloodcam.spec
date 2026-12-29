@@ -108,6 +108,8 @@ install -Dp -m 644 bloodcam-camera.repo -t %{buildroot}%{data}
 install -Dp -m 644 bloodcam-camera.service -t %{buildroot}%{_unitdir}
 install -Dp -m 644 io.github.arch_fan.bloodcam.policy -t %{buildroot}%{_datadir}/polkit-1/actions
 install -Dp -m 644 io.github.arch_fan.bloodcam.metainfo.xml -t %{buildroot}%{_metainfodir}
+# Who installs only the rpm gets the new versions too.
+install -Dp -m 644 bloodcam.repo -t %{buildroot}%{_sysconfdir}/yum.repos.d
 # The button writes it, and it goes away with the package.
 install -Dp -m 644 /dev/null %{buildroot}%{_sysconfdir}/yum.repos.d/bloodcam-camera.repo
 
@@ -138,4 +140,5 @@ appstream-util validate-relax --nonet %{buildroot}%{_metainfodir}/*.xml
 %{_datadir}/icons/hicolor/*/apps/bloodcam*.png
 %{_datadir}/polkit-1/actions/io.github.arch_fan.bloodcam.policy
 %{_metainfodir}/io.github.arch_fan.bloodcam.metainfo.xml
+%config(noreplace) %{_sysconfdir}/yum.repos.d/bloodcam.repo
 %ghost %{_sysconfdir}/yum.repos.d/bloodcam-camera.repo

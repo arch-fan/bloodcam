@@ -72,7 +72,10 @@ In GitHub, **Actions → Release → Run workflow**, on `main`:
    the changelog.
 2. The rpm and the archive are built from that commit. At the same time it is checked, if the last commit of `main` has
    not passed the checks yet.
-3. `main`, `stable` and the tag go to that commit in one push, and the release is published with them. If `main` has
+3. `packaging/sign` signs them, with two subkeys that only the runs from `main` can read. The public keys are in
+   `packaging/keys`.
+4. `main`, `stable` and the tag go to that commit in one push, and the release is published with them. If `main` has
    moved meanwhile, nothing is pushed or published: run it again.
+5. The index for the `dnf` of Fedora goes to GitHub Pages. The rpm that it names is that of the release.
 
 `stable` is the branch that people have in their flakes. Only the release moves it.

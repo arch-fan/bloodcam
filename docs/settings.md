@@ -118,6 +118,26 @@ rm -r ~/.local/bin/bloodcam ~/.local/share/{bloodcam,licenses/bloodcam,applicati
 rm ~/.local/share/icons/hicolor/*/apps/bloodcam*.png
 ```
 
+To check that it is the one that was published, with GnuPG:
+
+```sh
+url=https://github.com/arch-fan/bloodcam/releases/latest/download/bloodcam.x86_64.tar.gz
+curl -fLO $url -O $url.asc
+curl -f https://arch-fan.github.io/bloodcam/rpm/arch-fan-classic.asc | gpg --import
+gpg --verify bloodcam.x86_64.tar.gz.asc
+```
+
+The key is `D076 3E2A 3236 339E 2221  4BEC 74BE EC21 42A0 691E`.
+
+## The new versions on Fedora
+
+They come from a repository of Bloodcam, `/etc/yum.repos.d/bloodcam.repo`. The rpm has it too, so it is there also when
+you install only that file. The first time, `dnf` asks if you accept the key that signs them:
+
+`87C0 AB7D B3C5 18BB 36F6 D81F 4D88 5C73 5848 9F09 0EFB 8D8E 7906 9708 560F 41B4`
+
+It is ML-DSA-87 with Ed448, so a quantum computer does not break it either.
+
 ## The virtual camera on Fedora
 
 A virtual camera needs the driver `v4l2loopback`, which Fedora does not have. The button **Add the virtual camera** runs

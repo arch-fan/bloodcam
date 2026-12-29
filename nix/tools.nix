@@ -79,7 +79,7 @@ rec {
         deadnix --fail
         actionlint .github/workflows/*.yml
         zizmor --quiet --offline .
-        shellcheck packaging/{build,install,fedora/add-camera}
+        shellcheck packaging/{build,install,sign,fedora/add-camera}
         typos
 
         blood check

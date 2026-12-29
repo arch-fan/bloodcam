@@ -1,0 +1,7 @@
+# Where Fedora finds the new versions of Bloodcam. The release makes it, with packaging/sign.
+[bloodcam]
+name=Bloodcam
+baseurl=https://arch-fan.github.io/bloodcam/rpm
+gpgkey=https://arch-fan.github.io/bloodcam/rpm/arch-fan.asc
+gpgcheck=1
+skip_if_unavailable=1
