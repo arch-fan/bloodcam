@@ -229,6 +229,9 @@ priv fn pictures_filter() -> portal.Filter {
     portal.Filter { name: "Pictures", kinds: [portal.Kind.mime(x) for x in ["image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp"]] }
 }
 
+/// How long a window can be without being drawn before it is one that nobody sees, in nanoseconds.
+priv const HIDDEN: u64 = 1_000_000_000
+
 /// Shows the window until it is closed, the user quits, or somebody asks for the window again: then the main
 /// thread opens another one. What is chosen in it goes to `wishes`, and what others change there comes back.
 fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sync.Shared<std.sync.Mutex<Board>>, heard: view std.sync.Shared<std.sync.Mutex<Heard>>, ask: std.sync.Sink<Job>, bells: Bells, pictures: Vec<Picture>, models: Vec<str>) needs { ui.WindowHost, rvm.Native, v4l2.Native, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Unix, std.os.EpollSys } fails { Problem } {
@@ -250,6 +253,8 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
     }
     let chooser: Option<portal.Chooser> = .None
     let icon = find_icon()
+    // The last time that the window was on a screen, and whether the camera knows that it is.
+    let (shown_at, watched) = (std.sys.Clock.now(), true)
     while r.next(
         mut p,
         { _, mut sh =>
@@ -263,6 +268,17 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
     ) {
         // It would try for ever, because it has descriptors to look at.
         if r.open_error_count() > 0 { break }
+        // The desktop does not draw a window that is minimized or in another workspace, and then the camera does
+        // not have to work for it.
+        let _ = r.with_window(ui.app.MAIN) { mut w => if w.last_gpu_us > 0 { shown_at = std.sys.Clock.now() } }
+        let seen = std.sys.Clock.now() - shown_at < HIDDEN
+        if seen != watched {
+            watched = seen
+            std.sync.Shared.with_mutex(board) { mut b => b.watched = seen }
+            ring(bells.camera)
+        }
+        // To know when it is seen again.
+        if !seen { r.invalidate(ui.app.MAIN) }
         let todo = std.mem.replace(mut p.todo, Todo {})
         let changed = false
         if todo.look {
