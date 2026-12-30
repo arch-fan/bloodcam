@@ -44,7 +44,7 @@ jobs:
         id: cache
         with:
           path: /home/runner/nix-cache
-          key: nix-${{ hashFiles('flake.lock', 'package.lock', 'workspace.blood', 'nix/native.nix', 'packaging/wgpu-native.patch') }}
+          key: nix-${{ hashFiles('flake.lock', 'package.lock', 'workspace.blood', 'nix/native.nix', 'packaging/wgpu-native.*') }}
       - name: Make the folder of the cache before Nix does, as root
         run: mkdir -p /home/runner/nix-cache/nar
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1

@@ -10,10 +10,11 @@ let
       RUSTFLAGS = "-Cforce-unwind-tables=no";
     };
     stripAllList = [ "lib" ];
-    # What packaging/wgpu-native.spec takes out, and why.
+    # What packaging/wgpu-native.spec changes in the libraries that it is made with, and why.
     postPatch = (old.postPatch or "") + ''
       grep -l ' _shader_module: ' "$cargoDepsCopy"/*/wgpu-core-*/src/{pipeline,device/resource}.rs |
         xargs sed -i '/ _shader_module: /d'
+      patch -d "$cargoDepsCopy"/source-registry-0 -p1 <${../packaging/wgpu-native.crates.patch}
     '';
   });
   # What pkg/ui, pkg/wgpu and pkg/pipewire compile and link against.

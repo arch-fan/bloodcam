@@ -31,7 +31,7 @@ END
 
 # Rust is only here.
 FROM tools AS wgpu-native
-COPY packaging/wgpu-native.patch packaging/wgpu-native.spec ./
+COPY packaging/wgpu-native.* ./
 RUN dnf -y -q builddep --setopt=install_weak_deps=False wgpu-native.spec && rpmbuild -bb wgpu-native.spec
 
 FROM tools
