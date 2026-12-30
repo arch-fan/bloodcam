@@ -181,10 +181,17 @@ priv fn check_memory(p: Plan) {
         }
         for v in used.items_view() { assert there.any({ x => x.value == v }) }
         if i == p.steps.len() { break }
-        for o in p.steps[i].outputs {
-            let new = held(p, o.value)
-            // The cell that is always zero, and what a step has for itself, are after everything.
-            assert new.to <= p.zero && p.zero < p.scratch && p.scratch <= p.heap
+        let written = [held(p, o.value) for o in p.steps[i].outputs]
+        if p.steps[i].way == .Winograd {
+            // What the step has for itself is there from before it ends to read until after it starts to write.
+            let own = Held { value: std.u64.MAX, from: p.steps[i].scratch, to: p.steps[i].scratch + cells_of(p, p.steps[i].anchor) }
+            for x in there { if used.contains(x.value) { assert x.to <= own.from || x.from >= own.to } }
+            for x in written { assert x.to <= own.from || x.from >= own.to }
+            written.push(own)
+        }
+        for new in written {
+            // The cell that is always zero is after everything.
+            assert new.to <= p.zero && p.zero < p.heap
             there.retain { x => x.to <= new.from || x.from >= new.to }
             there.push(new)
         }
@@ -267,7 +274,7 @@ test "the kernels of a network are the same as the last time" {
         for s in all_kernels(p, layers, f16)? { all.push("${s.name} ${s.groups.x} ${s.groups.y} ${s.groups.z}\n${s.wgsl}") }
         all.push(write_matte(p, layers, f16)?)
     }
-    assert std.enc.hex_str(std.hash.blake3(std.bytes.of_str(all)))[0..16] == "10cf05c15d5339dc"
+    assert std.enc.hex_str(std.hash.blake3(std.bytes.of_str(all)))[0..16] == "b4dd0cd2d8c3fa2b"
 }
 
 test "the weights fill their places one after the other, and each convolution finds its own" {

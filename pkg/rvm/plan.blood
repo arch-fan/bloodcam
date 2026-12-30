@@ -30,6 +30,8 @@ priv struct Step {
     tall: u64 = 1
     /// The values that are computed here, and not read from memory.
     inside: Set<u64> = Set.new()
+    /// Where the step leaves what only it uses.
+    scratch: u64 = 0
 }
 
 /// Where a value is in the heap, counted in `vec4`. `border` is how many pixels of zeros it has
@@ -48,9 +50,8 @@ priv struct Plan {
     steps: Vec<Step> = []
     places: Vec<Option<Place>> = []
     heap: u64 = 0
-    /// A place that is always zero, and one where a step leaves what only it uses.
+    /// A place that is always zero.
     zero: u64 = 0
-    scratch: u64 = 0
     /// The fewest invocations that the GPU runs as one, and how many rows of 16 a workgroup has for that.
     together: u64
     rows: u64
@@ -429,21 +430,27 @@ priv fn choose_places(mut p: Plan) fails { Error } {
         for o in p.steps[i].outputs.clone() {
             if p.places[o.value] is .Some(_) { continue }
             let border = borders[o.value]
-            let size = room(shape(p, o.value), border)
-            let busy: Vec<(u64, u64)> = []
-            for v in 0..p.places.len() {
-                if p.places[v] is .Some(q) && q.first <= last[o.value] && q.last >= i { busy.push((q.at, q.at + room(shape(p, v), q.border))) }
-            }
-            busy.sort_by { a, b => std.Ord.cmp(a.0, b.0) }
-            let at: u64 = 0
-            for b in busy {
-                if b.0 >= at + size { break }
-                at = std.num.max(at, b.1)
-            }
+            let at = take(mut p, room(shape(p, o.value), border), i, last[o.value])
             p.places[o.value] = .Some(Place { at, border, first: i, last: last[o.value] })
-            p.heap = std.num.max(p.heap, at + size)
         }
+        if p.steps[i].way == .Winograd { p.steps[i].scratch = take(mut p, cells_of(p, p.steps[i].anchor), i, i) }
     }
+}
+
+/// The first `size` cells of the heap that nothing uses from the step `first` to the step `last`.
+priv fn take(mut p: Plan, size: u64, first: u64, last: u64) -> u64 {
+    let busy: Vec<(u64, u64)> = []
+    for v in 0..p.places.len() {
+        if p.places[v] is .Some(q) && q.first <= last && q.last >= first { busy.push((q.at, q.at + room(shape(p, v), q.border))) }
+    }
+    busy.sort_by { a, b => std.Ord.cmp(a.0, b.0) }
+    let at: u64 = 0
+    for b in busy {
+        if b.0 >= at + size { break }
+        at = std.num.max(at, b.1)
+    }
+    p.heap = std.num.max(p.heap, at + size)
+    at
 }
 
 /// How many rows of 16 invocations a workgroup has, for a GPU that runs no fewer than `together` as one. One row is the best
@@ -460,8 +467,6 @@ priv fn plan(move net: Net, sent: Option<u64> = .None, together: u64 = 8) -> Pla
     choose_steps(mut p)
     choose_places(mut p)?
     p.zero = p.heap
-    p.scratch = p.heap + 16
-    p.heap = p.scratch
-    for s in p.steps { if s.way == .Winograd { p.heap = std.num.max(p.heap, p.scratch + cells_of(p, s.anchor)) } }
+    p.heap += 16
     p
 }

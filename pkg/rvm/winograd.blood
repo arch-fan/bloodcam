@@ -107,7 +107,7 @@ priv fn write_points(p: Plan, step: Step, t: Tiles, move g: Gen) -> Source fails
     }
     line(mut g, "}")
     line(mut g, "workgroupBarrier();")
-    line(mut g, "let to = ${p.scratch}u + (s * ${t.high}u + wg.y) * ${t.row}u + wg.x * 16u + id.x;")
+    line(mut g, "let to = ${step.scratch}u + (s * ${t.high}u + wg.y) * ${t.row}u + wg.x * 16u + id.x;")
     line(mut g, "for (var f = id.y; f < 6u; f += 4u) {")
     for j in 0..6 { line(mut g, "let d$j = M[f * 72u + ${j % 4 * 18 + j / 4}u + id.x];") }
     forward(mut g)
@@ -129,7 +129,7 @@ priv fn write_products(p: Plan, step: Step, t: Tiles, move g: Gen) -> Source fai
     line(mut g, "let at = (wg.y * ${p.rows}u + id.y) * ${16 * tall}u + id.x;")
     // The last workgroups may have fewer rows.
     if ceil_div(t.each() / 16, tall) % p.rows != 0 { line(mut g, "if (at >= ${t.each()}u) { return; }") }
-    line(mut g, "let from_ = ${p.scratch}u + wg.z * ${t.inputs * t.each()}u + at;")
+    line(mut g, "let from_ = ${step.scratch}u + wg.z * ${t.inputs * t.each()}u + at;")
     line(mut g, "let w = ${weights}u + (wg.z * ${blocks}u + wg.x) * ${t.inputs * block * 4}u;")
     for b in 0..block { for q in 0..tall { line(mut g, "var a${b}_$q = V(0.0);") } }
     let even = t.inputs / 2 * 2
@@ -145,7 +145,7 @@ priv fn write_products(p: Plan, step: Step, t: Tiles, move g: Gen) -> Source fai
         }
         line(mut g, "}")
     }
-    line(mut g, "let to = ${p.scratch + 36 * t.inputs * t.each()}u + (wg.z * ${t.outputs}u + wg.x * ${block}u) * ${t.each()}u + at;")
+    line(mut g, "let to = ${step.scratch + 36 * t.inputs * t.each()}u + (wg.z * ${t.outputs}u + wg.x * ${block}u) * ${t.each()}u + at;")
     for q in 0..tall {
         // The last invocations may have fewer tiles.
         line(mut g, if q > 0 && t.each() / 16 % tall != 0 { "if (at + ${q * 16}u < ${t.each()}u) {" } else { "{" })
@@ -167,7 +167,7 @@ priv fn write_pixels(p: Plan, step: Step, t: Tiles, move g: Gen) -> Source fails
     line(mut g, "@compute @workgroup_size(16, 4)")
     line(mut g, "fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) id: vec3<u32>) {")
     line(mut g, "let s = wg.x; let x = (wg.y * 16u + id.x) * 4u;")
-    line(mut g, "let from_ = ${p.scratch + 36 * t.inputs * t.each()}u + (s * ${t.high}u + wg.z) * ${t.row}u + x / 4u;")
+    line(mut g, "let from_ = ${step.scratch + 36 * t.inputs * t.each()}u + (s * ${t.high}u + wg.z) * ${t.row}u + x / 4u;")
     line(mut g, "for (var f = id.y; f < 6u; f += 4u) {")
     for j in 0..6 { line(mut g, "let f$j = V(H[from_ + (f + ${j * 6}u) * ${t.outputs * t.each()}u]);") }
     backward(mut g)
