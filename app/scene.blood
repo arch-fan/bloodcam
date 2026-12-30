@@ -47,6 +47,8 @@ struct Scene {
     preview_height: u32
     runner: rvm.Runner
     priv knobs: wgpu.Buffer
+    priv soft: wgpu.Buffer
+    /// The picture for the background, which has no room until somebody wants one: at 4K it is 32 MB.
     priv image: wgpu.Buffer
     priv across: wgpu.Kernel
     priv across_group: wgpu.Group
@@ -97,7 +99,7 @@ fn Scene.open(engine: rvm.Engine, model: onnx.Model, mode: v4l2.Mode, row_bytes:
     let down = gpu.bind(0, Smooth { knobs, from_soft: other, to_soft: soft })?
     let smooth = facts.concat(numbers).concat(across.wgsl).concat(SMOOTH)
 
-    let image = gpu.buffer(pixels * 4)?
+    let image = gpu.buffer(4)?
     let output = gpu.host_buffer(pixels * 3 / 2, .FromGpu)?
     let sink = gpu.bind(2, Sink { knobs, soft, image, result: output.buffer })?
     sink.wgsl = numbers.concat(sink.wgsl)
@@ -114,6 +116,7 @@ fn Scene.open(engine: rvm.Engine, model: onnx.Model, mode: v4l2.Mode, row_bytes:
         preview_width: w / step
         preview_height: h / step
         knobs
+        soft
         image
         across: gpu.kernel("the blur across", [across.layout], smooth.concat("const AXIS = vec2<i32>(1, 0);\n"))?
         across_group: across.group
@@ -130,7 +133,16 @@ fn Scene.open(engine: rvm.Engine, model: onnx.Model, mode: v4l2.Mode, row_bytes:
 }
 
 /// The background, as RGBA with the size of the picture.
-fn Scene.set_image(mut s: Scene, rgba: [u8]) needs { wgpu.Native } fails { wgpu.Error } { s.gpu.write(s.image, 0, rgba)? }
+fn Scene.set_image(mut s: Scene, rgba: [u8]) needs { wgpu.Native } fails { wgpu.Error } {
+    s.make_room()?
+    s.gpu.write(s.image, 0, rgba)?
+}
+
+priv fn Scene.make_room(mut s: Scene) needs { wgpu.Native } fails { wgpu.Error } {
+    if s.image.size > 4 { return }
+    s.image = s.gpu.buffer(s.mode.width.to_u64() * s.mode.height.to_u64() * 4)?
+    s.sink.group = s.gpu.bind(2, Sink { knobs: s.knobs, soft: s.soft, image: s.image, result: s.output.buffer })?.group
+}
 
 /// Gets ready to show `look`.
 fn Scene.prepare(mut s: Scene, look: Look) needs { rvm.Native } fails { wgpu.Error } {
@@ -138,6 +150,7 @@ fn Scene.prepare(mut s: Scene, look: Look) needs { rvm.Native } fails { wgpu.Err
     s.drop_next()
     // Without the model, what it remembers gets old.
     if s.shown is .Some(old) && old.background == .Off { s.runner.forget(mut s.gpu)? }
+    if look.background == .Image { s.make_room()? }
     let spread = 1.0 + look.blur.to_f32() / 100.0 * soft_side(s.mode.width).to_f32() / 24.0
     s.gpu.set(s.knobs, Knobs {
         red: look.color[0].to_f32() / 255.0
