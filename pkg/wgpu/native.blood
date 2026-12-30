@@ -144,8 +144,7 @@ pub shareable extern service Native {
     priv fn put_times(to: u64, from: PassTimes, n: std.ffi.CSize) -> u64 = "memcpy"
     priv fn put_cell(to: u64, from: Cell, n: std.ffi.CSize) -> u64 = "memcpy"
     priv fn get_cell(mut to: Cell, from: u64, n: std.ffi.CSize) -> u64 = "memcpy"
-    priv fn get_bytes(@ptr mut to: [u8], from: u64, n: std.ffi.CSize) = "bloodcam_wgpu_read"
-    priv fn read_bytes(to: u64, from: u64, n: std.ffi.CSize) = "bloodcam_wgpu_read"
+    priv fn get_bytes(@ptr mut to: [u8], from: u64, n: std.ffi.CSize) -> u64 = "memcpy"
     priv fn copy(to: u64, from: u64, n: std.ffi.CSize) -> u64 = "memcpy"
 
     priv fn create_instance(desc: u64) -> u64 = "wgpuCreateInstance"
