@@ -31,12 +31,11 @@ tar -xzf %{SOURCE1} -C ffi/webgpu-headers --strip-components=1
 
 %build
 export CARGO_HOME=$PWD/cargo
-# What a debugger reads is hundreds of MB, and is taken out of the program anyway.
-RUSTFLAGS=${RUSTFLAGS/-Cdebuginfo=2/}
-features='--locked --no-default-features --features wgsl,vulkan'
-cargo build --release $features
+# In place of those of the system, that say how to optimise it: that is in the patch. As in nix/native.nix.
+export RUSTFLAGS=-Cforce-unwind-tables=no
+cargo build --release --locked
 # The authors of what is linked in, with their licenses.
-cargo tree --prefix none --edges normal --target x86_64-unknown-linux-gnu $features --format '{p}' |
+cargo tree --prefix none --edges normal --target x86_64-unknown-linux-gnu --locked --format '{p}' |
   sed -n 's/^\([^ ]*\) v\([^ ]*\).*/\1-\2/p' | sort -u | while read -r crate; do
     for text in "$CARGO_HOME"/registry/src/*/"$crate"/{LICENSE,LICENCE,COPYING,UNLICENSE}*; do
       if [ -f "$text" ]; then printf '\n%%s, %%s\n\n' "$crate" "$(basename "$text")"; cat "$text"; fi

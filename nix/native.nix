@@ -5,6 +5,11 @@ let
   llvm = pkgs.llvmPackages;
   wgpu-native = pkgs.wgpu-native.overrideAttrs (old: {
     patches = old.patches or [ ] ++ [ ../packaging/wgpu-native.patch ];
+    # Nothing goes back through its calls when it fails: it ends. As in packaging/wgpu-native.spec.
+    env = old.env // {
+      RUSTFLAGS = "-Cforce-unwind-tables=no";
+    };
+    stripAllList = [ "lib" ];
   });
   # What pkg/ui, pkg/wgpu, pkg/npu and pkg/pipewire compile and link against.
   libs = with pkgs; [

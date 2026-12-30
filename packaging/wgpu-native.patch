@@ -6,7 +6,42 @@ Both the package of Nix and that of Fedora have it. MIT or Apache 2.0, as the li
   84 MB in all, and were 192. The C interface has no way to ask for that.
 - In src/lib.rs, wgpuAdapterGetInfo says the sizes of a subgroup, which it leaves at zero. The kernels take their shape from
   the smallest one.
+- Cargo.toml only leaves what the program uses: Vulkan, WGSL and no logs, that nobody reads. It is made for size, because
+  what takes long is in the driver and in the GPU. An error that nobody handles ends the program with or without
+  `panic = "abort"`, since it can not go through C.
 
+diff --git a/Cargo.toml b/Cargo.toml
+index dde9a8c..7e4ec9b 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -38,11 +38,17 @@ version = "29.0.1"
+ package = "naga"
+ version = "29.0.1"
+ 
++[profile.release]
++codegen-units = 1
++lto = true
++opt-level = "s"
++panic = "abort"
++
+ [lib]
+ crate-type = ["cdylib", "staticlib"]
+ 
+ [features]
+-default = ["wgsl", "spirv", "glsl", "dx12", "metal", "vulkan", "gles"]
++default = ["wgsl", "vulkan"]
+ 
+ ## Enables the DX12 backend on Windows.
+ dx12 = ["wgc/dx12"]
+@@ -125,7 +131,7 @@ optional = true
+ [dependencies]
+ raw-window-handle = "0.6.0"
+ paste = "1"
+-log = "0.4"
++log = { version = "0.4", features = ["release_max_level_off"] }
+ thiserror = "2"
+ parking_lot = "0.12"
+ smallvec = "1"
 diff --git a/src/lib.rs b/src/lib.rs
 index e725738a..3c8c77bb 100644
 --- a/src/lib.rs
