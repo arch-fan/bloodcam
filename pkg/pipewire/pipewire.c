@@ -3,12 +3,9 @@
 /// It is C because nothing can wait or fail there: no lock, no memory asked for, no system call but the one of
 /// the bell, and no error that ends the program in the middle of a call. A function of Blood 0.0.27 cannot
 /// promise it: it has no atomics on memory that C also sees, and what it keeps from one call to the next is
-/// behind checks that end the program. What the handler of a signal has to know is here too, because Blood has
-/// no global variables.
+/// behind checks that end the program.
 #define _GNU_SOURCE
 #include <pipewire/pipewire.h>
-#include <sched.h>
-#include <signal.h>
 #include <stdatomic.h>
 #include <time.h>
 #include <unistd.h>
@@ -266,16 +263,3 @@ void bloodcam_pipewire_give(Microphone *m, const float *from) {
 uint64_t bloodcam_pipewire_late(Microphone *m) { return atomic_load_explicit(&m->others.late, memory_order_relaxed); }
 
 uint32_t bloodcam_pipewire_delay(Microphone *m) { return atomic_load_explicit(&m->others.delay, memory_order_relaxed); }
-
-/// The thread that computes, while it goes before the others.
-static pid_t hurried;
-
-/// Without `SCHED_RESET_ON_FORK` the kernel refuses, because it was there.
-void bloodcam_pipewire_calm(int reason) { sched_setscheduler(hurried, SCHED_OTHER | SCHED_RESET_ON_FORK, &(struct sched_param){ 0 }); }
-
-/// Says that it is this one, which the kernel makes calm when it works for too long. Answers its number.
-int32_t bloodcam_pipewire_hurried(void) {
-    hurried = gettid();
-    signal(SIGXCPU, bloodcam_pipewire_calm);
-    return hurried;
-}

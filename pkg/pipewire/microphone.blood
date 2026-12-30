@@ -274,7 +274,7 @@ pub fn Microphone.close(move m: Microphone) needs { Native } {
     for i in [CAPTURE, SOURCE, SILENCE, SPEAKER] { m.end(i) }
     let Microphone { sound, state, bus, .. } = m
     Native.close(sound)
-    Native.calm(0)
+    let _ = Native.set_order(0, CALM, [0i32])
     if bus != 0 {
         Native.close_bus(bus)
         Native.free_bus(bus)

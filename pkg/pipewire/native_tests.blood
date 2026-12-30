@@ -69,3 +69,16 @@ test "an ear leaves its list, and the others stay" {
         }
     }
 }
+
+/// The kernel keeps it, and the call of the signal reads it there.
+test "the thread to make calm is the one that was said, up to the greatest number that one can have" {
+    for thread in [1i32, 4242, 0x3fffff] { assert who_is_it(when_too_long(8, thread)) == thread }
+    provide { std.Unsafe } {
+        provide { Native, Late } {
+            let now = std.os.LinuxSigaction { handler: 0, mask: [0; 16], flags: 0, pad: 0, restorer: 0 }
+            assert Native.set_signal(TOO_LONG, when_too_long(Native.calm_symbol().raw(), 0x3fffff), 0) == 0
+            assert Late.get_signal(TOO_LONG, 0, mut now) == 0
+            assert who_is_it(now) == 0x3fffff && now.handler == Native.calm_symbol().raw()
+        }
+    }
+}

@@ -82,10 +82,10 @@ pub shareable extern service Native {
     priv fn give(sound: u64, @ptr from: [f32]) = "bloodcam_pipewire_give"
     priv fn late(sound: u64) -> u64 = "bloodcam_pipewire_late"
     priv fn delay(sound: u64) -> u32 = "bloodcam_pipewire_delay"
-    priv fn hurried() -> i32 = "bloodcam_pipewire_hurried"
-    priv fn calm(reason: i32) = "bloodcam_pipewire_calm"
 
     priv fn process() -> i32 = "getpid"
+    priv fn thread() -> i32 = "gettid"
+    priv fn set_signal(signal: i32, new: std.os.LinuxSigaction, before: u64) -> i32 = "sigaction"
     priv fn read(file: i32, @ptr mut to: [u64], n: std.ffi.CSize) -> std.ffi.CSsize = "read"
     priv fn get_cores(thread: i32, n: std.ffi.CSize, @ptr mut cores: [u64]) -> i32 = "sched_getaffinity"
     priv fn set_cores(thread: i32, n: std.ffi.CSize, @ptr cores: [u64]) -> i32 = "sched_setaffinity"
@@ -189,6 +189,8 @@ pub shareable extern service Native {
     priv fn source_became_symbol() -> std.ffi.CFn<fn(u64, i32, i32, u64) -> ()>
     @c_symbol("bloodcam_pipewire_speaker_became")
     priv fn speaker_became_symbol() -> std.ffi.CFn<fn(u64, i32, i32, u64) -> ()>
+    @c_symbol("bloodcam_pipewire_calm")
+    priv fn calm_symbol() -> std.ffi.CFn<fn(i32) -> ()>
 }
 
 priv fn size(n: u64) -> std.ffi.CSize { std.ffi.CSize.from_u64(n) }

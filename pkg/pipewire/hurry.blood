@@ -23,6 +23,10 @@ priv const IN_TURNS: i32 = 0x40000002
 /// `RLIMIT_RTTIME`: how long a thread like this can work without a rest, in microseconds, until the kernel says so and until
 /// it ends the program.
 priv const LONGEST: i32 = 15
+/// `SIGXCPU`, with which the kernel says so.
+priv const TOO_LONG: i32 = 24
+/// `SCHED_OTHER` with `SCHED_RESET_ON_FORK`: as any other thread. Without the second the kernel refuses, because it was there.
+priv const CALM: i32 = 0x40000000
 /// `DBUS_BUS_SYSTEM`, and how libdbus calls two kinds of numbers.
 priv const SYSTEM: i32 = 1
 priv const LONG: i32 = 116
@@ -36,7 +40,8 @@ priv const NUMBER: i32 = 117
 /// thread like this that works for 200 ms without a rest, as when a model is loaded, and at 100 ms says
 /// so: then the thread is again as any other.
 priv fn go_first(bus: u64) needs { Native } {
-    let thread = Native.hurried()
+    let thread = Native.thread()
+    let _ = Native.set_signal(TOO_LONG, when_too_long(Native.calm_symbol().raw(), thread), 0)
     let _ = Native.set_limit(LONGEST, [100000u64, 200000])
     if Native.set_order(0, IN_TURNS, [10i32]) == 0 || bus == 0 { return }
     let ask = Native.new_call(c"org.freedesktop.RealtimeKit1", c"/org/freedesktop/RealtimeKit1", c"org.freedesktop.RealtimeKit1", c"MakeThreadRealtime")
@@ -48,6 +53,39 @@ priv fn go_first(bus: u64) needs { Native } {
     let _ = Native.send(bus, ask, 0)
     Native.flush(bus)
     Native.free_message(ask)
+}
+
+/// `SA_RESTART`: what the thread was waiting for goes on.
+priv const GO_ON: i32 = 0x10000000
+/// Where the number of a thread is in the signals that wait while another one is looked at: from 41 to 62, that nobody uses.
+priv const WHO: u64 = 40
+priv const ANYBODY: u64 = 0x3fffff
+
+/// Calls `calm` when a thread works for too long, for it to make `thread` as any other.
+///
+/// All that such a call gets is the number of the signal, the kernel can make it in any thread, and Blood has no global
+/// variables. But the kernel keeps for each signal which others wait meanwhile, and says it to who asks. The number of a
+/// thread has 22 bits at most, so it goes there.
+fn when_too_long(calm: u64, thread: i32) -> std.os.LinuxSigaction {
+    let mask: [u64; 16] = [0; 16]
+    mask[0] = (thread.to_u64() & ANYBODY) << WHO
+    std.os.LinuxSigaction { handler: calm, mask, flags: GO_ON, pad: 0, restorer: 0 }
+}
+
+/// The thread that [[when_too_long]] was given.
+fn who_is_it(s: std.os.LinuxSigaction) -> i32 { ((s.mask[0] >> WHO) & ANYBODY).to_i32() }
+
+/// What the call of a signal can use: both are system calls and nothing else.
+priv shareable extern service Late {
+    priv fn get_signal(signal: i32, new: u64, mut now: std.os.LinuxSigaction) -> i32 = "sigaction"
+    priv fn set_order(thread: i32, order: i32, @ptr priority: [i32]) -> i32 = "sched_setscheduler"
+}
+
+/// Makes the thread that computes as any other, because it has worked for too long.
+@c_fn("bloodcam_pipewire_calm", signal_safe: true)
+pub fn calm(signal: i32) needs { Late } {
+    let now = std.os.LinuxSigaction { handler: 0, mask: [0; 16], flags: 0, pad: 0, restorer: 0 }
+    if Late.get_signal(signal, 0, mut now) == 0 { let _ = Late.set_order(who_is_it(now), CALM, [0i32]) }
 }
 
 /// Puts this thread before those of other programs as [[Microphone.open]] does, to measure what it takes there.

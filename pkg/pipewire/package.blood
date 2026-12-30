@@ -13,11 +13,13 @@ Package {
             "memcpy"
             "strlen"
             "getpid"
+            "gettid"
             "read"
             "sched_getaffinity"
             "sched_setaffinity"
             "sched_setscheduler"
             "setrlimit"
+            "sigaction"
             "@indirect"
         ]
         linux: Link { c_sources: ["pipewire.c"], c_flags: ["-O2"], libs: ["pipewire-0.3", "dbus-1"] }
