@@ -1,10 +1,14 @@
 /// The sums of `products.blood` with VPDPWSSD, that makes two products of 16 bits and adds them at once, and VPDPBUSD, that
 /// makes four of 8 bits. All the rest is in Blood.
 ///
-/// Not all processors have them, so only these loops can use them, after asking. A function of Blood 0.0.27 cannot be for other
-/// processors than the rest of the program, and its `usdot` does not know the VNNI of a processor without AVX-512. Each loop is
-/// here whole because nothing expands a function of C inside one of Blood. The best sums in Blood take 1.3 to 1.6 times the
-/// cycles: with them, Good and Best take between a fifth and a third longer on a Core Ultra 5 125U.
+/// Not all processors have them, so only these loops can use them, after asking. They are in C for two things that Blood does not
+/// have yet, neither in 0.0.27 nor in 0.0.28:
+///
+/// - A function for other processors than the rest of the program: https://github.com/anomalyco/blood/issues/270
+/// - A `usdot` that knows the VNNI of a processor without AVX-512: https://github.com/anomalyco/blood/issues/3819
+///
+/// Each loop is here whole because nothing expands a function of C inside one of Blood. The best sums in Blood take 1.3 to 1.6
+/// times the cycles: with them, Good and Best take between a fifth and a third longer on a Core Ultra 5 125U.
 #include <stdbool.h>
 #include <stdint.h>
 
