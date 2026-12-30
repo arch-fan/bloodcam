@@ -2,10 +2,10 @@ namespace voice
 
 /// The ways to make a product that this processor has: whether with one instruction, and the largest number in 8 bits or 0.
 priv fn ways() -> Vec<(bool, f32)> needs { Native } {
-    let largest = Native.largest()
-    if largest == 255.0 {
+    let most = largest()
+    if most == 255.0 {
         [(false, 0.0), (true, 0.0), (false, 127.0), (true, 127.0), (true, 255.0)]
-    } else if largest == 127.0 {
+    } else if most == 127.0 {
         [(false, 0.0), (false, 127.0)]
     } else {
         [(false, 0.0)]

@@ -1,12 +1,16 @@
 namespace voice
 
-/// What is not in Blood: two functions of libc, and those of `dot.c`.
+/// What is not in Blood: two functions of libc, the instruction that brings memory near, and the two functions of `dot.c`.
 pub shareable extern service Native {
     priv fn get(mut to: Floats) -> i32 = "fegetenv"
     priv fn set(from: Floats) -> i32 = "fesetenv"
-    /// The largest whole number in 8 bits that a product takes here: 255 where the processor has an instruction for it, that
-    /// also makes those of 16 bits; 127 where it has not; and 0 where there are only products of 16 bits.
-    priv fn largest() -> f32 = "bloodcam_voice_largest"
-    /// The rows of `x` through the weights of some tiles. Without `dot`, that is that instruction, only of 8 bits.
-    priv fn product(dot: bool, bytes: bool, @ptr parts: [Part], tiles: u64, words: u64, @ptr x: [u32], groups: u64, rows: u64, @ptr of: [u64], @ptr scales: [f32], @ptr lowest: [f32], least: f32, @ptr mut y: [f32]) = "bloodcam_voice_product"
+    /// Asks the processor to bring near what is at `x`. It is not a function of any library: LLVM knows it by this name, and
+    /// leaves one instruction in its place. The numbers say that it is to read, for the second level of the cache, and data.
+    fn near(@ptr x: [u8], write: i32, level: i32, data: i32) = "llvm.prefetch.p0"
+    /// Whether the processor makes products of 16 and of 8 bits, and adds them, with one instruction.
+    priv fn dot() -> bool = "bloodcam_voice_dot"
+    /// The sums of three times 64 outputs with that instruction: those of a row and of the two that start `next` words after the
+    /// one before, through the weights at `w` and through those `apart` parts after them, and `every` after the ones before in
+    /// `y`. One of `next` and `apart` is 0. With `of`, only the 64 of a tile, each quarter with the numbers of its group.
+    priv fn add(bytes: bool, words: u64, @ptr w: [Part], apart: u64, @ptr x: [u32], next: u64, @ptr of: Option<[u64]>, @ptr mut y: [f32], every: u64) = "bloodcam_voice_add"
 }

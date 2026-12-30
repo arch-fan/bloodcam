@@ -39,8 +39,8 @@ pub fn Voice.deep_filter(encoder: onnx.Model, gains: onnx.Model, filter: onnx.Mo
 /// DPDFNet2 only with its memory in them.
 pub fn Voice.dual_path(model: onnx.Model) -> Voice needs { Native } fails { Error } {
     let n = Dpdf.new(model)?
-    let largest = Native.largest()
-    if largest > 0.0 { if n.over_bands.blocks.len() > 2 { n.shrink(largest) } else { n.shrink_memory(largest) } }
+    let most = largest()
+    if most > 0.0 { if n.over_bands.blocks.len() > 2 { n.shrink(most) } else { n.shrink_memory(most) } }
     Voice.new(Network.DualPath(n))
 }
 

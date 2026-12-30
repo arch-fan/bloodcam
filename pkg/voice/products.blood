@@ -12,6 +12,14 @@ namespace voice
 const WEIGHTS: f32 = 65536.0
 const NUMBERS: f32 = 32654.0
 
+/// How far ahead the weights come near, in parts: 3 KB. A processor goes over them faster than it guesses where they go on:
+/// of 1 to 32 KB this was the best for the three kinds of core of a Core Ultra 5 125U, and an E-core took 40 % less than
+/// without.
+const AHEAD: u64 = 12
+
+/// The parts of a tile of a small matrix: three of them fit in the first level of the cache.
+const SMALL: u64 = 40
+
 /// `y = weights * x + bias`, for as many rows as `x` has.
 ///
 /// A row can be in groups: the outputs of a group come only from its own numbers, with its own weights.
@@ -34,7 +42,7 @@ pub struct Products {
 
 /// Rows of numbers as whole numbers, on their way to a product: memory that all products share.
 pub struct Whole {
-    /// Two numbers in each word, or four in 8 bits.
+    /// Two numbers in each word, or four in 8 bits. After the last one there are always four words more: see [[Products.joined]].
     priv pairs: Vec<u32>
     /// What brings a product back to its size, for each group of each row.
     priv scales: Vec<f32>
@@ -42,7 +50,9 @@ pub struct Whole {
     priv lowest: Vec<f32>
 }
 
-pub fn Whole.new() -> Whole { Whole { pairs: Vec.filled(2048, 0), scales: Vec.filled(256, 0.0), lowest: Vec.filled(256, 0.0) } }
+pub fn Whole.new() -> Whole {
+    Whole { pairs: Vec.filled(2052, 0), scales: Vec.filled(256, 0.0), lowest: Vec.filled(256, 0.0) }
+}
 
 /// 256 bytes, for 64 outputs. Blood aligns a vector to 16 bytes, and one that is in two lines of the cache takes twice as long.
 @align(64)
@@ -99,71 +109,184 @@ priv fn bytes(x: [f32; 64]) -> Part {
     Part { of: of }
 }
 
-/// All the rows of a batch are made whole first, and then go through the weights of a tile, so that those stay near.
-pub fn Products.run(l: Products, x: [f32], mut whole: Whole, mut y: [f32]) needs { Native } { l.run_on(Native.largest() == 255.0, x, mut whole, mut y) }
+/// The largest whole number in 8 bits that a product takes here: 255 where the processor has an instruction for it, that also
+/// makes those of 16 bits; 127 where it has not; and 0 on arm64, where there are only products of 16 bits.
+fn largest() -> f32 needs { Native } { if std.os.host_cpu() is .Aarch64 { 0.0 } else if Native.dot() { 255.0 } else { 127.0 } }
+
+pub fn Products.run(l: Products, x: [f32], mut whole: Whole, mut y: [f32]) needs { Native } { l.run_on(Native.dot(), x, mut whole, mut y) }
 
 /// `dot` is whether the processor makes the products with one instruction. The same bits come out.
+///
+/// What each case needs is in a function of its own, because half of the calls are for one row of 64 numbers, and with all in
+/// one those get everything ready also for the others.
 fn Products.run_on(l: Products, dot: bool, x: [f32], mut whole: Whole, mut y: [f32]) needs { Native } {
-    let (n, tiles) = (l.groups * l.ins, l.of.len() / 4)
-    let (m, each) = (tiles * 64, l.parts.len() / tiles)
-    let small = l.largest > 0.0
-    let (rows, most, words) = (x.len() / n, whole.pairs.len() / (n / 2), l.ins / (if small { 4 } else { 2 }))
-    let first = 0u64
-    while first < rows {
-        let some = std.num.min(most, rows - first)
-        if small {
-            let (pairs, all) = (whole.pairs.len(), whole.scales.len())
-            round_rows_bytes(x[first * n..(first + some) * n], l.ins, l.largest, mut whole.pairs[0..pairs], mut whole.scales[0..all], mut whole.lowest[0..all])
-        } else {
-            for g in 0..some * l.groups {
-                let at = first * n + g * l.ins
-                whole.scales[g] = round(x[at..at + l.ins], mut whole.pairs[g * words..g * words + words])
-            }
-        }
-        if dot || small {
-            Native.product(dot, small, l.parts, tiles, words, whole.pairs, l.groups, some, l.of, whole.scales, whole.lowest, l.least, mut y[first * m..(first + some) * m])
-        } else {
-            for t in 0..tiles {
-                for r in 0..some {
-                    let to = (first + r) * m + t * 64
-                    run_tile(l.parts[t * each..t * each + each], l.of[t * 4..t * 4 + 4], whole.pairs[r * n / 2..r * n / 2 + n / 2], whole.scales[r * l.groups..r * l.groups + l.groups], l.least, mut y[to..to + 64])
-                }
-            }
-        }
-        first += some
+    let (n, m) = (l.groups * l.ins, l.of.len() * 16)
+    let most = (whole.pairs.len() - 4) * 2
+    if x.len() > most {
+        let (some, all) = (most / n, y.len())
+        l.run_on(dot, x[0..some * n], mut whole, mut y[0..some * m])
+        l.run_on(dot, x[some * n..x.len()], mut whole, mut y[some * m..all])
+        return
     }
-}
-
-@inline(always)
-priv fn run_tile(tile: [Part], g: [u64], pairs: [u32], scales: [f32], least: f32, mut y: [f32]) {
-    let n = tile.len() - 2
-    let w = tile[2..n + 2]
-    if scales.len() == 1 {
-        let all = pairs[0..n]
-        finish(tile, add(w, all, all, all, all), [scales[0]; 4], least, mut y)
+    let (pairs, all) = (whole.pairs.len(), whole.scales.len())
+    if l.largest > 0.0 {
+        round_rows_bytes(x, l.ins, l.largest, mut whole.pairs[0..pairs], mut whole.scales[0..all], mut whole.lowest[0..all])
     } else {
-        let (a, b) = (pairs[g[0] * n..g[0] * n + n], pairs[g[1] * n..g[1] * n + n])
-        let (c, d) = (pairs[g[2] * n..g[2] * n + n], pairs[g[3] * n..g[3] * n + n])
-        finish(tile, add(w, a, b, c, d), [scales[g[0]], scales[g[1]], scales[g[2]], scales[g[3]]], least, mut y)
+        round_rows(x, l.ins, mut whole.pairs[0..pairs], mut whole.scales[0..all])
+    }
+    if l.groups > 1 {
+        if dot { l.by_groups(whole, mut y) } else { l.quarters(whole, mut y) }
+    } else if !dot {
+        if l.largest > 0.0 { l.joined(whole, mut y) } else { l.add(whole, mut y) }
+    } else {
+        let rest = if y.len() > 2 * m { l.by_threes(whole, mut y) } else { 0 }
+        while rest * m < y.len() {
+            l.alone(whole, rest, mut y[rest * m..(rest + 1) * m])
+            rest += 1
+        }
     }
 }
 
-@inline(always)
-priv fn finish(tile: [Part], sums: [simd<i32, 8>; 8], scales: [f32; 4], least: f32, mut y: [f32]) {
-    last(tile, sums[0], scales[0], least, mut y, 0)
-    last(tile, sums[1], scales[0], least, mut y, 1)
-    last(tile, sums[2], scales[1], least, mut y, 2)
-    last(tile, sums[3], scales[1], least, mut y, 3)
-    last(tile, sums[4], scales[2], least, mut y, 4)
-    last(tile, sums[5], scales[2], least, mut y, 5)
-    last(tile, sums[6], scales[3], least, mut y, 6)
-    last(tile, sums[7], scales[3], least, mut y, 7)
+@inline(never)
+priv fn round_rows(x: [f32], ins: u64, mut pairs: [u32], mut scales: [f32]) {
+    let (g, at) = (0u64, 0u64)
+    while at < x.len() {
+        scales[g] = round(x[at..at + ins], mut pairs[at / 2..at / 2 + ins / 16 * 8])
+        g += 1
+        at += ins
+    }
 }
 
+/// The parts of a tile before its weights.
 @inline(always)
-priv fn last(tile: [Part], sum: simd<i32, 8>, scale: f32, least: f32, mut y: [f32], z: u64) {
-    let (step, bias) = (std.simd.f32x8.load(tile[0].of, z * 32), std.simd.f32x8.load(tile[1].of, z * 32))
-    let all = std.simd.f32x8.fma(std.simd.i32x8.to_f32(sum) * std.simd.f32x8.splat(scale), step, bias)
+priv fn Products.head(l: Products) -> u64 { if l.largest > 0.0 { 3 } else { 2 } }
+
+/// How many words the numbers of a group are.
+@inline(always)
+priv fn Products.words(l: Products) -> u64 { if l.largest > 0.0 { l.ins / 4 } else { l.ins / 2 } }
+
+/// Three rows at once: so each weight is taken from memory once for the three, and there are as many sums as the instruction
+/// needs to never wait for the one before. All the rows go through a tile and then through the next one, for its weights to
+/// stay near. Gives how many rows it has done.
+@inline(never)
+priv fn Products.by_threes(l: Products, whole: Whole, mut y: [f32]) -> u64 needs { Native } {
+    let (small, head, words, m) = (l.largest > 0.0, l.head(), l.words(), l.of.len() * 16)
+    let (rows, at, to) = (y.len() / m / 3 * 3, 0u64, 0u64)
+    while to < m {
+        let tile = l.parts[at..at + head + words]
+        let (w, r, a, b) = (tile[head..tile.len()], 0u64, 0u64, to)
+        while r < rows {
+            Native.add(small, words, w, 0, whole.pairs[a..a + 3 * words], words, .None, mut y[b..b + 2 * m + 64], m)
+            l.ends(small, tile, whole.scales[r], whole.lowest[r], mut y[b..b + 64])
+            l.ends(small, tile, whole.scales[r + 1], whole.lowest[r + 1], mut y[b + m..b + m + 64])
+            l.ends(small, tile, whole.scales[r + 2], whole.lowest[r + 2], mut y[b + 2 * m..b + 2 * m + 64])
+            r += 3
+            a += 3 * words
+            b += 3 * m
+        }
+        at += head + words
+        to += 64
+    }
+    rows
+}
+
+/// The row `r`, through three tiles at once when they are small. Large ones go one after the other, because their weights come
+/// near in that order.
+@inline(never)
+priv fn Products.alone(l: Products, whole: Whole, r: u64, mut y: [f32]) needs { Native } {
+    let (small, head, words) = (l.largest > 0.0, l.head(), l.words())
+    let (x, scale, lowest, each) = (whole.pairs[r * words..(r + 1) * words], whole.scales[r], whole.lowest[r], head + words)
+    let (at, to) = (0u64, 0u64)
+    while each <= SMALL && to + 192 <= y.len() {
+        let some = l.parts[at..at + 3 * each]
+        Native.add(small, words, some[head..some.len()], each, x, 0, .None, mut y[to..to + 192], 64)
+        l.ends(small, some, scale, lowest, mut y[to..to + 64])
+        l.ends(small, some[each..some.len()], scale, lowest, mut y[to + 64..to + 128])
+        l.ends(small, some[2 * each..some.len()], scale, lowest, mut y[to + 128..to + 192])
+        at += 3 * each
+        to += 192
+    }
+    while to < y.len() {
+        let tile = l.parts[at..at + each]
+        Native.add(small, words, tile[head..each], 0, x, 0, .None, mut y[to..to + 64], 0)
+        l.ends(small, tile, scale, lowest, mut y[to..to + 64])
+        at += each
+        to += 64
+    }
+}
+
+/// Each quarter of a tile with the numbers of its group.
+@inline(never)
+priv fn Products.by_groups(l: Products, whole: Whole, mut y: [f32]) needs { Native } {
+    let (small, head, words, m) = (l.largest > 0.0, l.head(), l.words(), l.of.len() * 16)
+    let (each, row) = (head + words, l.groups * words)
+    for r in 0..y.len() / m {
+        for t in 0..m / 64 {
+            let (tile, of, to) = (l.parts[t * each..(t + 1) * each], l.of[t * 4..t * 4 + 4], r * m + t * 64)
+            Native.add(small, words, tile[head..each], 0, whole.pairs[r * row..(r + 1) * row], 0, .Some(of), mut y[to..to + 64], 0)
+            for z in 0..8 {
+                let (g, sum) = (r * l.groups + of[z / 2], load(y[to..to + 64], z))
+                last(small, tile, sum, (whole.scales[g], whole.lowest[g], l.least), mut y[to..to + 64], z)
+            }
+        }
+    }
+}
+
+/// Each quarter of a tile with the numbers of its group, without that instruction.
+@inline(never)
+priv fn Products.quarters(l: Products, whole: Whole, mut y: [f32]) {
+    let (words, m) = (l.words(), l.of.len() * 16)
+    let each = l.head() + words
+    for r in 0..y.len() / m {
+        for i in 0..l.of.len() {
+            let (g, tile, q, to) = (r * l.groups + l.of[i], l.parts[i / 4 * each..i / 4 * each + each], i % 4, r * m + i / 4 * 64)
+            let (x, by) = (whole.pairs[g * words..(g + 1) * words + 4], (whole.scales[g], whole.lowest[g], l.least))
+            if l.largest > 0.0 { joined_quarter(tile, q, x, by, mut y[to..to + 64]) } else { add_quarter(tile, q, x, by, mut y[to..to + 64]) }
+        }
+    }
+}
+
+/// From the sums of a tile to its outputs, with what brings the numbers of the row back to their size.
+@inline(always)
+priv fn Products.ends(l: Products, small: bool, tile: [Part], scale: f32, lowest: f32, mut y: [f32]) {
+    let by = (scale, lowest, l.least)
+    if small { eight(true, tile, by, mut y[0..64]) } else { eight(false, tile, by, mut y[0..64]) }
+}
+
+/// Without a loop: the program is built for size, and that keeps it as it is.
+@inline(always)
+priv fn eight(small: bool, tile: [Part], by: (f32, f32, f32), mut y: [f32]) {
+    last(small, tile, load(y, 0), by, mut y, 0)
+    last(small, tile, load(y, 1), by, mut y, 1)
+    last(small, tile, load(y, 2), by, mut y, 2)
+    last(small, tile, load(y, 3), by, mut y, 3)
+    last(small, tile, load(y, 4), by, mut y, 4)
+    last(small, tile, load(y, 5), by, mut y, 5)
+    last(small, tile, load(y, 6), by, mut y, 6)
+    last(small, tile, load(y, 7), by, mut y, 7)
+}
+
+/// The outputs of a tile from its whole sums.
+@inline(always)
+fn finish(small: bool, tile: [Part], s: [simd<i32, 8>; 8], by: (f32, f32, f32), mut y: [f32]) {
+    last(small, tile, std.simd.i32x8.to_f32(s[0]), by, mut y, 0)
+    last(small, tile, std.simd.i32x8.to_f32(s[1]), by, mut y, 1)
+    last(small, tile, std.simd.i32x8.to_f32(s[2]), by, mut y, 2)
+    last(small, tile, std.simd.i32x8.to_f32(s[3]), by, mut y, 3)
+    last(small, tile, std.simd.i32x8.to_f32(s[4]), by, mut y, 4)
+    last(small, tile, std.simd.i32x8.to_f32(s[5]), by, mut y, 5)
+    last(small, tile, std.simd.i32x8.to_f32(s[6]), by, mut y, 6)
+    last(small, tile, std.simd.i32x8.to_f32(s[7]), by, mut y, 7)
+}
+
+/// The outputs of the vector `z` of a tile from their sums, with what one of them is worth, the lowest number of the row and the
+/// least that an output can be.
+@inline(always)
+fn last(small: bool, tile: [Part], sum: simd<f32, 8>, by: (f32, f32, f32), mut y: [f32], z: u64) {
+    let (scale, lowest, least) = by
+    let (step, rest) = (std.simd.f32x8.load(tile[0].of, z * 32), std.simd.f32x8.load(tile[1].of, z * 32))
+    if small { rest = std.simd.f32x8.fma(std.simd.f32x8.load(tile[2].of, z * 32), std.simd.f32x8.splat(lowest), rest) }
+    let all = std.simd.f32x8.fma(sum * std.simd.f32x8.splat(scale), step, rest)
     store(std.simd.f32x8.max(std.simd.f32x8.splat(least), all), mut y, z)
 }
 
@@ -203,26 +326,59 @@ fn bits(v: simd<f32, 8>) -> simd<u32, 8> {
     std.simd.u32x8.load(bytes, 0)
 }
 
-/// The sums of a tile, each quarter of them with the numbers of its group.
-///
-/// The products of a turn are all made before they are added. In one step, LLVM adds the two halves of each apart on arm64,
-/// and that takes a quarter more.
-@inline(always)
-priv fn add(w: [Part], a: [u32], b: [u32], c: [u32], d: [u32]) -> [simd<i32, 8>; 8] {
-    let sums = [std.simd.i32x8.splat(0); 8]
-    for i in 0..w.len() {
-        let (e, f, g, h) = (both(a[i]), both(b[i]), both(c[i]), both(d[i]))
-        let p = [two(w[i], 0, e), two(w[i], 1, e), two(w[i], 2, f), two(w[i], 3, f), two(w[i], 4, g), two(w[i], 5, g), two(w[i], 6, h), two(w[i], 7, h)]
-        sums = [plus(sums[0], p[0]), plus(sums[1], p[1]), plus(sums[2], p[2]), plus(sums[3], p[3]), plus(sums[4], p[4]), plus(sums[5], p[5]), plus(sums[6], p[6]), plus(sums[7], p[7])]
+/// The outputs of all the rows, when each comes from the same numbers. They go through a tile and then through the next one, for
+/// its weights to stay near.
+@inline(never)
+priv fn Products.add(l: Products, whole: Whole, mut y: [f32]) {
+    let (n, m, at, to) = (l.ins / 2, l.of.len() * 16, 0u64, 0u64)
+    while to < m {
+        let tile = l.parts[at..at + 2 + n]
+        let (w, r, first, b) = (tile[2..2 + n], 0u64, 0u64, to)
+        while b < y.len() {
+            let x = whole.pairs[first..first + n]
+            let s = [std.simd.i32x8.splat(0); 8]
+            for i in 0..n { s = with_word(s, w[i], x[i]) }
+            finish(false, tile, s, (whole.scales[r], 0.0f32, l.least), mut y[b..b + 64])
+            r += 1
+            first += n
+            b += m
+        }
+        at += 2 + n
+        to += 64
     }
-    sums
+}
+
+/// The sums of a tile with the products of one more word.
+///
+/// The products are all made before they are added. In one step, LLVM adds the two halves of each apart on arm64, and that takes a
+/// quarter more.
+@inline(always)
+priv fn with_word(s: [simd<i32, 8>; 8], w: Part, word: u32) -> [simd<i32, 8>; 8] {
+    let x = both(word)
+    let p = [two(w, 0, x), two(w, 1, x), two(w, 2, x), two(w, 3, x), two(w, 4, x), two(w, 5, x), two(w, 6, x), two(w, 7, x)]
+    [plus(s[0], p[0]), plus(s[1], p[1]), plus(s[2], p[2]), plus(s[3], p[3]), plus(s[4], p[4]), plus(s[5], p[5]), plus(s[6], p[6]), plus(s[7], p[7])]
+}
+
+/// Those of the quarter `q` of a tile, with the numbers of its group.
+@inline(never)
+priv fn add_quarter(tile: [Part], q: u64, x: [u32], by: (f32, f32, f32), mut y: [f32]) {
+    let (a, b, n) = (std.simd.i32x8.splat(0), std.simd.i32x8.splat(0), tile.len() - 2)
+    let (w, numbers) = (tile[2..2 + n], x[0..n])
+    for i in 0..n {
+        let e = both(numbers[i])
+        let (c, d) = (two(w[i], q * 2, e), two(w[i], q * 2 + 1, e))
+        a = plus(a, c)
+        b = plus(b, d)
+    }
+    last(false, tile, std.simd.i32x8.to_f32(a), by, mut y, q * 2)
+    last(false, tile, std.simd.i32x8.to_f32(b), by, mut y, q * 2 + 1)
 }
 
 @inline(always)
 priv fn two(w: Part, z: u64, x: simd<i16, 16>) -> simd<i32, 8> { std.simd.i16x16.madd(std.simd.i16x16.load(w.of, z * 32), x) }
 
 @inline(always)
-priv fn plus(a: simd<i32, 8>, b: simd<i32, 8>) -> simd<i32, 8> { std.simd.i32x8.wrapping_add(a, b) }
+fn plus(a: simd<i32, 8>, b: simd<i32, 8>) -> simd<i32, 8> { std.simd.i32x8.wrapping_add(a, b) }
 
 @inline(always)
 priv fn both(pair: u32) -> simd<i16, 16> {
