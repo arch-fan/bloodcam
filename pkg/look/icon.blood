@@ -2,7 +2,7 @@
 namespace look
 
 @derive(Copy, Eq)
-pub enum Icon { Camera, Microphone, Background, Noise, Freeze, Settings, Close }
+pub enum Icon { Camera, Microphone, Background, Noise, Freeze, Settings, Close, Headphones }
 
 /// How wide and high is each one.
 const ICON: f32 = 20.0
@@ -57,6 +57,11 @@ priv fn sketch(mut c: ui.canvas.Ctx, what: Icon, ink: ui.Color) {
         .Settings => {
             c.arc(at(10.0, 10.0), 4.9, 0.0, 6.2832, ui.canvas.StrokeStyle { width: 2.8, ink })
             for i in 0..8 { c.line(around(i.to_f32() * 0.7854, 5.8), around(i.to_f32() * 0.7854, 9.0), ui.canvas.StrokeStyle { width: 3.2, ink }) }
+        }
+        .Headphones => {
+            c.arc(at(10.0, 10.0), 6.8, 3.1416, 6.2832, thin)
+            for x in [3.2f32, 16.8] { c.line(at(x, 10.0), at(x, 13.0), thin) }
+            for x in [4.4f32, 15.6] { c.line(at(x, 12.6), at(x, 15.6), ui.canvas.StrokeStyle { width: 3.6, ..thin }) }
         }
         .Close => for (from, to) in [(5.0f32, 15.0f32), (15.0, 5.0)] { c.line(at(from, 5.0), at(to, 15.0), ui.canvas.StrokeStyle { width: 1.8, ..thin }) }
     }

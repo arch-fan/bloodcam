@@ -99,6 +99,7 @@ priv fn draw(p: Page, mut v: ui.View<Msg>) {
             v.row("more", ui.Box { gap: 8.0 }) { mut v =>
                 let size = ui.Size { w: 160.0, h: look.TALL }
                 look.tool(mut v, "off", look.Tool { icon: .Microphone, name: "Microphone", word: "Off", on: .Some(false) }, size, .Some(.None), .Some(.None))
+                look.tool(mut v, "wave", look.Tool { icon: .Noise, name: "Noise", word: "Good", on: .Some(true), wave: [look.Beat { all: x, kept: if x > 0.4 { x } else { 0.0 } } for x in [0.0f32, 0.2, 0.3, 0.2, 0.6, 1.0, 0.8, 0.5, 0.3, 0.2, 0.2]] }, size, .Some(.None), .Some(.None))
                 look.tool(mut v, "idle", look.Tool { icon: .Freeze, name: "Freeze", word: "Key F" }, ui.Size { w: 112.0, h: look.TALL }, .None)
             }
             v.row("small", ui.Box { gap: 8.0 }) { mut v =>

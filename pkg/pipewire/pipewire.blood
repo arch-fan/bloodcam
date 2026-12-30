@@ -26,6 +26,8 @@ pub shareable extern service Native {
     priv fn open(watch: u64, block: u32) -> u64 = "bloodcam_pipewire_open"
     priv fn listen_to(microphone: u64, @ptr name: [u8], length: u64) = "bloodcam_pipewire_listen_to"
     priv fn leave(microphone: u64) = "bloodcam_pipewire_leave"
+    priv fn speak(microphone: u64, on: bool) = "bloodcam_pipewire_speak"
+    priv fn play(microphone: u64, @ptr from: [f32]) = "bloodcam_pipewire_play"
     priv fn next(microphone: u64, @ptr mut to: [f32], millis: i32) -> i32 = "bloodcam_pipewire_next"
     priv fn give(microphone: u64, @ptr from: [f32]) = "bloodcam_pipewire_give"
     priv fn late(microphone: u64) -> u64 = "bloodcam_pipewire_late"
@@ -108,7 +110,7 @@ pub linear struct Microphone { priv raw: u64, priv block: u64 }
 /// That thread goes from now on before those of other programs until it works for 100 ms without a rest: what
 /// takes that long is better done in another one. Slow cores are not for it any more, also after that.
 ///
-/// Nothing runs, and the microphone is off, while no other program listens.
+/// Nothing runs, and the microphone is off, while no other program listens and the user does not hear themselves.
 pub fn Microphone.open(w: Watch, block: u32) -> Microphone needs { Native } {
     Microphone { raw: Native.open(w.raw, block), block: block.to_u64() }
 }
@@ -120,6 +122,13 @@ pub fn Microphone.listen_to(m: Microphone, name: str) needs { Native } { Native.
 /// Listens to nothing until the next [[Microphone.listen_to]]: the source is left free, and who listens to this
 /// one gets silence from this moment on. There are no more blocks.
 pub fn Microphone.leave(m: Microphone) needs { Native } { Native.leave(m.raw) }
+
+/// Whether the user hears what [[Microphone.play]] gives, where the desktop plays its sound. It wakes the microphone.
+pub fn Microphone.speak(m: Microphone, on: bool) needs { Native } { Native.speak(m.raw, on) }
+
+/// Gives the user the sound of the last block, which can be another one than what the others get. While
+/// [[Microphone.speak]] is on it goes before each [[Microphone.give]].
+pub fn Microphone.play(m: Microphone, block: [f32]) needs { Native } { Native.play(m.raw, block) }
 
 /// Puts the next block in `out`. Waits up to `millis` for it, or for ever if it is negative, and answers whether
 /// there was one. It also comes back when something else happens.

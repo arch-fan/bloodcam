@@ -20,6 +20,33 @@ pub struct Tool {
     open: bool = false
     /// Whether there is room for the name and for the word.
     words: bool = true
+    /// How loud its last moments were, from 0 to 1, or nothing. It goes after the word, which has to be a short one.
+    wave: Vec<Beat> = []
+}
+
+/// A bar of a wave. What is `kept` of it goes over the rest, in red.
+@derive(Copy)
+pub struct Beat { all: f32 = 0.0, kept: f32 = 0.0 }
+
+/// How far is a bar of a wave from the next one, how wide is it, and how high is the highest one: as the word beside it,
+/// for nothing to move when it comes.
+priv const PACE: f32 = 4.0
+priv const THICK: f32 = 2.2
+priv const LOUD: f32 = 15.0
+
+/// The newest bar is at the right. What makes no sound is a point.
+priv fn wave<Msg>(mut v: ui.View<Msg>, key: str, beats: [Beat]) {
+    v.canvas_static(key, ui.Size { w: beats.len().to_f32() * PACE, h: LOUD }) { mut c =>
+        for i in 0..beats.len() {
+            let x = (i.to_f32() + 0.5) * PACE
+            for (high, ink) in [(beats[i].all, SOFT), (beats[i].kept, RED)] {
+                // Without this a line that has no length is not drawn.
+                let half = std.f32.max(ui.clamp01(high) * (LOUD - THICK) * 0.5, 0.01)
+                if ink == SOFT || high > 0.0 { c.line(at(x, LOUD * 0.5 - half), at(x, LOUD * 0.5 + half), ui.canvas.StrokeStyle { width: THICK, ink, caps: ui.CAP_ROUND }) }
+            }
+        }
+    }
+    v.decorative()
 }
 
 /// A button of the bar, as large as `size`. The whole of it does `press`, or it cannot be used when that is nothing. With
@@ -48,7 +75,12 @@ pub fn tool<Msg>(mut v: ui.View<Msg>, key: str, t: Tool, size: ui.Size, move pre
                 if t.words {
                     v.col("words", ui.Box { gap: 3.0 }) { mut v =>
                         v.text("name", t.name, v.style(ui.Style { font: ui.Font.sized(13.0, STRONG), color: .Some(if used { INK } else { FAINT }) }))
-                        if t.word != "" { v.text("word", t.word, v.style(ui.Style { font: ui.Font.sized(11.5, TEXT), color: .Some(if used { t.tone.color() } else { FAINT }) })) }
+                        if t.word != "" {
+                            v.row("how", ui.Box { gap: NEAR, align: .Center }) { mut v =>
+                                v.text("word", t.word, v.style(ui.Style { font: ui.Font.sized(11.5, TEXT), color: .Some(if used { t.tone.color() } else { FAINT }) }))
+                                if !t.wave.is_empty() { wave(mut v, "wave", t.wave) }
+                            }
+                        }
                     }
                 }
             }

@@ -1,8 +1,9 @@
 /// Who gives sound in this computer, and the sound of one of them, through PipeWire.
 ///
 /// It is C because most of the interface of libpipewire is macros, which Blood does not see, and because
-/// `process` runs on its realtime thread, where an error of Blood would end the program in the middle of a
-/// call. Nothing can wait there: no lock, no memory asked for, no system call but the one of the bell.
+/// what takes and gives sound runs on its realtime thread, where an error of Blood would end the program in
+/// the middle of a call. Nothing can wait there: no lock, no memory asked for, no system call but the one of
+/// the bell.
 #define _GNU_SOURCE
 #include <dbus/dbus.h>
 #include <pipewire/extensions/metadata.h>
@@ -201,10 +202,24 @@ static float fade(Fade *f, bool sound, float sample) {
     return f->last * f->gain;
 }
 
+/// One of the two that take sound out of a ring: the other programs, and the user.
+typedef struct {
+    /// Set when it takes nothing any more: what is in the ring will be old when it does again.
+    atomic_bool stale;
+    /// The frames that were silence because their result was not there, and those from when one comes
+    /// until it leaves.
+    _Atomic uint64_t late;
+    _Atomic uint32_t delay;
+    /// Only of the realtime thread: the place of the next frame that leaves, and the edges of what leaves.
+    uint64_t at;
+    Fade edge;
+} Reader;
+
 typedef struct {
     Watch *watch;
-    struct pw_stream *capture, *source, *silence;
-    struct spa_hook capture_hook, source_hook, silence_hook;
+    /// `speaker` is what the user hears, and is there only while they want to hear themselves.
+    struct pw_stream *capture, *source, *silence, *speaker;
+    struct spa_hook capture_hook, source_hook, silence_hook, speaker_hook;
     struct spa_source *bell;
     /// That of the system, or nothing if there is none.
     DBusConnection *bus;
@@ -219,26 +234,26 @@ typedef struct {
 
     /// Sound by its place since the start, modulo `ROOM`: until `done` it is the result, and from there
     /// until `heard` it is what the microphone gave. So the result takes the place of its input, and
-    /// both sides always agree on when each frame was. Only `process` writes `heard`, and only the
+    /// both sides always agree on when each frame was. Only `hear` writes `heard`, and only the
     /// thread that computes writes `done`.
     float ring[ROOM];
     _Atomic uint64_t heard, done;
-    /// Set when nobody listens any more: what is in the ring will be old when somebody does.
-    atomic_bool stale;
-    /// The frames that were silence because their result was not there, and those from when one comes
-    /// until it leaves.
-    _Atomic uint64_t late;
-    _Atomic uint32_t delay;
-
-    /// Only of `process`: the place of the next frame that leaves, and the edges of what comes and leaves.
-    uint64_t at;
-    Fade in, out;
+    /// What the user hears, which is not always the result, by the same places and until the same `done`.
+    float own[ROOM];
+    Reader others, user;
+    /// Only of `hear`: the edges of what comes.
+    Fade in;
 } Microphone;
 
 static uint64_t now(void) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return SPA_TIMESPEC_TO_NSEC(&t);
+}
+
+/// Without room for what comes, `r` is lost by half a second, or is of nobody: it begins again when it takes some.
+static void leave_behind(Reader *r, uint64_t end) {
+    if (end - r->at > ROOM) atomic_store_explicit(&r->stale, true, memory_order_relaxed);
 }
 
 /// Puts in the ring what the microphone gave.
@@ -257,7 +272,9 @@ static void hear(Microphone *m) {
         uint64_t heard = atomic_load_explicit(&m->heard, memory_order_relaxed);
         uint64_t done = atomic_load_explicit(&m->done, memory_order_acquire);
         // Without room, the thread that computes is lost by half a second, and this is lost too.
-        if (heard + n - SPA_MIN(done, m->at) <= ROOM) {
+        if (heard + n - done <= ROOM) {
+            leave_behind(&m->others, heard + n);
+            leave_behind(&m->user, heard + n);
             for (uint32_t i = 0; i < n; i++) m->ring[(heard + i) % ROOM] = fade(&m->in, sound, from[i]);
             atomic_store_explicit(&m->heard, heard + n, memory_order_release);
             if ((heard + n) / m->block > heard / m->block) pw_loop_signal_event(m->watch->loop, m->bell);
@@ -276,25 +293,27 @@ static void send(struct pw_stream *s, struct pw_buffer *b, uint32_t frames) {
 
 static uint32_t common(uint32_t a, uint32_t b) { return b ? common(b, a % b) : a; }
 
-/// One turn of the graph, on the realtime thread: takes what came in and gives what is ready.
-static void process(void *data) {
-    Microphone *m = data;
-    if (atomic_exchange_explicit(&m->stale, false, memory_order_relaxed)) {
-        m->at = atomic_load_explicit(&m->heard, memory_order_relaxed);
-        m->in = m->out = (Fade){ 0 };
+/// Gives to `s` what is ready in `ring`, in one turn of the graph and on the realtime thread.
+static void give_to(Microphone *m, struct pw_stream *s, Reader *r, const float *ring) {
+    uint64_t heard = atomic_load_explicit(&m->heard, memory_order_relaxed);
+    uint64_t done = atomic_load_explicit(&m->done, memory_order_acquire);
+    if (atomic_exchange_explicit(&r->stale, false, memory_order_relaxed)) {
+        r->at = heard;
+        r->edge = (Fade){ 0 };
     }
-    hear(m);
-    struct pw_buffer *b = pw_stream_dequeue_buffer(m->source);
-    if (!b) return;
+    struct pw_buffer *b = pw_stream_dequeue_buffer(s);
+    if (!b) {
+        // Nobody takes it, and it runs because the other one does. Who comes later does not want what is old.
+        if (heard - r->at > RATE / 10) atomic_store_explicit(&r->stale, true, memory_order_relaxed);
+        return;
+    }
     struct spa_data *d = &b->buffer->datas[0];
     float *to = d->data;
     uint32_t n = SPA_MIN(b->requested, d->maxsize / sizeof(float));
-    uint64_t heard = atomic_load_explicit(&m->heard, memory_order_relaxed);
-    uint64_t done = atomic_load_explicit(&m->done, memory_order_acquire);
 
     if (atomic_load_explicit(&m->left, memory_order_acquire)) {
-        for (uint32_t i = 0; i < n; i++) to[i] = fade(&m->out, false, 0);
-        send(m->source, b, n);
+        for (uint32_t i = 0; i < n; i++) to[i] = fade(&r->edge, false, 0);
+        send(s, b, n);
         return;
     }
 
@@ -302,20 +321,30 @@ static void process(void *data) {
     // leaves is that far behind: this turn, the one before, and the longest that a frame can wait for
     // the rest of its block. While it is nearer, at the start or because the turns grew, there is silence.
     uint32_t behind = 2 * n + m->block - common(n, m->block);
-    uint32_t hush = heard - m->at < behind ? SPA_MIN(behind - (uint32_t)(heard - m->at), n) : 0;
+    uint32_t hush = heard - r->at < behind ? SPA_MIN(behind - (uint32_t)(heard - r->at), n) : 0;
     uint32_t missing = 0;
     for (uint32_t i = 0; i < n; i++) {
-        bool sound = i >= hush && m->at < done;
-        to[i] = fade(&m->out, sound, m->ring[m->at % ROOM]);
-        if (sound) m->at++;
+        bool sound = i >= hush && r->at < done;
+        to[i] = fade(&r->edge, sound, ring[r->at % ROOM]);
+        if (sound) r->at++;
         else if (i >= hush) missing++;
     }
     // What is late leaves later, and then all that follows has more time. But not more than a block:
     // who needs longer than that does not get better by waiting, and the voice would be old.
-    if (heard - m->at > behind + m->block) m->at += missing;
-    if (missing) atomic_fetch_add_explicit(&m->late, missing, memory_order_relaxed);
-    atomic_store_explicit(&m->delay, (uint32_t)(heard - m->at), memory_order_relaxed);
-    send(m->source, b, n);
+    if (heard - r->at > behind + m->block) r->at += missing;
+    if (missing) atomic_fetch_add_explicit(&r->late, missing, memory_order_relaxed);
+    atomic_store_explicit(&r->delay, (uint32_t)(heard - r->at), memory_order_relaxed);
+    send(s, b, n);
+}
+
+static void tell_others(void *data) {
+    Microphone *m = data;
+    give_to(m, m->source, &m->others, m->ring);
+}
+
+static void tell_user(void *data) {
+    Microphone *m = data;
+    give_to(m, m->speaker, &m->user, m->own);
 }
 
 /// One turn of the source that gives silence.
@@ -329,10 +358,11 @@ static void be_silent(void *data) {
     send(s, b, n);
 }
 
-/// The capture is always the first one of a turn, and sets the source off.
+/// The capture is always the first one of a turn, and sets the source off, also when only the user hears.
 static void on_capture(void *data) {
     Microphone *m = data;
-    if (pw_stream_trigger_process(m->source) < 0) hear(m);
+    hear(m);
+    pw_stream_trigger_process(m->source);
 }
 
 /// Leaves to this thread only the cores that reach 60 % of the frequency of the fastest one. The kernel
@@ -394,16 +424,24 @@ static void on_capture_state(void *data, enum pw_stream_state old, enum pw_strea
 static void on_source_state(void *data, enum pw_stream_state old, enum pw_stream_state state, const char *error) {
     Microphone *m = data;
     on_capture_state(data, old, state, error);
-    if (state == PW_STREAM_STATE_PAUSED) atomic_store_explicit(&m->stale, true, memory_order_relaxed);
+    if (state == PW_STREAM_STATE_PAUSED) atomic_store_explicit(&m->others.stale, true, memory_order_relaxed);
     // Already when nobody listens, for the first block to find it done, and again when somebody does,
     // because what was loaded meanwhile can have undone it.
     if (state >= PW_STREAM_STATE_PAUSED) hurry(m->bus);
 }
 
+/// When there is nothing to hear it on, it waits for it: the others go on.
+static void on_speaker_state(void *data, enum pw_stream_state old, enum pw_stream_state state, const char *error) {
+    Microphone *m = data;
+    if (state == PW_STREAM_STATE_PAUSED) atomic_store_explicit(&m->user.stale, true, memory_order_relaxed);
+    if (state == PW_STREAM_STATE_STREAMING) hurry(m->bus);
+}
+
 static void on_bell(void *data, uint64_t count) {}
 
 static const struct pw_stream_events capture_events = { PW_VERSION_STREAM_EVENTS, .process = on_capture, .state_changed = on_capture_state };
-static const struct pw_stream_events source_events = { PW_VERSION_STREAM_EVENTS, .process = process, .state_changed = on_source_state };
+static const struct pw_stream_events source_events = { PW_VERSION_STREAM_EVENTS, .process = tell_others, .state_changed = on_source_state };
+static const struct pw_stream_events speaker_events = { PW_VERSION_STREAM_EVENTS, .process = tell_user, .state_changed = on_speaker_state };
 static const struct pw_stream_events silence_events = { PW_VERSION_STREAM_EVENTS, .process = be_silent };
 
 void bloodcam_pipewire_close(uint64_t handle) {
@@ -414,6 +452,7 @@ void bloodcam_pipewire_close(uint64_t handle) {
     pw_stream_destroy(m->capture);
     pw_stream_destroy(m->source);
     if (m->silence) pw_stream_destroy(m->silence);
+    if (m->speaker) pw_stream_destroy(m->speaker);
     pw_loop_destroy_source(m->watch->loop, m->bell);
     calm(0);
     if (m->bus) {
@@ -493,7 +532,8 @@ void bloodcam_pipewire_listen_to(uint64_t handle, const char *name, uint64_t len
     // This gives 256 frames. Without it, with who listens in no hurry, there are 1024 or 2048, and all are delay.
     set_turn(m, m->block);
     // What is in the ring is of before.
-    atomic_store_explicit(&m->stale, true, memory_order_relaxed);
+    atomic_store_explicit(&m->others.stale, true, memory_order_relaxed);
+    atomic_store_explicit(&m->user.stale, true, memory_order_relaxed);
     atomic_store_explicit(&m->left, false, memory_order_release);
 }
 
@@ -509,6 +549,26 @@ void bloodcam_pipewire_leave(uint64_t handle) {
         pw_properties_new(PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CLASS, "Audio/Source/Internal", PW_KEY_NODE_NAME, SILENCE, PW_KEY_NODE_DESCRIPTION, SILENCE, NULL));
     pw_stream_add_listener(m->silence, &m->silence_hook, &silence_events, m);
     connect_stream(m->silence, PW_DIRECTION_OUTPUT, 0);
+}
+
+/// Whether the user hears what `play` gives, where the desktop plays its sound. It is of the group of the other two, so
+/// it wakes the microphone when nobody else does and has their clock. But it is not of their link group: the session
+/// manager looks there for the two ends of a filter.
+void bloodcam_pipewire_speak(uint64_t handle, bool on) {
+    Microphone *m = (Microphone *)handle;
+    if (on == (m->speaker != NULL)) return;
+    if (!on) {
+        pw_stream_destroy(m->speaker);
+        m->speaker = NULL;
+        return;
+    }
+    struct pw_properties *p = pw_properties_new(PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Playback", PW_KEY_MEDIA_NAME, "Hear yourself", PW_KEY_NODE_NAME, NAME "-speaker", PW_KEY_NODE_DESCRIPTION, TITLE, NULL);
+    pw_properties_setf(p, PW_KEY_NODE_GROUP, NAME "-%d", getpid());
+    pw_properties_setf(p, PW_KEY_NODE_LATENCY, "%u/%u", m->block, RATE);
+    atomic_store_explicit(&m->user.stale, true, memory_order_relaxed);
+    m->speaker = pw_stream_new(m->watch->core, "speaker", p);
+    pw_stream_add_listener(m->speaker, &m->speaker_hook, &speaker_events, m);
+    connect_stream(m->speaker, PW_DIRECTION_OUTPUT, PW_STREAM_FLAG_AUTOCONNECT);
 }
 
 /// The capture has a number in the graph only a moment after it is made, and the board can be a new one.
@@ -540,6 +600,13 @@ int32_t bloodcam_pipewire_next(uint64_t handle, float *to, int32_t millis) {
     return 1;
 }
 
+/// What the user hears of the last block that `next` copied. It goes before `give`, which is what lets it out.
+void bloodcam_pipewire_play(uint64_t handle, const float *from) {
+    Microphone *m = (Microphone *)handle;
+    uint64_t done = atomic_load_explicit(&m->done, memory_order_relaxed);
+    for (uint32_t i = 0; i < m->block; i++) m->own[(done + i) % ROOM] = from[i];
+}
+
 /// Gives the result of the last block that `next` copied.
 void bloodcam_pipewire_give(uint64_t handle, const float *from) {
     Microphone *m = (Microphone *)handle;
@@ -548,6 +615,6 @@ void bloodcam_pipewire_give(uint64_t handle, const float *from) {
     atomic_store_explicit(&m->done, done + m->block, memory_order_release);
 }
 
-uint64_t bloodcam_pipewire_late(uint64_t handle) { return atomic_load_explicit(&((Microphone *)handle)->late, memory_order_relaxed); }
+uint64_t bloodcam_pipewire_late(uint64_t handle) { return atomic_load_explicit(&((Microphone *)handle)->others.late, memory_order_relaxed); }
 
-uint32_t bloodcam_pipewire_delay(uint64_t handle) { return atomic_load_explicit(&((Microphone *)handle)->delay, memory_order_relaxed); }
+uint32_t bloodcam_pipewire_delay(uint64_t handle) { return atomic_load_explicit(&((Microphone *)handle)->others.delay, memory_order_relaxed); }

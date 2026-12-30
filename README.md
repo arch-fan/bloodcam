@@ -42,7 +42,9 @@ without its noise. All the work is done on your computer: no account, and nothin
 through Vulkan, and can share the work with the NPU of an Intel processor.
 
 **🎙️ &nbsp;Your voice is alone.** Keyboards, fans and the people around you stay out of the call. There are three levels,
-Light, Good and Best: each one sounds better and works more than the one before.
+Light, Good and Best: each one sounds better and works more than the one before. While a call hears you the bar moves with
+your voice: what is red stays, and what is grey is taken out. **Hear yourself**, in the panel of the microphone, lets you
+hear both.
 
 <p align="center">
   <img src="assets/voice.webp" alt="The wave of a voice in a pub, before and after Bloodcam: the noise between the words goes away, and the words stay" width="900">

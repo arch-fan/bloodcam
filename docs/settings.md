@@ -46,6 +46,8 @@ noise = "good"
 | Microphone off | Silence, if they use the default microphone | Closed |
 | Noise removal `off` | The microphone as it is | In use |
 
+**Hear yourself** uses the microphone too, also when no other program does. It ends when the window is closed.
+
 What is off stays off the next time that the program starts, so a camera never turns on by surprise. A frozen
 picture is never kept: the program starts without it, and turning the camera off ends it too.
 

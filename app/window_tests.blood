@@ -23,6 +23,39 @@ test "the window can quit the program" {
     assert p.todo.quit && p.todo.tell
 }
 
+/// How many bars the button of `part` shows.
+priv fn shows(p: Panel, part: Part) -> u64 { p.wave(part, p.state(part).tone).len() }
+
+test "the bar moves only while somebody listens, and only the buttons that have nothing to say" {
+    let wave = Wave { raw: [0.5; 14], clean: [0.2; 14] }
+    let p = Panel { choices: Choices { noise: .Some(.Good) }, heard: Heard { from: "mic", noise: .Good, load: 0.1, wave } }
+    assert shows(p, .Microphone) == BARS && shows(p, .Camera) == 0
+    assert p.wave(.Noise, .Calm).all({ b => b.all == 0.5 && b.kept == 0.2 }) && shows(p, .Noise) > 0
+    // It takes nothing out yet, or it does not keep up.
+    p.heard.noise = .Light
+    assert shows(p, .Noise) == 0
+    p.heard.noise = .Good
+    p.slow = true
+    assert shows(p, .Noise) == 0 && shows(p, .Microphone) == BARS
+    p.slow = false
+    for (choices, load) in [(Choices { noise: .Some(.Good) }, 0.0f64), (Choices { noise: .Some(.Good), microphone_off: .Some(true) }, 0.1)] {
+        p.choices = choices.clone()
+        p.heard.load = load
+        assert shows(p, .Noise) == 0 && shows(p, .Microphone) == 0
+    }
+}
+
+test "the user hears themselves from the panel of the microphone, and it stays open" {
+    let p = Panel { choices: Choices {}, open: .Some(.Microphone), heard: Heard { from: "mic", sources: [pipewire.Source { name: "mic", description: "Desk", default: true }] } }
+    let d = see(p, WIDTH, HEIGHT)
+    let here = controls().child("hear")
+    for (at, gets) in [(here.child("switch").child("on").child("action"), Hear.Clean), (look.word_of(here.child("which"), 0), .Raw), (look.word_of(here.child("which"), 1), .Clean), (here.child("switch").child("on").child("action"), .Off)] {
+        d.w.input_with(mut p, .Focus { id: at }, draw, take)
+        press(mut d, mut p, .Enter)
+        assert p.hear == gets && p.todo.hear == .Some(gets) && p.todo.tell && p.open == .Some(.Microphone)
+    }
+}
+
 test "what does not work is said before what is off" {
     let p = Panel { choices: Choices { camera_off: .Some(true), microphone_off: .Some(true) }, heard: Heard { from: "mic" } }
     assert p.camera_state().word == "Off" && p.microphone_state().word == "Off"
