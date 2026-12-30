@@ -27,8 +27,8 @@ without its noise. All the work is done on your computer: no account, and nothin
 
 <table align="center">
   <tr>
-    <td align="center" width="25%"><b>13 ms</b><br>to clean a picture of 1080p, on the GPU of a laptop</td>
-    <td align="center" width="25%"><b>5 %</b><br>of one core of the processor, to clean your voice</td>
+    <td align="center" width="25%"><b>10 ms</b><br>to clean a picture of 1080p, on the GPU of a laptop</td>
+    <td align="center" width="25%"><b>8 %</b><br>of one core of the processor, to clean your voice</td>
     <td align="center" width="25%"><b>0 %</b><br>while nobody looks at you or listens to you</td>
     <td align="center" width="25%"><b>0 bytes</b><br>of your picture or your voice leave the computer</td>
   </tr>

@@ -10,12 +10,15 @@ part of Good that remembers the voice. Good and Best take less where the process
 
 | Level | Network | Delay | 10 ms of sound take | With ONNX Runtime |
 | --- | --- | --- | --- | --- |
-| Light | DeepFilterNet3 | 30 ms | 0.28 / 0.35 ms | 0.68 / 1.34 ms |
-| Good | DPDFNet2 | 50 ms | 0.52 / 0.94 ms | 1.74 / 3.83 ms |
-| Best | DPDFNet8 | 50 ms | 0.99 / 1.88 ms | 4.39 / 9.58 ms |
+| Light | DeepFilterNet3 | 30 ms | 0.27 / 0.33 to 0.58 ms | 0.68 / 1.34 ms |
+| Good | DPDFNet2 | 50 ms | 0.53 / 0.97 ms | 1.74 / 3.83 ms |
+| Best | DPDFNet8 | 50 ms | 0.95 / 1.84 ms | 4.39 / 9.58 ms |
 
 The two times are those of a performance core and of an efficiency core of a Core Ultra 5 125U, which has
-AVX-VNNI, with one hop each 10 ms as in a call. PipeWire adds some delay of its own: **Noise** in the window says how much it is in all.
+AVX-VNNI, with one hop each 10 ms as in a call. On an efficiency core Light takes about 0.33 ms in some runs and 0.57 in
+others, and what decides it is not known. The whole program, with Light and the camera off, takes about 8 % of a core.
+
+PipeWire adds some delay of its own: **Noise** in the window says how much it is in all.
 
 The noise goes down 30 decibels, to 3 % of what it was, and not to nothing, because a little of it sounds
 more natural than silence. That is `limit`.
@@ -41,14 +44,19 @@ everything again. If the engine that you chose is not there or fails, another on
 the window says so. The processor can also do the work of a GPU, but it is slow, so it is only used when
 there is nothing else.
 
-On a laptop with a Core Ultra 5 125U limited to 22 W, and a camera of 1080p at 30 pictures a second:
+On a laptop with a Core Ultra 5 125U limited to 22 W, with a simulated camera of 1080p that gives 30 pictures a second in
+NV12, blur, and the window open:
 
 | | Each picture | GPU busy | NPU busy | Chip, without its cores |
 | --- | --- | --- | --- | --- |
-| Normal, on the GPU | 13 ms | 40 % | | 6.5 W |
-| Normal, on the NPU and the GPU | 24 ms | 20 % | 39 % | 7.4 W |
-| High, on the GPU | 37 ms, so 26 a second | 94 % | | 12.7 W |
-| High, on the NPU and the GPU | 34 ms, so 29 a second | 18 % | 72 % | 9.9 W |
+| Normal, on the GPU | 10 ms | 26 % | | 6.4 W |
+| Normal, on the NPU and the GPU | 22 ms | 13 % | 39 % | 7.0 W |
+| High, on the GPU | 35 ms, so 28 a second | 90 % | | 13.4 W |
+| High, on the NPU and the GPU | 32 ms | 12 % | 74 % | 9.8 W |
+
+The time of a picture goes from when the program takes it from the camera until it gives the result to the virtual one.
+It does not count what the camera needs to make it. With a camera that gives MJPEG it is about 2 ms more, to read the
+JPEG.
 
 So there the NPU saves energy with the large model, and not with the small one.
 
@@ -85,8 +93,9 @@ And these are known:
 
 - The processor needs AVX2, or on arm64 the dot products of Armv8.2.
 - The camera has to give NV12, I420, YUYV or MJPEG. MJPEG takes more work and has less detail, so with the same size
-  and rate the others are taken first. The GPU reads it when it is 4:2:0 or 4:2:2 and takes less than 4 bits for each
-  pixel, as almost all cameras give it, and the processor reads the rest.
+  and rate the others are taken first. The GPU reads it when it takes less than 4 bits for each pixel and is 4:2:0
+  or 4:2:2 as cameras usually write them: 2x2 or 2x1 samples of light for one of each color. The processor reads the
+  rest, such as the 4:2:2 of `ffmpeg`, which has 2x2 for 1x2, and is slower.
 - `v4l2loopback` says whether somebody looks only since version 0.13. With an older one, the camera and the
   GPU do not rest.
 - With a WirePlumber older than 0.5, programs do not take the virtual microphone by themselves: choose
