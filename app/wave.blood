@@ -2,11 +2,14 @@
 /// filter, and which of the two goes to their headphones.
 namespace bloodcam
 
-/// How many bars the longest wave has, and how many blocks are in each bar, which is then of 50 ms.
+/// How many bars the longest wave has, and how many blocks are in each bar, which is then of 100 ms. Each new bar can be
+/// one more picture of the window, and that is what a wave costs.
 const BARS: u64 = 14
-priv const BLOCKS: u64 = 5
+priv const BLOCKS: u64 = 10
 /// How many blocks can be waited for: more than any filter is late.
 priv const WAITING: u64 = 8
+/// How many heights a bar can have, without that of silence.
+priv const HEIGHTS: f32 = 16.0
 
 /// How loud each moment was, from 0 to 1. The last one is the newest.
 @derive(Eq)
@@ -56,9 +59,10 @@ fn peak(block: [f32]) -> f32 {
 
 /// How high the bar of a peak is. It goes by decibels, as ears do: a quiet room is at 60 under the loudest that there can
 /// be, and a voice that is near reaches the top at 10. What is low is made lower, for a voice to stand out of its noise.
+/// It goes by steps that are hardly seen, for a quiet room to be always the same wave, which nobody has to draw again.
 priv fn height(peak: f32) -> f32 {
     if peak <= 0.0 { return 0.0 }
-    std.f32.pow(ui.clamp01((20.0 * std.f32.log10(peak) + 60.0) / 50.0), 1.5)
+    std.f32.round(std.f32.pow(ui.clamp01((20.0 * std.f32.log10(peak) + 60.0) / 50.0), 1.5) * HEIGHTS) / HEIGHTS
 }
 
 /// What the user hears of themselves.

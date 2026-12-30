@@ -434,7 +434,11 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
                 came = models
                 p.find_models(places)
             }
-            p.hear(std.sync.Shared.with_mutex(heard) { mut h => h.clone() }, std.sys.Clock.now())
+            let told = std.sync.Shared.with_mutex(heard) { mut h =>
+                h.looks += 1
+                h.clone()
+            }
+            p.hear(told, std.sys.Clock.now())
             let (fresh, small) = std.sync.Shared.with_mutex(board) { mut b =>
                 p.report = b.report.clone()
                 if p.devices != b.devices { p.devices = b.devices.clone() }

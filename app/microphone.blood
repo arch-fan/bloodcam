@@ -22,6 +22,14 @@ struct Heard {
     delay: f64 = 0.0
     /// How loud it is, while a window shows it.
     wave: Wave = Wave {}
+    /// How many times the window has looked at this. Only the window counts them.
+    looks: u64 = 0
+}
+
+/// Puts `now` in the place of what there was, and answers how many times the window has looked.
+priv fn Heard.become(mut h: Heard, now: Heard) -> u64 {
+    h = Heard { looks: h.looks, ..now.clone() }
+    h.looks
 }
 
 /// The frames that a network takes to come in while another one goes, for it not to be a click: 20 ms.
@@ -185,8 +193,8 @@ priv fn Ear.work(mut e: Ear, asked: std.sync.Channel<Noise>, ready: std.sync.Cha
     // What the user wants to hear of themselves, what they heard in the last block, that block, and whether they have
     // where to hear it.
     let (hear, hears, own, speaks): (Hear, Hear, Vec<f32>, bool) = (.Off, .Off, [], false)
-    // Whether a window shows how loud it is.
-    let shown = false
+    // Whether a window shows how loud it is, and how many times it will have looked when it comes for the last ring.
+    let (shown, looked): (bool, u64) = (false, 0)
     // Whether nothing is left to do until something changes.
     let rest = false
     loop {
@@ -268,9 +276,13 @@ priv fn Ear.work(mut e: Ear, asked: std.sync.Channel<Noise>, ready: std.sync.Cha
             delay: (m.delay().to_u64() + f.delay()).to_f64() / 48.0
             wave: e.meter.wave.clone()
         }
-        if e.now != told && std.sync.Shared.try_with_mutex(heard, { mut h => h = e.now.clone() }) is .Some(_) {
+        if e.now != told && std.sync.Shared.try_with_mutex(heard, { mut h => h.become(e.now) }) is .Some(looks) {
+            // A window that comes by itself, for the pictures of the camera, takes the wave with them. A ring would only
+            // make it draw more pictures.
+            let comes = looks > looked && Heard { wave: e.now.wave.clone(), ..told.clone() } == e.now
+            looked = if comes { looks } else { looks + 1 }
             told = e.now.clone()
-            ring(bells.window)
+            if !comes { ring(bells.window) }
         }
         let known = now is .Some((_, version)) && version == seen
         rest = known && told == e.now && e.now.load == 0.0 && busy == 0 && !speaks && e.is_settled()
