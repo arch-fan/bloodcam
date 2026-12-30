@@ -17,7 +17,7 @@ let
       patch -d "$cargoDepsCopy"/source-registry-0 -p1 <${../packaging/wgpu-native.crates.patch}
     '';
   });
-  # What pkg/ui, pkg/wgpu and pkg/pipewire compile and link against.
+  # What pkg/ui and pkg/wgpu compile and link against, and the library of pkg/pipewire.
   libs = with pkgs; [
     wgpu-native
     wayland
@@ -55,7 +55,8 @@ let
       )
     else
       lib.nameValuePair file source;
-  headers = map lib.getDev (libs ++ [ pkgs.stdenv.cc.libc ]);
+  # No C reads those of PipeWire.
+  headers = map lib.getDev (lib.remove pkgs.pipewire libs ++ [ pkgs.stdenv.cc.libc ]);
   links = lib.concatMapStringsSep " " (p: "-L${lib.getLib p}/lib") libs;
 in
 rec {
@@ -87,8 +88,6 @@ rec {
     -isystem $out/include/freetype2
     -isystem $out/include/harfbuzz
     -isystem $out/include/dbus-1.0
-    -isystem $out/include/pipewire-0.3
-    -isystem $out/include/spa-0.2
     -DUI_LINUX_HAS_WGPU=1
     -Wno-unused-command-line-argument
     ${links}
