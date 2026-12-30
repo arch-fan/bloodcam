@@ -84,8 +84,9 @@ camera or a window.
 And these are known:
 
 - The processor needs AVX2, or on arm64 the dot products of Armv8.2.
-- The camera has to give NV12, I420, YUYV or MJPEG. The processor decodes MJPEG, so with the same size and
-  rate the others are taken first.
+- The camera has to give NV12, I420, YUYV or MJPEG. MJPEG takes more work and has less detail, so with the same size
+  and rate the others are taken first. The GPU reads it when it is 4:2:0 or 4:2:2 and takes less than 4 bits for each
+  pixel, as almost all cameras give it, and the processor reads the rest.
 - `v4l2loopback` says whether somebody looks only since version 0.13. With an older one, the camera and the
   GPU do not rest.
 - With a WirePlumber older than 0.5, programs do not take the virtual microphone by themselves: choose

@@ -1,0 +1,89 @@
+namespace bloodcam
+
+/// A picture with a slope, some corners and some noise.
+priv fn a_picture(w: u32, h: u32) -> image.Image {
+    let (pixels, seed): (Vec<u8>, u64) = ([], 7)
+    for y in 0..h.to_u64() {
+        for x in 0..w.to_u64() {
+            seed = (seed * 1103515245 + 12345) & 0x7fffffff
+            let noise = if x > 40 && y > 40 { (seed >> 16) & 31 } else { 0 }
+            let corner = if x / 24 % 2 == y / 24 % 2 { 90 } else { 0 }
+            for c in [x + noise + corner, y + noise, corner + noise * 2, 255] { pixels.push((c & 255).to_u8()) }
+        }
+    }
+    image.Image { w, h, pixels: move pixels }
+}
+
+/// The marks as they have to be, from reading the codes one by one.
+priv fn slow_marks(m: Marker, blocks: u64) -> Vec<(u64, u64, [i64; 3])> {
+    let (out, at, levels): (Vec<(u64, u64, [i64; 3])>, u64, [i64; 3]) = ([], 0, [0; 3])
+    for b in 0..blocks {
+        out.push((at, b, levels))
+        let (which, k): (u64, u64) = (b % 6, 0)
+        while k < 64 {
+            let bits = bits_at(m.stream, at)
+            let table = (if which > 3 { 2u64 } else { 0 }) + (if k > 0 { 1u64 } else { 0 })
+            let (length, symbol) = Lengths.read(m.lengths[table], bits)
+            let size = symbol & 15
+            if k == 0 && size > 0 {
+                let number = ((bits << length) >> (64 - size)).to_i64()
+                levels[which.saturating_sub(3)] += if number < 1 << (size - 1).to_i64() { number + 1 - (1 << size.to_i64()) } else { number }
+            }
+            at += length + size
+            k = if k > 0 && symbol == 0 { 64 } else { k + (symbol >> 4) + 1 }
+        }
+    }
+    out.push((at, blocks, levels))
+    out
+}
+
+priv fn number(m: Marker, i: u64) -> i64 {
+    let n = std.bytes.load_u32_le(m.words, i * 4).to_i64()
+    if n < 1 << 31 { n } else { n - (1 << 32) }
+}
+
+test "the marks are where the codes are" {
+    let m = Marker.new(320, 240)
+    // The tables of a picture stay for the next one.
+    for quality in [85u32, 30, 70] {
+        let file = image.jpeg_encode_420(a_picture(320, 240), quality)?
+        let .Some((marks, codes)) = m.read(file) else { fail NotFound {} }
+        let right = slow_marks(m, 20 * 15 * 6)
+        assert marks > 5
+        assert (right[right.len() - 1].0 + 7) / 8 == codes
+        for i in 0..=marks {
+            let at = MARKS + i * MARK
+            let (bit, block, levels) = right[number(m, at + 1).to_u64()]
+            assert number(m, at) == bit.to_i64()
+            assert number(m, at + 1) == block.to_i64()
+            for c in 0..3 { assert number(m, at + 2 + c) == levels[c] }
+        }
+    }
+}
+
+test "a picture that is not whole is for nobody" {
+    let m = Marker.new(320, 240)
+    let file = image.jpeg_encode_420(a_picture(320, 240), 80)?
+    for n in [0u64, 1, 20, 300, file.len() / 2, file.len() - 1] { assert m.read(file[0..n]) is .None }
+    // Without a part of the middle.
+    let gap = file[0..2000].to_vec()
+    gap.push_bytes(file[2100..file.len()])
+    assert m.read(gap) is .None
+    // What is broken in any other way does no harm, and the next one is read as always.
+    let whole = m.read(file)
+    for i in 0..300 {
+        let broken = file.clone()
+        let at = 2 + i * 7919 % (file.len() - 2)
+        broken[if i % 3 == 0 { 2 + i } else { at }] = (i * 37 & 255).to_u8()
+        let _ = m.read(broken)
+        assert m.read(file) == whole
+    }
+    assert m.read(file) is .Some(_)
+}
+
+test "what the GPU does not read is left for the processor" {
+    let m = Marker.new(320, 240)
+    assert m.read(image.jpeg_encode_420(a_picture(160, 240), 80)?) is .None
+    // Three colours of the same size.
+    assert m.read(image.jpeg_encode(a_picture(320, 240), 80)?) is .None
+}

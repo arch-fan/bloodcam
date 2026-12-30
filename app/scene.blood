@@ -38,8 +38,12 @@ struct Scene {
     engine: rvm.Engine
     gpu: wgpu.Gpu
     mode: v4l2.Mode
-    /// Where the CPU puts the picture of the camera.
+    /// Where the CPU puts what the camera gives.
     input: wgpu.HostBuffer
+    /// What reads that if it is JPEG, whether it does it for the next picture, and the RGBA that comes out.
+    priv jpeg: Option<Jpeg>
+    priv coded: bool
+    priv pixels: wgpu.Buffer
     /// NV12, with the colours written as in the camera.
     output: wgpu.HostBuffer
     preview: wgpu.HostBuffer
@@ -78,8 +82,16 @@ fn Scene.open(engine: rvm.Engine, model: onnx.Model, mode: v4l2.Mode, row_bytes:
     let (w, h) = (mode.width, mode.height)
     let pixels = w.to_u64() * h.to_u64()
     let facts = describe(mode, row_bytes, colors).concat(COLORS)
-    let input = gpu.host_buffer(if mode.pixels == .Mjpeg { pixels * 4 } else { (bytes.to_u64() + 3) / 4 * 4 }, .ToGpu)?
-    let source = gpu.bind(1, Source { camera: input.buffer })?
+    let (jpeg, input, camera): (Option<Jpeg>, wgpu.HostBuffer, wgpu.Buffer) = if mode.pixels == .Mjpeg {
+        let picture = gpu.buffer(pixels * 4)?
+        let j = Jpeg.open(mut gpu, w, h, picture)?
+        let input = j.input
+        (.Some(move j), input, picture)
+    } else {
+        let input = gpu.host_buffer((bytes.to_u64() + 3) / 4 * 4, .ToGpu)?
+        (.None, input, input.buffer)
+    }
+    let source = gpu.bind(1, Source { camera })?
     let runner = rvm.Runner.open(mut gpu, model, rvm.Picture {
         width: w
         height: h
@@ -111,6 +123,9 @@ fn Scene.open(engine: rvm.Engine, model: onnx.Model, mode: v4l2.Mode, row_bytes:
         engine: engine.clone()
         mode
         input
+        coded: jpeg.is_some()
+        jpeg: move jpeg
+        pixels: camera
         output
         preview
         preview_width: w / step
@@ -130,6 +145,37 @@ fn Scene.open(engine: rvm.Engine, model: onnx.Model, mode: v4l2.Mode, row_bytes:
         runner
         gpu: move gpu
     }
+}
+
+/// Gives the GPU a picture of the camera that is a JPEG. Answers whether it is whole: a USB camera loses a part of one now
+/// and then.
+fn Scene.read_jpeg(mut s: Scene, bytes: [u8]) -> bool needs { wgpu.Native } fails { wgpu.Error } {
+    if std.mem.replace(mut s.jpeg, .None) is .Some(j) {
+        let read = j.fill(mut s.gpu, bytes)?
+        s.jpeg = .Some(move j)
+        if read {
+            s.take(true)
+            return true
+        }
+    }
+    let pixels: Vec<u8> = []
+    let size = image.decode_jpeg_into(bytes, image.Caps {}, image.JpegOptions {}, mut pixels) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return false }
+    if size != (s.mode.width, s.mode.height) { return false }
+    s.fill(pixels)?
+    true
+}
+
+/// Gives the GPU the pixels of a picture, as the camera gives them, or as RGBA for one that gives JPEG.
+fn Scene.fill(mut s: Scene, pixels: [u8]) needs { wgpu.Native } fails { wgpu.Error } {
+    if s.jpeg is .None { return s.gpu.fill(s.input, pixels)? }
+    s.gpu.write(s.pixels, 0, pixels)?
+    s.take(false)
+}
+
+/// Says whether the next picture is a JPEG. What was recorded for the other kind is of no use.
+priv fn Scene.take(mut s: Scene, coded: bool) needs { wgpu.Native } {
+    if s.coded != coded { s.drop_next() }
+    s.coded = coded
 }
 
 /// The background, as RGBA with the size of the picture.
@@ -176,6 +222,7 @@ priv fn Scene.record(mut s: Scene, preview: bool, times: Option<wgpu.Timer>) -> 
     let .Some(look) = s.shown else { return .None }
     let .Some(sink) = s.sinks.lookup(s.key(look)) else { return .None }
     let f = s.gpu.begin([s.input], times)
+    if s.coded && s.jpeg is .Some(j) { j.record(mut f) }
     if look.background != .Off { f = s.runner.record(mut s.gpu, move f)? }
     let (wide, high) = (soft_side(s.mode.width), soft_side(s.mode.height))
     let soft = rvm.Groups { x: (wide + 7) / 8, y: (high + 7) / 8, z: 1 }

@@ -1,0 +1,279 @@
+/// Reads the JPEG of a camera with the GPU. The result is that of `image`, bit by bit, and what this cannot read is for
+/// `image`.
+///
+/// The processor leaves marks in it, with a [[Marker]]. From each mark on, an invocation of the GPU reads the codes, and then
+/// the GPU makes the pixels.
+namespace bloodcam
+
+@derive(Copy, wgpu.Bindings)
+priv struct Reading {
+    @wgpu.Bindings(wgsl: "array<u32>")
+    jpeg: wgpu.Buffer
+    /// Two coefficients in each word, 64 for each block.
+    @wgpu.Bindings(wgsl: "array<atomic<u32>>", write: true)
+    pairs: wgpu.Buffer
+}
+
+@derive(Copy, wgpu.Bindings)
+priv struct Turning {
+    @wgpu.Bindings(wgsl: "array<u32>")
+    jpeg: wgpu.Buffer
+    @wgpu.Bindings(wgsl: "array<u32>", write: true)
+    pairs: wgpu.Buffer
+    @wgpu.Bindings(wgsl: "array<u32>", write: true)
+    planes: wgpu.Buffer
+}
+
+@derive(Copy, wgpu.Bindings)
+priv struct Painting {
+    @wgpu.Bindings(wgsl: "array<u32>")
+    jpeg: wgpu.Buffer
+    @wgpu.Bindings(wgsl: "array<u32>")
+    planes: wgpu.Buffer
+    @wgpu.Bindings(wgsl: "array<u32>", write: true)
+    picture: wgpu.Buffer
+}
+
+/// What reads the JPEG of one size.
+struct Jpeg {
+    /// What the processor writes for each picture.
+    input: wgpu.HostBuffer
+    priv marker: Marker
+    /// Each kernel, its group, and how many workgroups it needs.
+    priv steps: Vec<(wgpu.Kernel, wgpu.Group, u32, u32)>
+}
+
+/// Prepares to read pictures of `width` by `height` into `picture`, as RGBA.
+fn Jpeg.open(mut gpu: wgpu.Gpu, width: u32, height: u32, picture: wgpu.Buffer) -> Jpeg needs { wgpu.Native, std.tasks.Tasks } fails { wgpu.Error } {
+    let (w, h) = (width.to_u64(), height.to_u64())
+    let marker = Marker.new(w, h)
+    let marks = marker.marks
+    // In 4:2:2 there are the most.
+    let (across, down) = ((w + 15) / 16, (h + 15) / 8 * 4)
+    let blocks = across * down
+    let input = gpu.host_buffer(marker.words.len() + marker.room + 16, .ToGpu)?
+    let (pairs, planes) = (gpu.buffer(blocks * 128)?, gpu.buffer(blocks * 64)?)
+    let reading = gpu.bind(0, Reading { jpeg: input.buffer, pairs })?
+    let turning = gpu.bind(0, Turning { jpeg: input.buffer, pairs, planes })?
+    let painting = gpu.bind(0, Painting { jpeg: input.buffer, planes, picture })?
+    let facts = "const ORDER = ${ORDER}u;\nconst QUANTS = ${QUANTS}u;\nconst TABLES = ${TABLES}u;\nconst TABLE = ${TABLE}u;\nconst MARKS = ${MARKS}u;\nconst MARK = ${MARK}u;\nconst STREAM = ${MARKS + marks * MARK}u;\nconst WIDTH = ${width}u;\nconst HEIGHT = ${height}u;\nconst ACROSS = ${across}u;\n"
+    let made = gpu.kernels([
+        wgpu.Shader { name: "the codes of the camera", layouts: [reading.layout], wgsl: facts.concat(reading.wgsl).concat(READ) }
+        wgpu.Shader { name: "the blocks of the camera", layouts: [turning.layout], wgsl: facts.concat(turning.wgsl).concat(TURN) }
+        wgpu.Shader { name: "the colours of the camera", layouts: [painting.layout], wgsl: facts.concat(painting.wgsl).concat(PAINT) }
+    ])?
+    Jpeg {
+        input
+        marker: move marker
+        steps: [
+            (made[0], reading.group, ((marks + 63) / 64).to_u32(), 1)
+            (made[1], turning.group, across.to_u32(), ((down + 7) / 8).to_u32())
+            (made[2], painting.group, ((w / 4 + 7) / 8).to_u32(), ((h + 7) / 8).to_u32())
+        ]
+    }
+}
+
+/// Gives the GPU the picture in `bytes`. Answers whether it is one that it can read.
+fn Jpeg.fill(mut j: Jpeg, mut gpu: wgpu.Gpu, bytes: [u8]) -> bool needs { wgpu.Native } fails { wgpu.Error } {
+    let (marks, codes) = j.marker.read(bytes) ?? return false
+    let at = gpu.map(j.input)?
+    wgpu.put(at, j.marker.words[0..(MARKS + (marks + 1) * MARK) * 4])
+    // The kernels read some bits more than there are.
+    wgpu.put(at + j.marker.words.len(), j.marker.stream[0..codes + 12])
+    gpu.unmap(j.input)
+    true
+}
+
+/// Records what reads the picture of [[Jpeg.fill]]. It is the same for all of them, because it is recorded before.
+fn Jpeg.record(j: Jpeg, mut f: wgpu.Frame) needs { wgpu.Native } { for (kernel, group, x, y) in j.steps { f.run(kernel, [group], x, y, 1) } }
+
+/// Reads the codes from one mark to the next one.
+priv const READ: str = r"
+fn turned(w: u32) -> u32 { return (w >> 24u) | ((w >> 8u) & 0xff00u) | ((w << 8u) & 0xff0000u) | (w << 24u); }
+
+/// The 32 bits from `at` on. A code and its number are never more.
+fn window(at: u32) -> u32 {
+    let w = STREAM + (at >> 5u);
+    let s = at & 31u;
+    let first = turned(jpeg[w]);
+    return select((first << s) | (turned(jpeg[w + 1u]) >> (32u - s)), first, s == 0u);
+}
+
+/// A code of more than 10 bits.
+fn long(t: u32, bits: u32) -> u32 {
+    for (var l = 0u; l < 6u; l++) {
+        let code = bits >> (21u - l);
+        if (code < jpeg[t + 1024u + l]) { return (11u + l) | (jpeg[t + 1036u + code + jpeg[t + 1030u + l]] << 8u); }
+    }
+    return 1u;
+}
+
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= jpeg[0]) { return; }
+    let mark = MARKS + id.x * MARK;
+    let lights = jpeg[2];
+    let end = jpeg[mark + MARK + 1u];
+    var at = jpeg[mark];
+    var block = jpeg[mark + 1u];
+    var levels = vec3<i32>(vec3<u32>(jpeg[mark + 2u], jpeg[mark + 3u], jpeg[mark + 4u]));
+    // A mark is always at the start of a group of blocks. The coefficient that comes, and which block of the group this is.
+    var k = 0u;
+    var which = 0u;
+    while (block < end) {
+        let bits = window(at);
+        let t = TABLES + TABLE * (select(0u, 2u, which >= lights) + select(1u, 0u, k == 0u));
+        var code = jpeg[t + (bits >> 22u)];
+        if (code == 0u) { code = long(t, bits); }
+        let used = code & 255u;
+        let size = (code >> 8u) & 15u;
+        at += used + size;
+        var value = 0;
+        if (size > 0u) {
+            let number = (bits << used) >> (32u - size);
+            value = i32(number) - select(0, (1 << size) - 1, number < (1u << (size - 1u)));
+        }
+        if (k == 0u) {
+            let color = select(0u, which - lights + 1u, which >= lights);
+            levels[color] += value;
+            value = levels[color];
+        } else { k += code >> 12u; }
+        if (value != 0 && k < 64u) {
+            let to = jpeg[ORDER + k];
+            atomicOr(&pairs[block * 32u + (to >> 1u)], (u32(value) & 0xffffu) << ((to & 1u) * 16u));
+        }
+        // Without a number, it is the end of the block, or 16 zeros.
+        if (size == 0u && k > 0u && (code >> 12u) != 15u) { k = 63u; }
+        k += 1u;
+        if (k >= 64u) {
+            k = 0u;
+            block += 1u;
+            which = select(which + 1u, 0u, which == lights + 1u);
+        }
+    }
+}
+"
+
+/// From the coefficients of each block to its pixels, with the integers of libjpeg. Eight invocations do a block: first
+/// a column each one, and then a row.
+priv const TURN: str = r"
+var<workgroup> cells: array<i32, 512>;
+var<private> v: array<i32, 8>;
+
+fn butterfly(shift: u32) {
+    let z = (v[2] + v[6]) * 4433;
+    let a = z - v[6] * 15137;
+    let b = z + v[2] * 6270;
+    let bias = 1 << (shift - 1u);
+    let c = ((v[0] + v[4]) << 13u) + bias;
+    let d = ((v[0] - v[4]) << 13u) + bias;
+    let e = array<i32, 4>(c + b, d + a, d - a, c - b);
+    let s0 = v[7] + v[1];
+    let s1 = v[5] + v[3];
+    let s2 = v[7] + v[3];
+    let s3 = v[5] + v[1];
+    let both = (s2 + s3) * 9633;
+    let o0 = v[7] * 2446 - s0 * 7373 - s2 * 16069 + both;
+    let o1 = v[5] * 16819 - s1 * 20995 - s3 * 3196 + both;
+    let o2 = v[3] * 25172 - s1 * 20995 - s2 * 16069 + both;
+    let o3 = v[1] * 12299 - s0 * 7373 - s3 * 3196 + both;
+    v[0] = (e[0] + o3) >> shift;
+    v[1] = (e[1] + o2) >> shift;
+    v[2] = (e[2] + o1) >> shift;
+    v[3] = (e[3] + o0) >> shift;
+    v[4] = (e[3] - o0) >> shift;
+    v[5] = (e[2] - o1) >> shift;
+    v[6] = (e[1] - o2) >> shift;
+    v[7] = (e[0] - o3) >> shift;
+}
+
+fn byte(x: i32) -> u32 { return u32(clamp(x + 128, 0, 255)); }
+
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) l: u32) {
+    let b = (group.y * ACROSS + group.x) * 8u + (l >> 3u);
+    let lane = l & 7u;
+    let cell = l & ~7u;
+    let real = b < jpeg[1];
+    let light = jpeg[2];
+    let which = b % (light + 2u);
+    let color = select(0u, which - light + 1u, which >= light);
+    if (real) {
+        for (var y = 0u; y < 8u; y++) {
+            let pair = pairs[b * 32u + y * 4u + (lane >> 1u)];
+            v[y] = (i32(pair << (16u - (lane & 1u) * 16u)) >> 16u) * i32(jpeg[QUANTS + color * 64u + y * 8u + lane]);
+        }
+        butterfly(11u);
+        for (var y = 0u; y < 8u; y++) { cells[cell * 8u + y * 8u + lane] = v[y]; }
+    }
+    workgroupBarrier();
+    if (!real) { return; }
+    // The next picture only writes what is not 0, and most of it is.
+    for (var i = 0u; i < 4u; i++) {
+        let at = b * 32u + lane * 4u + i;
+        if (pairs[at] != 0u) { pairs[at] = 0u; }
+    }
+    for (var x = 0u; x < 8u; x++) { v[x] = cells[cell * 8u + lane * 8u + x]; }
+    butterfly(18u);
+    let whole = b / (light + 2u);
+    let across = jpeg[3];
+    let corner = vec2<u32>(whole % across, whole / across);
+    // In words, of which a block has two in each row.
+    let lights = across * 4u * jpeg[4] * light * 4u;
+    var to = (corner.y * (light / 2u) + (which >> 1u)) * 8u + lane;
+    if (color == 0u) { to = to * across * 4u + (corner.x * 2u + (which & 1u)) * 2u; }
+    else { to = lights + ((color - 1u) * jpeg[4] * 8u + corner.y * 8u + lane) * across * 2u + corner.x * 2u; }
+    planes[to] = byte(v[0]) | (byte(v[1]) << 8u) | (byte(v[2]) << 16u) | (byte(v[3]) << 24u);
+    planes[to + 1u] = byte(v[4]) | (byte(v[5]) << 8u) | (byte(v[6]) << 16u) | (byte(v[7]) << 24u);
+}
+"
+
+/// The colours have half of the columns, and in 4:2:0 half of the rows. What is between them is nearer to one of the two,
+/// as libjpeg does it.
+priv const PAINT: str = r"
+fn code(i: u32) -> i32 { return i32((planes[i >> 2u] >> ((i & 3u) * 8u)) & 255u); }
+
+/// The columns from `x - 1` on, for four pixels.
+fn four(near: u32, far: u32, x: u32) -> vec4<i32> {
+    let end = WIDTH / 2u - 1u;
+    let at = vec4<u32>(max(x, 1u) - 1u, x, x + 1u, min(x + 2u, end));
+    return 3 * vec4<i32>(code(near + at.x), code(near + at.y), code(near + at.z), code(near + at.w))
+        + vec4<i32>(code(far + at.x), code(far + at.y), code(far + at.z), code(far + at.w));
+}
+
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= WIDTH / 4u || id.y >= HEIGHT) { return; }
+    let across = jpeg[3] * 8u;
+    let light = jpeg[2];
+    let tints = across * 2u * jpeg[4] * light * 4u;
+    let row = id.y;
+    var near = row;
+    var far = row;
+    var bias = vec4<i32>(4, 8, 4, 8);
+    if (light == 4u) {
+        near = row >> 1u;
+        far = select(max(near, 1u) - 1u, min(near + 1u, HEIGHT / 2u - 1u), (row & 1u) == 1u);
+        bias = vec4<i32>(8, 7, 8, 7);
+    }
+    let x = id.x * 2u;
+    let red = tints + across * jpeg[4] * 8u;
+    let b = four(tints + near * across, tints + far * across, x);
+    let r = four(red + near * across, red + far * across, x);
+    let cb = ((3 * b.yyzz + b.xzyw + bias) >> vec4<u32>(4u)) - 128;
+    let cr = ((3 * r.yyzz + r.xzyw + bias) >> vec4<u32>(4u)) - 128;
+    let four_lights = planes[(row * across * 2u + id.x * 4u) >> 2u];
+    let y = vec4<i32>((vec4<u32>(four_lights) >> vec4<u32>(0u, 8u, 16u, 24u)) & vec4<u32>(255u));
+    let none = vec4<i32>(0);
+    let most = vec4<i32>(255);
+    let reds = vec4<u32>(clamp(y + ((91881 * cr + 32768) >> vec4<u32>(16u)), none, most));
+    let greens = vec4<u32>(clamp(y - ((22554 * cb + 46802 * cr + 32768) >> vec4<u32>(16u)), none, most));
+    let blues = vec4<u32>(clamp(y + ((116130 * cb + 32768) >> vec4<u32>(16u)), none, most));
+    let out = reds | (greens << vec4<u32>(8u)) | (blues << vec4<u32>(16u)) | vec4<u32>(0xff000000u);
+    let to = row * WIDTH + id.x * 4u;
+    picture[to] = out.x;
+    picture[to + 1u] = out.y;
+    picture[to + 2u] = out.z;
+    picture[to + 3u] = out.w;
+}
+"

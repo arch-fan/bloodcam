@@ -103,7 +103,7 @@ priv fn measure_model(e: rvm.Engine, model: onnx.Model, name: str, look: Look, s
         let s = Scene.open(e, model, mode, width, bytes, v4l2.Colors {}, framing)?
         defer s.close()
         s.prepare(look)?
-        s.gpu.fill(s.input, noise(bytes))?
+        s.fill(noise(bytes))?
         let .Some(each) = s.time(FRAMES, { => false })? else { continue }
         let result: Vec<u8> = Vec.filled(bytes.to_u64(), 0)
         let start = std.sys.Clock.now()

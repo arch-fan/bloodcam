@@ -98,9 +98,8 @@ struct Stage {
     scene: Scene
     /// What the user has to know of how the engine was chosen.
     priv note: str
-    /// The last JPEG of the camera, and its pixels.
+    /// The last JPEG of the camera.
     priv jpeg: Vec<u8> = []
-    priv pixels: Vec<u8> = []
     /// The next preview. It is read here, because the window does not have to wait for the GPU.
     priv preview: Vec<u8> = []
     /// The path of the last picture that was asked for, and why it is not behind the person.
@@ -209,11 +208,7 @@ priv fn Stage.take_shot(mut s: Stage, millis: i32) -> Option<u64> needs { rvm.Na
     if s.camera.mode.pixels == .Mjpeg {
         shot.read_into(mut s.jpeg)
         s.camera.give_back(shot)?
-        s.pixels.clear()
-        // A USB camera loses a part of a frame now and then. The next one will be whole.
-        let size = image.decode_jpeg_into(s.jpeg, image.Caps {}, image.JpegOptions {}, mut s.pixels) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return .None }
-        if size != (s.camera.mode.width, s.camera.mode.height) { return .None }
-        s.scene.gpu.fill(s.scene.input, s.pixels)?
+        if !s.scene.read_jpeg(s.jpeg)? { return .None }
     } else {
         s.scene.gpu.fill_from(s.scene.input, shot.at, std.num.min(shot.bytes, s.camera.bytes.to_u64()))?
         s.camera.give_back(shot)?

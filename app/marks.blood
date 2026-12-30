@@ -1,0 +1,328 @@
+/// The part of the processor in [[Jpeg]]. Nothing in a JPEG says where each code begins, so it goes through all of them,
+/// but it does not look at what they say, only at how long they are. Now and then it leaves a mark.
+namespace bloodcam
+
+/// Where things are in the words that the kernels read: some numbers, the order of the coefficients of a block, what
+/// each one is multiplied by, the tables of codes, the marks, and the codes.
+const ORDER: u64 = 8
+const QUANTS: u64 = ORDER + 64
+const TABLES: u64 = QUANTS + 3 * 64
+/// What each 10 bits are, and for the 6 longer lengths, where their codes end, where their symbols are, and the symbols.
+const TABLE: u64 = 1024 + 6 + 6 + 256
+const MARKS: u64 = TABLES + 4 * TABLE
+/// The bit, the block, and the levels of the light, the blue and the red.
+const MARK: u64 = 5
+
+/// How many bits there are at least from a mark to the next one.
+priv const PART: u64 = 512
+
+/// How many bits the processor looks at each time.
+priv const GLIMPSE: u64 = 12
+
+/// What the processor has to read by itself: a long code, or one that takes so many bits that three do not fit in a word.
+priv const LONG: u64 = 0x4000
+
+/// Where a broken block ends: after all the others.
+priv const LOST: u64 = 1 << 40
+
+/// More than what a group of blocks can have: a broken one ends here.
+const MARGIN: u64 = 2048
+
+/// How many codes there are of each length from 1 to 16, and their symbols.
+@derive(Eq)
+priv struct Table { counts: Vec<u8>, symbols: Vec<u8> }
+
+/// A table as the processor uses it.
+struct Lengths {
+    table: Table = Table { counts: [], symbols: [] }
+    /// For the first bits: how many the codes in them take with their numbers, and from the bit 8 on how many coefficients
+    /// those are, with 128 more if the block ends there. Of a first coefficient there is one, and its size, or 0 if it is
+    /// longer.
+    glimpses: [u16; 4096] = [0; 4096]
+    /// For each length, where its codes end, and what takes one of them to its symbol.
+    ends: [u64; 17] = [0; 17]
+    symbols: [u64; 17] = [0; 17]
+}
+
+/// A JPEG as cameras make them.
+priv struct Codes {
+    width: u64
+    height: u64
+    /// How many rows of blocks of light there are for each one of colour: 1 in 4:2:2, and 2 in 4:2:0.
+    tall: u64
+    /// Of the light, the blue and the red, in the order of the file.
+    quants: Vec<Vec<u8>>
+    /// Of the first coefficient of the light, of the rest, and the same of the colour.
+    tables: Vec<Table>
+    /// After how many groups of blocks the codes begin again, or 0.
+    every: u64
+    /// Where the codes begin.
+    start: u64
+}
+
+/// The ones that a camera can leave out, because all the programs know them.
+priv fn usual_tables() -> Vec<Table> {
+    [Table { counts: c[1..17].to_vec(), symbols: s.to_vec() } for (c, s) in [
+        (image.jpeg.DEFAULT_DC_LUMA_COUNTS, image.jpeg.DEFAULT_DC_SYMBOLS[0..12])
+        (image.jpeg.DEFAULT_AC_LUMA_COUNTS, image.jpeg.DEFAULT_AC_LUMA_SYMBOLS[0..162])
+        (image.jpeg.DEFAULT_DC_CHROMA_COUNTS, image.jpeg.DEFAULT_DC_SYMBOLS[0..12])
+        (image.jpeg.DEFAULT_AC_CHROMA_COUNTS, image.jpeg.DEFAULT_AC_CHROMA_SYMBOLS[0..162])
+    ]]
+}
+
+/// Reads what comes before the codes. Answers nothing for what is not a JPEG of these.
+priv fn read_codes(bytes: [u8]) -> Option<Codes> {
+    let r = std.bytes.Reader.new(bytes)
+    if (r.u16_be() ?? 0) != 0xffd8 { return .None }
+    let (quants, tables): (Vec<Vec<u8>>, Vec<Table>) = ([[], [], [], []], usual_tables())
+    let (frame, every): (Vec<u8>, u64) = ([], 0)
+    loop {
+        let mark = r.u16_be() ?? return .None
+        let size = (r.u16_be() ?? return .None).to_u64()
+        let body = r.take(size.saturating_sub(2)) ?? return .None
+        let b = std.bytes.Reader.new(body)
+        if mark == 0xffdb {
+            while b.u8() is .Some(to) {
+                if to > 3 { return .None }
+                quants[to] = (b.take(64) ?? return .None).to_vec()
+            }
+        } else if mark == 0xffc4 {
+            while b.u8() is .Some(to) {
+                if to & 15 > 1 || to > 17 { return .None }
+                let counts = (b.take(16) ?? return .None).to_vec()
+                let n: u64 = 0
+                for c in counts { n += c.to_u64() }
+                let symbols = (b.take(n) ?? return .None).to_vec()
+                tables[(to & 1) * 2 + (to >> 4)] = Table { counts: move counts, symbols: move symbols }
+            }
+        } else if mark == 0xffc0 { frame = body.to_vec() } else if mark == 0xffda {
+            // The three colours together, with 4:2:2 or 4:2:0, and the same codes for the blue and the red.
+            if frame.len() != 15 || frame[0] != 8 || frame[5] != 3 || frame[6] == 'R' || body.len() != 10 { return .None }
+            if (frame[7] != 0x21 && frame[7] != 0x22) || frame[10] != 0x11 || frame[13] != 0x11 { return .None }
+            if body[0] != 3 || body[1] != frame[6] || body[3] != frame[9] || body[5] != frame[12] || body[4] != body[6] { return .None }
+            if body[2] & 0xee != 0 || body[4] & 0xee != 0 || body[7] != 0 || body[8] != 63 || body[9] != 0 { return .None }
+            let mine = [quants[q & 3].clone() for q in [frame[8], frame[11], frame[14]]]
+            if mine.any({ q => q.is_empty() }) { return .None }
+            let ways = [(body[2] >> 4) * 2, (body[2] & 1) * 2 + 1, (body[4] >> 4) * 2, (body[4] & 1) * 2 + 1]
+            return .Some(Codes {
+                width: std.bytes.load_u16_be(frame, 3).to_u64()
+                height: std.bytes.load_u16_be(frame, 1).to_u64()
+                tall: (frame[7] & 15).to_u64()
+                quants: move mine
+                tables: [tables[w].clone() for w in ways]
+                every
+                start: r.pos()
+            })
+        } else if mark == 0xffdd { every = (b.u16_be() ?? return .None).to_u64() } else if mark < 0xffe0 || mark == 0xffee { return .None }
+    }
+}
+
+/// Makes what the processor and the kernels need of `t`, whose words go at `at`. Answers whether it is a table that can be.
+priv fn Lengths.learn(mut l: Lengths, t: Table, first: bool, mut words: Vec<u8>, at: u64) -> bool {
+    if t == l.table { return true }
+    if t.symbols.len() > 256 || (first && t.symbols.any({ s => s > 11 })) { return false }
+    // If this one is broken, none is ready.
+    l.table = Table { counts: [], symbols: [] }
+    // What has no code has to be 0, and not what the table before had.
+    for i in at..at + 1024 { std.bytes.store_u32_le_slice(mut words, i * 4, 0) }
+    let one = [0u16; 4096]
+    let (code, next): (u64, u64) = (0, 0)
+    for i in 0..16 {
+        let (length, count) = (i + 1, t.counts[i].to_u64())
+        code *= 2
+        if code + count > 1 << length { return false }
+        l.ends[length] = if count > 0 { code + count } else { 0 }
+        // It can be less than nothing, and it is added with the same wrap.
+        l.symbols[length] = ((1 << 32) + next - code) & 0xffffffff
+        if length > 10 {
+            std.bytes.store_u32_le_slice(mut words, (at + 1024 + length - 11) * 4, l.ends[length].to_u32())
+            std.bytes.store_u32_le_slice(mut words, (at + 1030 + length - 11) * 4, l.symbols[length].to_u32())
+        }
+        for k in 0..count {
+            let what = length + (t.symbols[next + k].to_u64() << 8)
+            if length <= 10 { for x in (code + k) << (10 - length)..(code + k + 1) << (10 - length) { std.bytes.store_u32_le_slice(mut words, (at + x) * 4, what.to_u32()) } }
+            if length <= GLIMPSE { for x in (code + k) << (GLIMPSE - length)..(code + k + 1) << (GLIMPSE - length) { one[x] = what.to_u16() } }
+        }
+        code += count
+        next += count
+    }
+    for i in 0..t.symbols.len() { std.bytes.store_u32_le_slice(mut words, (at + 1036 + i) * 4, t.symbols[i].to_u32()) }
+    if !first {
+        let many = [0u16; 4096]
+        for x in 0u64..4096 {
+            let (used, passed): (u64, u64) = (0, 0)
+            while used < GLIMPSE && passed < 64 {
+                let what = one[(x << used) & 4095].to_u64()
+                let (length, size, zeros) = (what & 255, (what >> 8) & 15, what >> 12)
+                if what == 0 || used + length > GLIMPSE || (used > 0 && used + length + size > 19) { break }
+                used += length + size
+                if size == 0 && zeros < 15 { passed += 128 } else { passed += zeros + 1 }
+            }
+            many[x] = (if used == 0 || used > 19 || passed & 127 >= 64 { LONG } else { used | (passed << 8) }).to_u16()
+        }
+        one = many
+    }
+    l.glimpses = one
+    l.table = t.clone()
+    true
+}
+
+/// The next bits from the bit `at` on. The first 57 are right.
+@inline(always)
+fn bits_at(stream: [u8], at: u64) -> u64 { std.bytes.load_u64_be(stream, at >> 3) << (at & 7) }
+
+/// Reads one code of `bits`: how long it is, and its symbol. A length of 0 is that there is none.
+fn Lengths.read(l: Lengths, bits: u64) -> (u64, u64) {
+    for length in 1..=16 {
+        let code = bits >> (64 - length)
+        if code < l.ends[length] { return (length, l.table.symbols[(code + l.symbols[length]) & 0xffffffff].to_u64()) }
+    }
+    (0, 0)
+}
+
+/// What the processor does with the pictures of one size.
+struct Marker {
+    width: u64
+    height: u64
+    /// The most bytes of codes and the most marks that fit.
+    room: u64
+    marks: u64
+    /// The words before the codes, and the codes without what is between them.
+    words: Vec<u8>
+    stream: Vec<u8> = []
+    /// The four tables of the last picture. They are often the same.
+    lengths: Vec<Lengths>
+}
+
+/// Four bits for each pixel are room for all: a camera uses one or two.
+fn Marker.new(width: u64, height: u64) -> Marker {
+    let room = width * height / 2
+    let marks = room * 8 / PART + 2
+    let words: Vec<u8> = Vec.filled((MARKS + marks * MARK) * 4, 0)
+    for i in 0..64 { std.bytes.store_u32_le_slice(mut words, (ORDER + i) * 4, image.jpeg.ZIGZAG[i].to_u32()) }
+    Marker { width, height, room, marks, words: move words, lengths: [Lengths {}, Lengths {}, Lengths {}, Lengths {}] }
+}
+
+/// Puts the codes in `stream`, without the 0 that comes after each byte FF of them. Answers where they begin again, or
+/// nothing when a part of the file was lost.
+priv fn Marker.gather(mut m: Marker, bytes: [u8], start: u64) -> Option<Vec<u64>> {
+    m.stream.clear()
+    let (from, again): (u64, Vec<u64>) = (start, [])
+    loop {
+        let end = std.bytes.find_byte(bytes, from, bytes.len(), 0xff)
+        if end + 1 >= bytes.len() || m.stream.len() + end - from >= m.room { return .None }
+        let mark = bytes[end + 1]
+        m.stream.push_bytes(bytes[from..if mark == 0 { end + 1 } else { end }])
+        from = end + 2
+        if mark == 0xd9 { break }
+        if mark >= 0xd0 && mark <= 0xd7 { again.push(m.stream.len()) } else if mark != 0 { return .None }
+    }
+    .Some(move again)
+}
+
+priv fn Marker.leave(mut m: Marker, i: u64, at: u64, block: u64, levels: [i64; 3]) {
+    let to = (MARKS + i * MARK) * 4
+    std.bytes.store_u32_le_slice(mut m.words, to, at.to_u32())
+    std.bytes.store_u32_le_slice(mut m.words, to + 4, block.to_u32())
+    for c in 0..3 { std.bytes.store_u32_le_slice(mut m.words, to + 8 + c * 4, (levels[c] & 0xffffffff).to_u32()) }
+}
+
+/// Goes through the codes of `total` groups of blocks and leaves the marks. Answers how many, or nothing if there is
+/// something wrong.
+priv fn Marker.measure(mut m: Marker, c: Codes, total: u64, again: [u64]) -> Option<u64> {
+    let bits = m.stream.len() * 8
+    m.stream.resize_u8(m.stream.len() + MARGIN, 0)
+    let lights = c.tall * 2
+    let (at, marks, due, begun): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    let levels = [0i64; 3]
+    for group in 0..total {
+        if c.every > 0 && group > 0 && group % c.every == 0 {
+            if begun >= again.len() || at > again[begun] * 8 { return .None }
+            at = again[begun] * 8
+            begun += 1
+            levels = [0; 3]
+            due = at
+        }
+        if at >= due {
+            if at >= bits || marks + 1 >= m.marks { return .None }
+            m.leave(marks, at, group * (lights + 2), levels)
+            marks += 1
+            due = at + PART
+        }
+        let light: i64 = 0
+        for _ in 0..lights {
+            let (to, sum) = pass_block(m.stream, at, light, m.lengths[0], m.lengths[1])
+            at = to
+            light = sum
+        }
+        let (then, blue) = pass_block(m.stream, at, 0, m.lengths[2], m.lengths[3])
+        let (end, red) = pass_block(m.stream, then, 0, m.lengths[2], m.lengths[3])
+        at = end
+        levels = [levels[0] + light, levels[1] + blue, levels[2] + red]
+        if at > bits { return .None }
+    }
+    // Only the bits that fill the last byte are left.
+    if begun != again.len() || at + 8 <= bits { return .None }
+    m.leave(marks, at, total * (lights + 2), levels)
+    .Some(marks)
+}
+
+/// Goes through the codes of the block at the bit `from`. Answers where it ends, or [[LOST]] if it is broken, and `level`
+/// with what it adds to the light or the colour.
+@inline(always)
+priv fn pass_block(stream: [u8], from: u64, level: i64, first: view Lengths, rest: view Lengths) -> (u64, i64) {
+    if from >= LOST { return (LOST, 0) }
+    let v = bits_at(stream, from)
+    let what = first.glimpses[v >> (64 - GLIMPSE)].to_u64()
+    let (length, size) = if what != 0 { (what & 255, what >> 8) } else { first.read(v) }
+    if length == 0 { return (LOST, 0) }
+    v <<= length
+    let more = level
+    if size > 0 {
+        let number = v >> (64 - size)
+        more += number.to_i64() - (if number >> (size - 1) == 0 { (1i64 << size.to_i64()) - 1 } else { 0 })
+        v <<= size
+    }
+    // What is left has room for one glimpse.
+    let (at, k, left): (u64, u64, u64) = (from + length + size, 1, 1)
+    while k < 64 {
+        while left > 0 {
+            left -= 1
+            let some = rest.glimpses[v >> (64 - GLIMPSE)].to_u64()
+            let (used, to) = (some & 255, k + (some >> 8))
+            if to >= 64 {
+                if to >= 128 && to < 192 { return (at + used, more) }
+                // The last coefficient of a block is here too, because after it comes another table.
+                let (long, symbol) = rest.read(v)
+                if long == 0 { return (LOST, 0) }
+                at += long + (symbol & 15)
+                if symbol & 15 == 0 && symbol != 0xf0 { return (at, more) }
+                k += (symbol >> 4) + 1
+                if k > 64 { return (LOST, 0) }
+                break
+            }
+            at += used
+            v <<= used
+            k = to
+        }
+        v = bits_at(stream, at)
+        left = 3
+    }
+    (at, more)
+}
+
+/// Gets ready what the GPU needs for the picture in `bytes`. Answers how many marks and how many bytes of codes there are, or
+/// nothing if it is not one that the GPU can read.
+fn Marker.read(mut m: Marker, bytes: [u8]) -> Option<(u64, u64)> {
+    let c = read_codes(bytes) ?? return .None
+    // The kernels write 4 pixels at once, and `image` has other ways for sizes that are not of a camera.
+    if c.width != m.width || c.height != m.height || c.width % 4 != 0 || c.height % 4 != 0 || c.width < 18 { return .None }
+    for i in 0..4 { if !m.lengths[i].learn(c.tables[i], i % 2 == 0, mut m.words, TABLES + i * TABLE) { return .None } }
+    for i in 0..3 { for k in 0..64 { std.bytes.store_u32_le_slice(mut m.words, (QUANTS + i * 64 + image.jpeg.ZIGZAG[k].to_u64()) * 4, c.quants[i][k].to_u32()) } }
+    let again = m.gather(bytes, c.start) ?? return .None
+    let (across, down) = ((c.width + 15) / 16, (c.height + c.tall * 8 - 1) / (c.tall * 8))
+    let marks = m.measure(c, across * down, again) ?? return .None
+    let numbers = [marks, across * down * (c.tall * 2 + 2), c.tall * 2, across, down]
+    for i in 0..numbers.len() { std.bytes.store_u32_le_slice(mut m.words, i * 4, numbers[i].to_u32()) }
+    .Some((marks, m.stream.len() - MARGIN))
+}

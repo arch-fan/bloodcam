@@ -127,7 +127,7 @@ fn source(at: vec2<u32>) -> vec3<f32> {
 }
 "
 
-/// A JPEG is here already as colours, because the CPU has read it.
+/// A JPEG is here already as colours.
 const FROM_RGBA: str = r"
 fn source(at: vec2<u32>) -> vec3<f32> { return unpack4x8unorm(camera[at.y * WIDTH + at.x]).rgb; }
 "

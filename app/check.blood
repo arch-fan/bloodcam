@@ -136,13 +136,15 @@ const MOST: f64 = 0.1
 /// How far from the right answer the most different square is, from 0 to 1. Only for the two models of RVM.
 fn check(engine: rvm.Engine, model: onnx.Model, name: str) -> Option<f64> needs { rvm.Native, std.tasks.Tasks, std.sys.Fs } fails { Problem, rvm.Error, wgpu.Error } {
     let right = match name { "mobilenetv3" => MOBILENET, "resnet50" => RESNET, _ => return .None }
-    let photo = image.decode(from_text(PHOTO), image.Caps {}) catch { _ => fail problem("the photo of the check cannot be read") }
+    let file = from_text(PHOTO)
+    let photo = image.inspect(file, CAPS) catch { _ => fail problem("the photo of the check cannot be read") }
     let mode = v4l2.Mode { pixels: .Mjpeg, width: photo.w, height: photo.h, numerator: 1, denominator: 30 }
     let s = Scene.open(engine, model, mode, 0, 0, v4l2.Colors {}, .Auto)?
     defer s.close()
     s.prepare(Look { background: .Color, view: .Alpha, blur: 1, color: [0, 0, 0] })?
     for _ in 0..3 {
-        s.gpu.fill(s.input, photo.pixels)?
+        // As from a camera, because the GPU can be wrong there too.
+        if !s.read_jpeg(file)? { fail problem("the photo of the check cannot be read") }
         s.run(false)?
     }
     let result: Vec<u8> = Vec.filled(s.output.buffer.size, 0)
