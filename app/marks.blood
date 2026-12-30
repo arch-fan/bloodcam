@@ -269,7 +269,10 @@ priv fn Marker.measure(mut m: Marker, c: Codes, total: u64, again: [u64]) -> Opt
 
 /// Goes through the codes of the block at the bit `from`. Answers where it ends, or [[LOST]] if it is broken, and `level`
 /// with what it adds to the light or the colour.
+///
+/// Nearly all the time of the processor goes here. No sum can be too large, and to look at each one costs a tenth more.
 @inline(always)
+@overflow(wrap)
 priv fn pass_block(stream: [u8], from: u64, level: i64, first: view Lengths, rest: view Lengths) -> (u64, i64) {
     if from >= LOST { return (LOST, 0) }
     let v = bits_at(stream, from)
