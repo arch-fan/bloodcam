@@ -31,6 +31,11 @@ tar -xzf %{SOURCE1} -C ffi/webgpu-headers --strip-components=1
 
 %build
 export CARGO_HOME=$PWD/cargo
+# wgpu-core keeps each kernel as it read it for as long as the kernel can run, and nothing looks at it again. With the
+# models that is 16 MB. nix/native.nix does it too. If one day it has another name, sed gets no files and this fails.
+cargo fetch --locked
+grep -l ' _shader_module: ' "$CARGO_HOME"/registry/src/*/wgpu-core-*/src/{pipeline,device/resource}.rs |
+  xargs sed -i '/ _shader_module: /d'
 # In place of those of the system, that say how to optimise it: that is in the patch. As in nix/native.nix.
 export RUSTFLAGS=-Cforce-unwind-tables=no
 cargo build --release --locked
