@@ -22,13 +22,6 @@ priv fn all_choices(text: str) -> Choices {
     }
 }
 
-/// The lines of `c`, to compare it with another one.
-priv fn written(c: Choices) -> str {
-    let out: Vec<Line> = []
-    c.write_lines(mut out)
-    std.text.join(["${l.key} = ${l.value}" for l in out], "\n")
-}
-
 priv fn write_file(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
     std.sys.Fs.write(path, std.bytes.of_str(text))?
@@ -90,12 +83,12 @@ test "every word that the command line takes is one that the file takes" {
     }
 }
 
-test "saving changes what was chosen and leaves the rest of the file" {
+test "saving changes what was chosen and leaves the other choices of the file" {
     provide { std.sys.MemFs, std.sys.Env.Test } {
         let old = Choices { blur: .Some(20), noise: .Some(.Light) }
-        write_file("/s.toml", "# mine\nblur = 20 # a little\nother = [1, 2]\ncamera = \"left by hand\"\n")?
+        write_file("/s.toml", "blur = 20\ncamera = \"left by hand\"\n")?
         save("/s.toml", old, Choices { noise: .Some(.Off), ..old.clone() })?
-        assert std.sys.Fs.read_text("/s.toml")? == "# mine\nblur = 20 # a little\nother = [1, 2]\ncamera = \"left by hand\"\nnoise = \"off\"\n"
+        assert std.sys.Fs.read_text("/s.toml")? == "camera = \"left by hand\"\nblur = 20\nnoise = \"off\"\n"
         // Without a change there is nothing to write, not even an empty file.
         save("/none.toml", old, old)?
         assert !std.sys.Fs.exists("/none.toml")?

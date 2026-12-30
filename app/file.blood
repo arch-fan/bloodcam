@@ -65,23 +65,20 @@ priv fn explain(e: config.Error) -> str {
     std.text.join(all, "; ")
 }
 
-/// Writes in the file at `path` what changed from `old` to `now`, and leaves the rest of it as it is.
-fn save(path: str, old: Choices, now: Choices) needs { std.sys.Fs } fails { Problem } {
-    let (before, after): (Vec<Line>, Vec<Line>) = ([], [])
-    old.write_lines(mut before)
-    now.write_lines(mut after)
-    let changed = [l.clone() for l in after if !before.any { o => o.key == l.key && o.value == l.value }]
-    if changed.len() == 0 { return }
-    let text = std.sys.Fs.read_text(path) catch {
-        std.sys.IoError { kind, .. } => {
-            if kind != .NotFound { fail problem("$path: ${kind.message()}") }
-            ""
-        }
-        std.Malformed { .. } => fail problem("$path is not text")
-    }
-    for l in changed { text = toml.set_value(text, l.key, l.value) catch { _ => fail problem("$path is not valid TOML") } }
+/// What `c` says, as TOML.
+fn written(c: Choices) -> str {
+    let out: Vec<Line> = []
+    c.write_lines(mut out)
+    std.text.join(["${l.key} = ${l.value}" for l in out], "\n")
+}
+
+/// Writes in the file at `path` what changed from `old` to `now`, over the choices that it has. Only this program writes it,
+/// so nothing else stays in it.
+fn save(path: str, old: Choices, now: Choices) needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    if written(now) == written(old) { return }
+    let text = written(now.merge(old, load(path)?.choices))
     let folder = std.path.parent(path) ?? "."
     std.sys.Fs.make_dir_all(folder) catch { e => fail problem("$folder: ${e.kind.message()}") }
     // Whole or not at all: the session can end in the middle, and a broken file would be an error of the next start.
-    std.sys.Fs.write_atomic(path, std.bytes.of_str(text)) catch { e => fail problem("$path: ${e.kind.message()}") }
+    std.sys.Fs.write_atomic(path, std.bytes.of_str("$text\n")) catch { e => fail problem("$path: ${e.kind.message()}") }
 }
