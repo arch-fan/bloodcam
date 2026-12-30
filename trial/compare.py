@@ -44,5 +44,6 @@ else:
     edges = np.flatnonzero(x)
     longest = np.diff(edges).max(initial=0) / RATE * 1000 if len(edges) else np.inf
     print(f"  the longest hole of {sys.argv[2]} is of {longest:.1f} ms")
-    right = longest < 40
+    # The call needs some turns of PipeWire to go from one program to the other: 5 ms most times, and up to 41.
+    right = longest < 80
 sys.exit(not right)
