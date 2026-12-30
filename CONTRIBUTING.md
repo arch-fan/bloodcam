@@ -22,6 +22,9 @@ The compiler, and how the package is built, come from [blood-nix](https://github
 
 - Tests are in `*_tests.blood`, beside what they test. They run where there is no GPU, camera or sound
   card, so what needs one is tried by hand. Say in the pull request with which hardware you tried it.
+- `nix run .#trial -- look` opens `./bloodcam` in a desktop of its own, with a microphone and headphones that are not
+  real, and takes pictures of it. Other trials measure what the window costs, look whether the sound is right, and open a
+  version over another one: `trial/trial` has them all. There is no camera in it. Run it from `nix develop`.
 - `blood lint` gives some messages about code that is right. They are in `nix/tools.nix`, and any other
   one fails.
 - The messages of the commits follow [Conventional Commits](https://www.conventionalcommits.org), because
