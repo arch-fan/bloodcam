@@ -19,28 +19,40 @@ fn cover(bytes: [u8], w: u32, h: u32) -> Vec<u8> fails { image.Error } {
         image.decode(bytes, CAPS)?
     }
     if head.has_alpha { picture = image.flatten_rgba(picture, 0)? }
-    let scale = std.f64.max(across.to_f64() / picture.w.to_f64(), down.to_f64() / picture.h.to_f64())
-    let wide = std.num.max(std.f64.round(picture.w.to_f64() * scale).to_u32(), across)
-    let high = std.num.max(std.f64.round(picture.h.to_f64() * scale).to_u32(), down)
-    let large = image.resize_with_cap(picture, wide, high, image.MAX_RASTER_PIXELS)?
-    let (left, top) = ((wide - across) / 2, (high - down) / 2)
+    // The largest that can be cut and resized at once is smaller than the largest that can be read.
+    if picture.w.to_u64() * picture.h.to_u64() > image.DEFAULT_MAX_PIXELS { picture = halve(picture) }
+    // The middle of the picture, with the shape that is needed.
+    let shape = across.to_f64() / down.to_f64()
+    let part_w = std.num.clamp(std.f64.round(picture.h.to_f64() * shape).to_u32(), 1, picture.w)
+    let part_h = std.num.clamp(std.f64.round(picture.w.to_f64() / shape).to_u32(), 1, picture.h)
+    let part = image.Rect { x: (picture.w - part_w) / 2, y: (picture.h - part_h) / 2, w: part_w, h: part_h }
+    let whole = image.resample_region(picture, part, across, down, .Lanczos)?
+    if turn == 1 { return whole.pixels }
     let (flip_x, flip_y) = (turn == 2 || turn == 3 || turn >= 7, turn == 3 || turn == 4 || turn == 6 || turn == 7)
     let out: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4)
     for y in 0..h {
-        if turn == 1 {
-            let start = ((top + y).to_u64() * wide.to_u64() + left.to_u64()) * 4
-            out.push_bytes(large.pixels[start..start + w.to_u64() * 4])
-            continue
-        }
         for x in 0..w {
             let (a, b) = if turn >= 5 { (y, x) } else { (x, y) }
             if flip_x { a = across - 1 - a }
             if flip_y { b = down - 1 - b }
-            let start = ((top + b).to_u64() * wide.to_u64() + (left + a).to_u64()) * 4
-            out.push_bytes(large.pixels[start..start + 4])
+            let start = (b.to_u64() * across.to_u64() + a.to_u64()) * 4
+            out.push_bytes(whole.pixels[start..start + 4])
         }
     }
     out
+}
+
+/// The picture at half of its size: each pixel is the mean of four.
+priv fn halve(p: image.Image) -> image.Image {
+    let (w, h, line) = (p.w / 2, p.h / 2, p.w.to_u64() * 4)
+    let pixels: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4)
+    for y in 0..h {
+        let two = p.pixels[y.to_u64() * 2 * line..(y.to_u64() * 2 + 2) * line]
+        for x in 0..w.to_u64() {
+            for i in x * 8..x * 8 + 4 { pixels.push(((two[i].to_u32() + two[i + 4].to_u32() + two[line + i].to_u32() + two[line + i + 4].to_u32() + 2) / 4).to_u8()) }
+        }
+    }
+    image.Image { w, h, pixels }
 }
 
 /// How a JPEG says that the camera was held, from 1 to 8 as EXIF has it. 1 is straight.
