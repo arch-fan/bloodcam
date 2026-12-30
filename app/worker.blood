@@ -558,6 +558,11 @@ priv fn Worker.attend(mut w: Worker, place: Place) -> End needs { Machine } fail
     }
     defer if shown is .Some(c) { c.close() }
     loop {
+        // Once, and before somebody looks, who would wait for it: to ask the drivers takes up to 0.1 s.
+        if w.engines.all.len() == 0 {
+            w.engines.all = find_engines()
+            std.sync.Shared.with_mutex(w.board) { mut b => b.engines = w.engines.all.clone() }
+        }
         loop {
             hush(w.bells.camera)
             if w.is_over(place) is .Some(end) { return end }
@@ -567,11 +572,6 @@ priv fn Worker.attend(mut w: Worker, place: Place) -> End needs { Machine } fail
             // It does not matter now: the others get the black picture.
             if flow == .Off { w.forgive() }
             v4l2.wait(w.output, w.bells.camera, w.repeat()?)
-        }
-        // They are looked for once, because that takes longer than to open one of them.
-        if w.engines.all.len() == 0 {
-            w.engines.all = find_engines()
-            std.sync.Shared.with_mutex(w.board) { mut b => b.engines = w.engines.all.clone() }
         }
         let eye = std.sync.Shared.with_mutex(w.wishes) { mut x => eye_of(x) }
         let trouble = try {
