@@ -1,0 +1,180 @@
+/// The part of libpipewire that this package uses, and libc.
+///
+/// Most of the interface of libpipewire is macros, which look for a function in the table of an object and call it by its
+/// address: [[method]] does that here. The structs are those of its headers, and the tests have the sizes and the places that
+/// a C compiler gives them. Pointers inside of them are plain addresses.
+namespace pipewire
+
+/// `spa_interface`, which every object starts with: the table of its functions, and what they want as their first argument.
+@derive(Copy) @repr(C)
+priv struct Interface { kind: u64 = 0, version: u32 = 0, functions: u64 = 0, data: u64 = 0 }
+
+/// The places of the functions in the tables of a `pw_core` and of a `pw_registry`.
+priv const CORE_LISTEN: u64 = 8
+priv const CORE_SYNC: u64 = 24
+priv const CORE_REGISTRY: u64 = 48
+priv const CORE_CREATE: u64 = 56
+priv const CORE_DESTROY: u64 = 64
+priv const REGISTRY_LISTEN: u64 = 8
+
+/// The bytes of a `spa_hook`, where PipeWire writes who listens. In an ear the table of what it calls comes behind it.
+priv const HOOK: u64 = 48
+
+/// `pw_core_events`.
+@repr(C)
+priv struct CoreEvents { version: u32 = 1, info: u64 = 0, done: u64 = 0, ping: u64 = 0, error: u64 = 0, rest: [u64; 5] = [0; 5] }
+
+/// `pw_registry_events`.
+@derive(Copy) @repr(C)
+priv struct RegistryEvents { version: u32 = 0, appeared: u64 = 0, gone: u64 = 0 }
+
+/// `spa_dict` and one of its items.
+@derive(Copy) @repr(C)
+priv struct Dict { flags: u32 = 0, count: u32 = 0, items: u64 = 0 }
+
+@derive(Copy) @repr(C)
+priv struct Item { key: u64 = 0, value: u64 = 0 }
+
+/// The number of the core among the objects, which is also who answers a `sync`.
+priv const CORE: u32 = 0
+priv const REGISTRY_VERSION: u32 = 3
+priv const NODE_VERSION: u32 = 3
+priv const NODE: str = "PipeWire:Interface:Node"
+
+/// libpipewire, libc, and the functions of `pipewire.c`.
+pub shareable extern service Native {
+    priv fn watch(bell: i32) -> u64 = "bloodcam_pipewire_watch"
+    priv fn changed(watch: u64) -> i32 = "bloodcam_pipewire_changed"
+    priv fn source(watch: u64, i: u32, mut to: Found) -> bool = "bloodcam_pipewire_source"
+    priv fn unwatch(watch: u64) = "bloodcam_pipewire_unwatch"
+    priv fn open(watch: u64, block: u32) -> u64 = "bloodcam_pipewire_open"
+    priv fn listen_to(microphone: u64, @ptr name: [u8], length: u64) = "bloodcam_pipewire_listen_to"
+    priv fn leave(microphone: u64) = "bloodcam_pipewire_leave"
+    priv fn speak(microphone: u64, on: bool) = "bloodcam_pipewire_speak"
+    priv fn play(microphone: u64, @ptr from: [f32]) = "bloodcam_pipewire_play"
+    priv fn next(microphone: u64, @ptr mut to: [f32], millis: i32) -> i32 = "bloodcam_pipewire_next"
+    priv fn give(microphone: u64, @ptr from: [f32]) = "bloodcam_pipewire_give"
+    priv fn late(microphone: u64) -> u64 = "bloodcam_pipewire_late"
+    priv fn delay(microphone: u64) -> u32 = "bloodcam_pipewire_delay"
+    priv fn close(microphone: u64) = "bloodcam_pipewire_close"
+    priv fn hurry() = "bloodcam_pipewire_hurry"
+
+    priv fn calloc(count: std.ffi.CSize, each: std.ffi.CSize) -> u64 = "calloc"
+    priv fn free(at: u64) = "free"
+    priv fn length(text: u64) -> std.ffi.CSize = "strlen"
+    priv fn get_bytes(@ptr mut to: [u8], from: u64, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn get_interface(mut to: Interface, from: u64, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn get_dict(mut to: Dict, from: u64, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn get_item(mut to: Item, from: u64, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn put_core_events(to: u64, from: CoreEvents, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn put_registry_events(to: u64, from: RegistryEvents, n: std.ffi.CSize) -> u64 = "memcpy"
+
+    priv fn init(count: u64, arguments: u64) = "pw_init"
+    priv fn new_thread(name: std.ffi.CStr, options: u64) -> u64 = "pw_thread_loop_new"
+    priv fn loop_of(thread: u64) -> u64 = "pw_thread_loop_get_loop"
+    priv fn start_thread(thread: u64) -> i32 = "pw_thread_loop_start"
+    priv fn stop_thread(thread: u64) = "pw_thread_loop_stop"
+    priv fn destroy_thread(thread: u64) = "pw_thread_loop_destroy"
+    priv fn new_context(on: u64, options: u64, more: std.ffi.CSize) -> u64 = "pw_context_new"
+    priv fn destroy_context(context: u64) = "pw_context_destroy"
+    priv fn connect(context: u64, options: u64, more: std.ffi.CSize) -> u64 = "pw_context_connect"
+    priv fn new_options(items: Dict) -> u64 = "pw_properties_new_dict"
+    priv fn set_option(options: u64, key: std.ffi.CStr, value: std.ffi.CStr) -> i32 = "pw_properties_set"
+    priv fn free_options(options: u64) = "pw_properties_free"
+
+    @indirect
+    priv fn call_listen(call: u64, data: u64, hook: u64, events: u64, with: u64) -> i32
+    @indirect
+    priv fn call_sync(call: u64, data: u64, id: u32, number: i32) -> i32
+    @indirect
+    priv fn call_registry(call: u64, data: u64, version: u32, more: std.ffi.CSize) -> u64
+    @indirect
+    priv fn call_create(call: u64, data: u64, factory: std.ffi.CStr, kind: std.ffi.CStr, version: u32, options: u64, more: std.ffi.CSize) -> u64
+    @indirect
+    priv fn call_destroy(call: u64, data: u64, object: u64) -> i32
+
+    @c_symbol("bloodcam_pipewire_camera_appeared")
+    priv fn camera_appeared_symbol() -> std.ffi.CFn<fn(u64, u32, u32, u64, u32, u64) -> ()>
+    @c_symbol("bloodcam_pipewire_camera_gone")
+    priv fn camera_gone_symbol() -> std.ffi.CFn<fn(u64, u32) -> ()>
+    @c_symbol("bloodcam_pipewire_camera_answered")
+    priv fn camera_answered_symbol() -> std.ffi.CFn<fn(u64, u32, i32) -> ()>
+}
+
+priv fn size(n: u64) -> std.ffi.CSize { std.ffi.CSize.from_u64(n) }
+
+/// `n` bytes of C, all zero. They do not move until they are freed.
+priv fn take(n: u64) -> u64 needs { Native } { Native.calloc(size(1), size(n)) }
+
+/// The function at `place` of the table of `object`, and its first argument.
+priv fn method(object: u64, place: u64) -> (u64, u64) needs { Native } {
+    let (i, call) = (Interface {}, Item {})
+    let _ = Native.get_interface(mut i, object, size(std.mem.size_of<Interface>()))
+    let _ = Native.get_item(mut call, i.functions + place, size(8))
+    (call.key, i.data)
+}
+
+/// The text of C at `at`, or none if it is 0.
+priv fn text_at(at: u64) -> Option<str> needs { Native } {
+    if at == 0 { return .None }
+    let n = Native.length(at)
+    let bytes: Vec<u8> = Vec.filled(n.to_u64(), 0)
+    let _ = Native.get_bytes(mut bytes, at, n)
+    .Some(std.text.from_utf8_lossy(bytes))
+}
+
+/// What the `spa_dict` at `dict` says of `key`.
+priv fn look_up(dict: u64, key: str) -> Option<str> needs { Native } {
+    let d = Dict {}
+    let _ = Native.get_dict(mut d, dict, size(std.mem.size_of<Dict>()))
+    for i in 0..d.count.to_u64() {
+        let item = Item {}
+        let _ = Native.get_item(mut item, d.items + i * std.mem.size_of<Item>(), size(std.mem.size_of<Item>()))
+        if text_at(item.key) == .Some(key.clone()) { return text_at(item.value) }
+    }
+    .None
+}
+
+/// Options for PipeWire, which frees them if it takes them. A text with a zero inside cannot be one.
+priv fn options(all: [(str, str)]) -> u64 needs { Native } {
+    let to = Native.new_options(Dict {})
+    provide { std.mem.Arena } {
+        for (key, value) in all {
+            let (k, v) = (std.ffi.CStr.from_str(key) catch { std.Malformed { .. } => continue }, std.ffi.CStr.from_str(value) catch { std.Malformed { .. } => continue })
+            let _ = Native.set_option(to, k, v)
+        }
+    }
+    to
+}
+
+/// An ear for what the core at `core` says, which gives `with` to what it calls. It has to stay until the core is gone.
+priv fn hear_core(core: u64, events: CoreEvents, with: u64) -> u64 needs { Native } {
+    let ear = take(HOOK + std.mem.size_of<CoreEvents>())
+    let _ = Native.put_core_events(ear + HOOK, events, size(std.mem.size_of<CoreEvents>()))
+    listen(core, CORE_LISTEN, ear, with)
+    ear
+}
+
+/// The same for the objects that come and go.
+priv fn hear_registry(registry: u64, events: RegistryEvents, with: u64) -> u64 needs { Native } {
+    let ear = take(HOOK + std.mem.size_of<RegistryEvents>())
+    let _ = Native.put_registry_events(ear + HOOK, events, size(std.mem.size_of<RegistryEvents>()))
+    listen(registry, REGISTRY_LISTEN, ear, with)
+    ear
+}
+
+priv fn listen(object: u64, place: u64, ear: u64, with: u64) needs { Native } {
+    let (call, data) = method(object, place)
+    let _ = Native.call_listen(call, data, ear, ear + HOOK, with)
+}
+
+/// Asks the core to answer once all that was asked before is done.
+priv fn sync(core: u64) needs { Native } {
+    let (call, data) = method(core, CORE_SYNC)
+    let _ = Native.call_sync(call, data, CORE, 0)
+}
+
+priv fn registry_of(core: u64) -> u64 needs { Native } {
+    let (call, data) = method(core, CORE_REGISTRY)
+    Native.call_registry(call, data, REGISTRY_VERSION, size(0))
+}

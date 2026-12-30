@@ -1,0 +1,32 @@
+namespace pipewire
+
+/// `memcpy`, to see a struct as C does.
+priv extern service Look {
+    priv fn interface(@ptr mut to: [u8], from: Interface, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn core_events(@ptr mut to: [u8], from: CoreEvents, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn registry_events(@ptr mut to: [u8], from: RegistryEvents, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn dict(@ptr mut to: [u8], from: Dict, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn item(@ptr mut to: [u8], from: Item, n: std.ffi.CSize) -> u64 = "memcpy"
+}
+
+/// The byte at each of `places`: all the numbers of these tests are small.
+priv fn at(bytes: [u8], places: [u64]) -> Vec<u8> { [bytes[p] for p in places] }
+
+/// The sizes and the places are those that a C compiler gives with the headers of PipeWire 1.6.
+test "each struct has the size and the places that it has in C" {
+    assert [std.mem.size_of<Interface>(), std.mem.size_of<CoreEvents>(), std.mem.size_of<RegistryEvents>()] == [32, 80, 24]
+    assert [std.mem.size_of<Dict>(), std.mem.size_of<Item>()] == [16, 16]
+    let bytes: Vec<u8> = Vec.filled(80, 0)
+    provide { Look } {
+        let _ = Look.interface(mut bytes, Interface { kind: 1, version: 2, functions: 3, data: 4 }, size(32))
+        assert at(bytes, [0, 8, 16, 24]) == [1, 2, 3, 4]
+        let _ = Look.core_events(mut bytes, CoreEvents { version: 1, info: 2, done: 3, ping: 4, error: 5 }, size(80))
+        assert at(bytes, [0, 8, 16, 24, 32]) == [1, 2, 3, 4, 5]
+        let _ = Look.registry_events(mut bytes, RegistryEvents { version: 1, appeared: 2, gone: 3 }, size(24))
+        assert at(bytes, [0, 8, 16]) == [1, 2, 3]
+        let _ = Look.dict(mut bytes, Dict { flags: 1, count: 2, items: 3 }, size(16))
+        assert at(bytes, [0, 4, 8]) == [1, 2, 3]
+        let _ = Look.item(mut bytes, Item { key: 1, value: 2 }, size(16))
+        assert at(bytes, [0, 8]) == [1, 2]
+    }
+}
