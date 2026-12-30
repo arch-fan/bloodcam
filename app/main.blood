@@ -24,19 +24,22 @@ pub enum Command {
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Unix } {
-    provide { rvm.Native, v4l2.Native, pipewire.Native, voice.Native, ui.WindowHost, std.tasks.PoolTasks, std.os.EpollSys, Heap } {
-        cli.run<Command> { c =>
-            try {
-                match c {
-                    .Run { choices, no_window } => start(choices, no_window)?
-                    .Devices => show_devices()
-                    .Bench { choices, steps } => bench(choices, steps)?
-                }
-                0
-            } catch {
-                p => {
-                    std.sys.Stdio.eprintln(p.whole())
-                    1
+    // What a library opened by its name has is called by address, and Blood wants to be told.
+    provide { std.Unsafe } {
+        provide { rvm.Native, v4l2.Native, pipewire.Native, voice.Native, ui.WindowHost, std.tasks.PoolTasks, std.os.EpollSys, Heap } {
+            cli.run<Command> { c =>
+                try {
+                    match c {
+                        .Run { choices, no_window } => start(choices, no_window)?
+                        .Devices => show_devices()
+                        .Bench { choices, steps } => bench(choices, steps)?
+                    }
+                    0
+                } catch {
+                    p => {
+                        std.sys.Stdio.eprintln(p.whole())
+                        1
+                    }
                 }
             }
         }

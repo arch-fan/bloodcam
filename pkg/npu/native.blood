@@ -1,0 +1,124 @@
+/// The part of Level Zero that this package uses, and how to open a library by its name.
+///
+/// The structs are those of `ze_api.h`, and [[Models]], [[ModelDesc]] and [[DeviceInfo]] those of `ze_graph_ext.h`, which only
+/// comes with the source of the driver. The tests have the sizes and the places that a C compiler gives them. Pointers
+/// inside of them are plain addresses.
+namespace npu
+
+priv const INIT_DRIVER_TYPE: u32 = 0x20021
+priv const DEVICE_PROPERTIES: u32 = 0x3
+priv const CONTEXT: u32 = 0xd
+priv const COMMAND_QUEUE: u32 = 0xe
+priv const COMMAND_LIST: u32 = 0xf
+priv const HOST_MEMORY: u32 = 0x16
+priv const NPU_DRIVERS: u32 = 2
+
+@derive(Copy) @repr(C)
+priv struct DriverKinds { kind: u32 = INIT_DRIVER_TYPE, next: u64 = 0, flags: u32 = NPU_DRIVERS }
+
+@repr(C)
+priv struct DeviceProperties {
+    kind: u32 = DEVICE_PROPERTIES
+    next: u64 = 0
+    ids: [u32; 6] = [0; 6]
+    most_memory: u64 = 0
+    limits: [u32; 8] = [0; 8]
+    timer: u64 = 0
+    timer_bits: [u32; 2] = [0; 2]
+    uuid: [u8; 16] = [0; 16]
+    name: [u8; 256] = [0; 256]
+}
+
+/// Of a context, and of memory that the processor also reaches.
+@derive(Copy) @repr(C)
+priv struct PlainDesc { kind: u32, next: u64 = 0, flags: u32 = 0 }
+
+@derive(Copy) @repr(C)
+priv struct QueueDesc { kind: u32 = COMMAND_QUEUE, next: u64 = 0, ordinal: u32 = 0, index: u32 = 0, flags: u32 = 0, mode: u32 = 0, priority: u32 = 0 }
+
+@derive(Copy) @repr(C)
+priv struct ListDesc { kind: u32 = COMMAND_LIST, next: u64 = 0, ordinal: u32 = 0, flags: u32 = 0 }
+
+@derive(Copy) @repr(C)
+priv struct DeviceInfo { kind: u32 = 1, next: u64 = 0, version: u32 = 0, compiler: u32 = 0, formats: u32 = 0, opset: u32 = 0 }
+
+@derive(Copy) @repr(C)
+priv struct ModelDesc { kind: u32 = 2, next: u64 = 0, format: u32 = 2, size: u64, model: u64, flags: u64 }
+
+/// The functions of the extension that runs models.
+@repr(C)
+priv struct Models {
+    create: u64 = 0
+    destroy: u64 = 0
+    properties: [u64; 2] = [0; 2]
+    set: u64 = 0
+    prepare: u64 = 0
+    execute: u64 = 0
+    binary: u64 = 0
+    device: u64 = 0
+}
+
+/// `Dl_info`: `file` is the text with the path of a library.
+@derive(Copy) @repr(C)
+priv struct Place { file: u64 = 0, base: u64 = 0, name: u64 = 0, at: u64 = 0 }
+
+/// `RTLD_NOW`: what is missing is known when it is opened.
+priv const NOW: i32 = 2
+
+/// libc, and the functions of Level Zero by their address, which is always the first argument. They answer 0 when they work.
+pub shareable extern service Native {
+    priv fn open_library(name: std.ffi.CStr, flags: i32) -> u64 = "dlopen"
+    priv fn close_library(library: u64) -> i32 = "dlclose"
+    priv fn find(library: u64, name: std.ffi.CStr) -> u64 = "dlsym"
+    priv fn look_up(address: u64, mut to: Place) -> i32 = "dladdr"
+    priv fn real_path(path: u64, @ptr mut to: [u8]) -> u64 = "realpath"
+    priv fn fill(at: u64, byte: i32, n: std.ffi.CSize) -> u64 = "memset"
+    priv fn malloc(n: std.ffi.CSize) -> u64 = "malloc"
+    priv fn free(at: u64) = "free"
+    priv fn put(to: u64, @ptr from: [u8], n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn calloc(count: std.ffi.CSize, each: std.ffi.CSize) -> u64 = "calloc"
+    priv fn get_word(mut to: Handle, from: u64, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn put_word(to: u64, from: Handle, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn get_models(mut to: Models, from: u64, n: std.ffi.CSize) -> u64 = "memcpy"
+
+    @indirect
+    priv fn init_drivers(call: u64, mut count: u32, mut driver: u64, kinds: DriverKinds) -> u32
+    @indirect
+    priv fn get_device(call: u64, driver: u64, mut count: u32, mut device: u64) -> u32
+    @indirect
+    priv fn device_properties(call: u64, device: u64, mut to: DeviceProperties) -> u32
+    @indirect
+    priv fn extension(call: u64, driver: u64, name: std.ffi.CStr, mut to: u64) -> u32
+    @indirect
+    priv fn create_context(call: u64, driver: u64, desc: PlainDesc, mut to: u64) -> u32
+    @indirect
+    priv fn create_queue(call: u64, context: u64, device: u64, desc: QueueDesc, mut to: u64) -> u32
+    @indirect
+    priv fn create_list(call: u64, context: u64, device: u64, desc: ListDesc, mut to: u64) -> u32
+    @indirect
+    priv fn take_memory(call: u64, context: u64, desc: PlainDesc, size: std.ffi.CSize, align: std.ffi.CSize, mut to: u64) -> u32
+    @indirect
+    priv fn free_memory(call: u64, context: u64, at: u64) -> u32
+    @indirect
+    priv fn send(call: u64, queue: u64, count: u32, list: Handle, fence: u64) -> u32
+    @indirect
+    priv fn wait(call: u64, queue: u64, nanos: u64) -> u32
+    /// For what only takes a handle: to close a list, and to take away any of them.
+    @indirect
+    priv fn end(call: u64, handle: u64) -> u32
+
+    @indirect
+    priv fn device_info(call: u64, device: u64, mut to: DeviceInfo) -> u32
+    @indirect
+    priv fn create_model(call: u64, context: u64, device: u64, desc: ModelDesc, mut to: u64) -> u32
+    @indirect
+    priv fn set_argument(call: u64, model: u64, i: u32, memory: u64) -> u32
+    @indirect
+    priv fn prepare(call: u64, list: u64, model: u64, signal: u64, count: u32, events: u64) -> u32
+    @indirect
+    priv fn execute(call: u64, list: u64, model: u64, profile: u64, signal: u64, count: u32, events: u64) -> u32
+}
+
+/// A handle in memory, where C wants a list of them, or a number.
+@derive(Copy) @repr(C)
+priv struct Handle { raw: u64 }

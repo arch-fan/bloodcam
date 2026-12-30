@@ -35,7 +35,6 @@ BuildRequires:  pkgconfig(dbus-1)
 BuildRequires:  pkgconfig(fontconfig)
 BuildRequires:  pkgconfig(freetype2)
 BuildRequires:  pkgconfig(harfbuzz)
-BuildRequires:  pkgconfig(level-zero)
 BuildRequires:  pkgconfig(libpipewire-0.3)
 BuildRequires:  pkgconfig(wayland-client)
 # pkg/ui leaves out all of the window without the headers of X11, although only Wayland is used.

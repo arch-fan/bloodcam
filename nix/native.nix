@@ -16,7 +16,7 @@ let
         xargs sed -i '/ _shader_module: /d'
     '';
   });
-  # What pkg/ui, pkg/wgpu, pkg/npu and pkg/pipewire compile and link against.
+  # What pkg/ui, pkg/wgpu and pkg/pipewire compile and link against.
   libs = with pkgs; [
     wgpu-native
     wayland
@@ -27,7 +27,6 @@ let
     fontconfig
     freetype
     dbus
-    level-zero
     pipewire
   ];
   # The models, from the table of the program: for each file, its checksum and its address.
@@ -60,7 +59,13 @@ let
 in
 rec {
   # wgpu-native opens the Vulkan loader by name, and pkg/npu that of Level Zero.
-  libraries = lib.makeLibraryPath (libs ++ [ pkgs.vulkan-loader ]);
+  libraries = lib.makeLibraryPath (
+    libs
+    ++ [
+      pkgs.vulkan-loader
+      pkgs.level-zero
+    ]
+  );
 
   # Blood lets the C of a package of others read only the headers of /usr/include, which NixOS
   # does not have, and of the folder of the compiler. So this compiler has them in its own

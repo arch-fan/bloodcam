@@ -2,8 +2,5 @@
 Package {
     name: "npu"
     caps: []
-    ffi: Ffi {
-        symbols: ["bloodcam_npu_*", "memset"]
-        linux: Link { c_sources: ["driver.c"], c_flags: ["-O2"] }
-    }
+    ffi: Ffi { symbols: ["dlopen", "dlclose", "dlsym", "dladdr", "realpath", "malloc", "calloc", "free", "memcpy", "memset", "@indirect"] }
 }
