@@ -2,6 +2,46 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v0.3.0](https://github.com/arch-fan/bloodcam/compare/22fb8e82a092829cdaada0dcb8b72e3b4fbb7e5f..v0.3.0) - 2026-12-30
+#### Features
+- (**packaging**) bring the new versions with the updates of Fedora - ([22fb8e8](https://github.com/arch-fan/bloodcam/commit/22fb8e82a092829cdaada0dcb8b72e3b4fbb7e5f)) - arch-fan
+#### Bug Fixes
+- (**engine**) measure the engines again after an update - ([4f265a7](https://github.com/arch-fan/bloodcam/commit/4f265a73154c5f9bc0ef61b057bd9c791ceebbb0)) - arch-fan
+- (**window**) do not show an old frozen picture in a window that opens - ([54cb503](https://github.com/arch-fan/bloodcam/commit/54cb50355fbacc7043f1ecbbed8a63914e1a155a)) - arch-fan
+- (**window**) show every picture of the camera, and not every other one - ([0fd0fe6](https://github.com/arch-fan/bloodcam/commit/0fd0fe645c1133810a0d9cba1778983543048797)) - arch-fan
+#### Performance Improvements
+- (**camera**) do not look for sums that are too large in each code - ([e790e9d](https://github.com/arch-fan/bloodcam/commit/e790e9d951a8d57b793d621eb6a3ccd8a5526e01)) - arch-fan
+- (**camera**) read the JPEG of the camera with the GPU - ([98e23b7](https://github.com/arch-fan/bloodcam/commit/98e23b79683d5941c829c431766d6487379a8af2)) - arch-fan
+- (**camera**) put the weights in order as fast in a build for size - ([b71064c](https://github.com/arch-fan/bloodcam/commit/b71064c09200f025dfbeab570516cfa94284f112)) - arch-fan
+- (**camera**) get the weights ready with all the cores - ([bfd296c](https://github.com/arch-fan/bloodcam/commit/bfd296c59c7d203c1af031bf3a2a2917f9ae70df)) - arch-fan
+- (**camera**) give an NVIDIA GPU whole groups of work - ([837fbbd](https://github.com/arch-fan/bloodcam/commit/837fbbdbf9a049711ce7fe6f1b531cc23247de37)) - arch-fan
+- (**camera**) take half of the memory from the GPU - ([f7cad5f](https://github.com/arch-fan/bloodcam/commit/f7cad5fba7353672ac7e7be20ca2d744200cf9ee)) - arch-fan
+- (**camera**) record the work of the GPU before the picture comes - ([525605d](https://github.com/arch-fan/bloodcam/commit/525605d16dfd850ea7a6053d23a31a9c72c7ce55)) - arch-fan
+- (**camera**) write the picture where the other programs read it - ([1f2238e](https://github.com/arch-fan/bloodcam/commit/1f2238e58aa1e187468b6c7bbcf39de99183a405)) - arch-fan
+- (**onnx**) leave the floats of a model where its file has them - ([694f87b](https://github.com/arch-fan/bloodcam/commit/694f87b9fd28137ac4bf4373d127010103ecc0be)) - arch-fan
+- (**rvm**) look for a free place for what a convolution has for itself - ([51272d3](https://github.com/arch-fan/bloodcam/commit/51272d3dbc953ab32c4420c6b48a64fe4eb569c8)) - arch-fan
+- (**scene**) cut and resize the background picture at once - ([f04f47f](https://github.com/arch-fan/bloodcam/commit/f04f47f16da443fc723dc48ac88d299414f523bb)) - arch-fan
+- (**scene**) make the room of the background picture when there is one - ([b6b2311](https://github.com/arch-fan/bloodcam/commit/b6b23118fc5320e00b0995771346c873507062d5)) - arch-fan
+- (**voice**) write the steps of the products one by one too - ([694a5d3](https://github.com/arch-fan/bloodcam/commit/694a5d3e39586aea1ac4026b452f87b6d03536c0)) - arch-fan
+- (**voice**) write the steps of the curves one by one, not in loops - ([e838805](https://github.com/arch-fan/bloodcam/commit/e838805cd151caf90661020d8f43eaa6fe3c5b1a)) - arch-fan
+- (**voice**) join eight products of 8 bits without VNNI, and not four - ([62eb82c](https://github.com/arch-fan/bloodcam/commit/62eb82ca57aae2dbf7036be7feb057abc176b775)) - arch-fan
+- (**voice**) count the memory of Good with 8 bits - ([dd3df1e](https://github.com/arch-fan/bloodcam/commit/dd3df1e38b834d299097ed110208586b8f5c8b33)) - arch-fan
+- (**voice**) count Best with 8 bits also without VNNI - ([0f6b755](https://github.com/arch-fan/bloodcam/commit/0f6b755a8282191acb04bed871e85ad79db36d9c)) - arch-fan
+- (**voice**) leave the processors with AVX2 alone to Blood - ([07027e0](https://github.com/arch-fan/bloodcam/commit/07027e00aced35acdc57b3deb742c43a43ba80d2)) - arch-fan
+- (**voice**) round to 8 bits with fewer instructions - ([8c8fbb2](https://github.com/arch-fan/bloodcam/commit/8c8fbb2a1ac511d71036a231c35268e0e1d7b0cd)) - arch-fan
+- (**voice**) bring the weights near 3 KB ahead, and not a tile ahead - ([2163165](https://github.com/arch-fan/bloodcam/commit/2163165459c4c7c5f70f89a56b091a739f77593b)) - arch-fan
+- (**wgpu**) do not keep the kernels as wgpu read them - ([94934b8](https://github.com/arch-fan/bloodcam/commit/94934b8f0657b61c571ca4a4f64627b74355a47b)) - arch-fan
+- (**window**) have one copy of the preview, and not three - ([120f024](https://github.com/arch-fan/bloodcam/commit/120f02450c3a3b93bb6f57f7497dd0fb449b31f3)) - arch-fan
+- (**worker**) look for the engines before somebody looks at the camera - ([3ec5e46](https://github.com/arch-fan/bloodcam/commit/3ec5e469fbccdb48a2afca502fc4f31ca0e076fd)) - arch-fan
+- give the system the memory that the program has left - ([45372f8](https://github.com/arch-fan/bloodcam/commit/45372f89df06b454d4720c3546b43ccb56730d65)) - arch-fan
+#### Documentation
+- (**models**) say what the driver of NVIDIA does the first time - ([81d2d7e](https://github.com/arch-fan/bloodcam/commit/81d2d7e0a2b732ffb64748cbafe4f1333b5a8a99)) - arch-fan
+- measure the camera and the voice again - ([1c790c2](https://github.com/arch-fan/bloodcam/commit/1c790c26c2becd1702396768f024be84dbe51a7e)) - arch-fan
+- say what the build for size costs - ([0b5945c](https://github.com/arch-fan/bloodcam/commit/0b5945ce9ef16ba25d91c89bf5f90a5637f41f31)) - arch-fan
+- correct the times of the noise removal - ([f84a8e2](https://github.com/arch-fan/bloodcam/commit/f84a8e21c8f8c8c8d3217c9906c3faa4f9f68453)) - arch-fan
+
+- - -
+
 ## [v0.2.0](https://github.com/arch-fan/bloodcam/compare/050034454ae6ff19b9d40f0d688d1a86642a5d4d..v0.2.0) - 2026-12-29
 #### Features
 - (**camera**) show the virtual camera in PipeWire too - ([37a94f8](https://github.com/arch-fan/bloodcam/commit/37a94f82c113633ab7aa745be3d5155678598f38)) - arch-fan
