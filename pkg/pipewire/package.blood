@@ -9,8 +9,10 @@ Package {
             "pw_*"
             "dbus_*"
             "calloc"
+            "eventfd"
             "free"
             "memcpy"
+            "memset"
             "strlen"
             "getpid"
             "gettid"
@@ -20,8 +22,9 @@ Package {
             "sched_setscheduler"
             "setrlimit"
             "sigaction"
+            "write"
             "@indirect"
         ]
-        linux: Link { c_sources: ["pipewire.c"], c_flags: ["-O2"], libs: ["pipewire-0.3", "dbus-1"] }
+        linux: Link { libs: ["pipewire-0.3", "dbus-1"] }
     }
 }

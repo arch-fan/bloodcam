@@ -1,0 +1,155 @@
+namespace pipewire
+
+/// Memory of C with room for a buffer, and the place that it is.
+priv fn a_place(asked: u64) -> Place needs { Native } { Place { buffer: 0, data: take(8192 * 4), chunk: 0, asked } }
+
+/// The sample that the microphone gives in a frame, which says which one it is.
+priv fn said(frame: u64) -> f32 { (frame % 9973 + 1).to_f32() / 10000.0 }
+
+/// The microphone gives `n` frames, from the frame `at`. Answers whether a block is whole.
+priv fn Sound.say(s: Sound, p: Place, at: u64, n: u64, mut edge: Fade) -> bool needs { Realtime } {
+    let some: Vec<f32> = Vec.from_fn(n) { i => said(at + i) }
+    let _ = Realtime.put_samples(p.data, some, size(n * 4))
+    s.keep(p.data, n, true, mut edge)
+}
+
+/// What the others get in a turn.
+priv fn Sound.ask(s: Sound, p: Place, mut edge: Fade) -> Vec<f32> needs { Realtime } {
+    s.fill(s.others, s.voice, p, mut edge)
+    let some: Vec<f32> = Vec.filled(p.asked, 0.0)
+    let _ = Realtime.get_samples(mut some, p.data, size(p.asked * 4))
+    some
+}
+
+/// What the program does with each block that is whole: here it turns the sound around.
+priv fn Sound.work(s: Sound) {
+    let block: Vec<f32> = Vec.filled(s.block, 0.0)
+    while s.is_whole() {
+        s.take(mut block)
+        for i in 0..block.len() { block[i] = -block[i] }
+        s.give(block)
+    }
+}
+
+test "sound appears and goes in 64 frames, and between them it is as it was" {
+    let (edge, some): (Fade, Vec<f32>) = (Fade {}, Vec.filled(100, 0.5))
+    edge.pass(true, mut some)
+    assert some[0] == 0.5 / 64.0 && some[31] == 0.25 && some[63] == 0.5 && some[64] == 0.5 && some[99] == 0.5
+    edge.pass(false, mut some)
+    // What fades is its last sample.
+    assert some[0] == 0.5 * 63.0 / 64.0 && some[31] == 0.25 && some[63] == 0.0 && some[99] == 0.0
+}
+
+test "each frame comes out once and in its order, always the same time later, also when the ring goes around" {
+    provide { std.Unsafe } {
+        provide { Native, Realtime } {
+            let shared = Sound.new(480, -1)
+            let p = a_place(256)
+            let (in, out) = (Fade {}, Fade {})
+            let (wholes, wrong, missed, delay) = shared.with { s =>
+                let (wholes, wrong): (u64, u64) = (0, 0)
+                for turn in 0..400 {
+                    if s.say(p, turn * 256, 256, mut in) { wholes += 1 }
+                    let some = s.ask(p, mut out)
+                    // This turn, the one before, and the 448 frames that one can wait for the rest of its block.
+                    let late: u64 = 256 + 256 + 448
+                    for i in 0..256 {
+                        let frame = turn * 256 + 256 + i
+                        if frame < late && some[i] != 0.0 { wrong += 1 }
+                        if frame >= late + 64 && some[i] != -said(frame - late) { wrong += 1 }
+                    }
+                    s.work()
+                }
+                (wholes, wrong, s.others.late.load(.Relaxed), s.others.delay.load(.Relaxed))
+            }
+            assert wrong == 0 && missed == 0
+            assert wholes == 400 * 256 / 480 && delay == 960 - 256
+            Native.free(p.data)
+            Shared.release(move shared)
+        }
+    }
+}
+
+test "what is not ready is silence, is counted, and leaves later" {
+    provide { std.Unsafe } {
+        provide { Native, Realtime } {
+            let shared = Sound.new(480, -1)
+            let p = a_place(256)
+            let (in, out) = (Fade {}, Fade {})
+            let (last, missed, delay, then, more) = shared.with { s =>
+                let (last, missed): (f32, u64) = (1.0, 0)
+                for turn in 0..40 {
+                    let _ = s.say(p, turn * 256, 256, mut in)
+                    let some = s.ask(p, mut out)
+                    // From the turn 10 to the 13 the program does nothing.
+                    if turn < 10 || turn > 13 { s.work() }
+                    if turn == 13 {
+                        last = some[255]
+                        missed = s.others.late.load(.Relaxed)
+                    }
+                }
+                let (delay, before) = (s.others.delay.load(.Relaxed), s.others.late.load(.Relaxed))
+                let _ = s.say(p, 40 * 256, 256, mut in)
+                (last, missed, delay, s.ask(p, mut out)[255], s.others.late.load(.Relaxed) - before)
+            }
+            assert last == 0.0 && missed > 256
+            // It is not more than a block behind of where it was.
+            assert delay <= 960 - 256 + 480 + 256
+            assert then != 0.0 && more == 0
+            Native.free(p.data)
+            Shared.release(move shared)
+        }
+    }
+}
+
+test "when the program listens to nothing the sound goes in 64 frames" {
+    provide { std.Unsafe } {
+        provide { Native, Realtime } {
+            let shared = Sound.new(480, -1)
+            let p = a_place(256)
+            let (in, out) = (Fade {}, Fade {})
+            let some = shared.with { s =>
+                for turn in 0..20 {
+                    let _ = s.say(p, turn * 256, 256, mut in)
+                    let _ = s.ask(p, mut out)
+                    s.work()
+                }
+                s.left.store(true, .Release)
+                s.ask(p, mut out)
+            }
+            assert some[0] != 0.0 && some[62] != 0.0 && some[63] == 0.0 && some[255] == 0.0
+            Native.free(p.data)
+            Shared.release(move shared)
+        }
+    }
+}
+
+test "a turn asks for no memory" {
+    provide { std.Unsafe } {
+        provide { Native, Realtime } {
+            let shared = Sound.new(480, -1)
+            let p = a_place(1000)
+            let (in, out) = (Fade {}, Fade {})
+            let asked = shared.with { s =>
+                let before = std.perf.heap_allocs()
+                for _ in 0..100 {
+                    let _ = s.keep(p.data, 1000, true, mut in)
+                    s.fill(s.others, s.voice, p, mut out)
+                }
+                std.perf.heap_allocs() - before
+            }
+            assert asked == 0
+            Native.free(p.data)
+            Shared.release(move shared)
+        }
+    }
+}
+
+test "what a stream keeps lets go of the sound when the stream is gone" {
+    let sound = Sound.new(480, -1)
+    let kept = Turn { stream: 1, sound: sound.share() }.keep()
+    assert kept != 0 && sound.strong_count() == 2
+    drop_turn(kept)
+    assert sound.strong_count() == 1
+    Shared.release(move sound)
+}

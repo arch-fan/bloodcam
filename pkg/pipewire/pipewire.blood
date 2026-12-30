@@ -1,7 +1,7 @@
 /// The connection to PipeWire, and the microphones that it knows.
 ///
 /// All that PipeWire says is heard inside of [[Link.hear]], by the thread that opened the connection. Only the sound goes
-/// through another thread, that of `pipewire.c`.
+/// through another thread, in `sound.blood`.
 namespace pipewire
 
 @derive(Eq, Show)
@@ -100,6 +100,12 @@ pub fn Watch.open(bell: i32 = -1) -> Watch needs { Native } fails { Error } {
 
 /// `SPA_IO_IN`.
 priv const READABLE: u32 = 1
+
+/// An eventfd rings until it is read.
+priv fn silence_bell(bell: i32) needs { Native } {
+    let rings: [u64; 1] = [0]
+    let _ = Native.read(bell, mut rings, size(8))
+}
 
 /// Looks at what is known. `f` cannot call PipeWire, which could want to write there.
 fn Link.ask<T>(l: Link, f: |mut Known| -> T) -> T { std.hot.with_box_mut<Known, T>(l.known, f) }
@@ -269,7 +275,6 @@ pub fn failed(state: u64, id: u32, _number: i32, result: i32, _message: u64) {
 
 @c_fn("bloodcam_pipewire_rang")
 pub fn rang(state: u64, bell: i32, _mask: u32) {
-    let rings: [u64; 1] = [0]
-    provide { std.Unsafe } { provide { Native } { let _ = Native.read(bell, mut rings, size(8)) } }
+    provide { std.Unsafe } { provide { Native } { silence_bell(bell) } }
     Link { known: state }.ask { mut k => k.rung = true }
 }

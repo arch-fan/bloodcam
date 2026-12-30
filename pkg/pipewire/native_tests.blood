@@ -9,6 +9,10 @@ priv extern service Look {
     priv fn stream_events(@ptr mut to: [u8], from: StreamEvents, n: std.ffi.CSize) -> u64 = "memcpy"
     priv fn raw_loop(@ptr mut to: [u8], from: Loop, n: std.ffi.CSize) -> u64 = "memcpy"
     priv fn dict(@ptr mut to: [u8], from: Dict, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn buffer(@ptr mut to: [u8], from: Buffer, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn parts(@ptr mut to: [u8], from: Parts, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn part(@ptr mut to: [u8], from: Part, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn chunk(@ptr mut to: [u8], from: Chunk, n: std.ffi.CSize) -> u64 = "memcpy"
     priv fn item(@ptr mut to: [u8], from: Item, n: std.ffi.CSize) -> u64 = "memcpy"
 }
 
@@ -19,6 +23,7 @@ priv fn at(bytes: [u8], places: [u64]) -> Vec<u8> { [bytes[p] for p in places] }
 test "each struct has the size and the places that it has in C" {
     assert [std.mem.size_of<Interface>(), std.mem.size_of<CoreEvents>(), std.mem.size_of<RegistryEvents>()] == [32, 80, 24]
     assert [std.mem.size_of<BoardEvents>(), std.mem.size_of<StreamEvents>(), std.mem.size_of<Loop>()] == [16, 96, 32]
+    assert [std.mem.size_of<Buffer>(), std.mem.size_of<Parts>(), std.mem.size_of<Part>(), std.mem.size_of<Chunk>()] == [32, 24, 40, 16]
     assert [std.mem.size_of<Dict>(), std.mem.size_of<Item>(), std.mem.size_of<MessagePlace>()] == [16, 16, 72]
     let bytes: Vec<u8> = Vec.filled(96, 0)
     provide { Look } {
@@ -30,12 +35,20 @@ test "each struct has the size and the places that it has in C" {
         assert at(bytes, [0, 8, 16]) == [1, 2, 3]
         let _ = Look.board_events(mut bytes, BoardEvents { version: 1, property: 2 }, size(16))
         assert at(bytes, [0, 8]) == [1, 2]
-        let _ = Look.stream_events(mut bytes, StreamEvents { version: 1, destroy: 2, became: 3 }, size(96))
-        assert at(bytes, [0, 8, 16]) == [1, 2, 3]
+        let _ = Look.stream_events(mut bytes, StreamEvents { version: 1, destroy: 2, became: 3, turn: 4 }, size(96))
+        assert at(bytes, [0, 8, 16, 64]) == [1, 2, 3, 4]
         let _ = Look.raw_loop(mut bytes, Loop { system: 1, raw: 2, control: 3, utils: 4 }, size(32))
         assert at(bytes, [0, 8, 16, 24]) == [1, 2, 3, 4]
         let _ = Look.dict(mut bytes, Dict { flags: 1, count: 2, items: 3 }, size(16))
         assert at(bytes, [0, 4, 8]) == [1, 2, 3]
+        let _ = Look.buffer(mut bytes, Buffer { buffer: 1, with: 2, size: 3, requested: 4 }, size(32))
+        assert at(bytes, [0, 8, 16, 24]) == [1, 2, 3, 4]
+        let _ = Look.parts(mut bytes, Parts { metas: 1, count: 2, meta: 3, first: 4 }, size(24))
+        assert at(bytes, [0, 4, 8, 16]) == [1, 2, 3, 4]
+        let _ = Look.part(mut bytes, Part { kind: 1, flags: 2, file: 3, offset: 4, room: 5, data: 6, chunk: 7 }, size(40))
+        assert at(bytes, [0, 4, 8, 16, 20, 24, 32]) == [1, 2, 3, 4, 5, 6, 7]
+        let _ = Look.chunk(mut bytes, Chunk { offset: 1, size: 2, stride: 3, flags: 4 }, size(16))
+        assert at(bytes, [0, 4, 8, 12]) == [1, 2, 3, 4]
         let _ = Look.item(mut bytes, Item { key: 1, value: 2 }, size(16))
         assert at(bytes, [0, 8]) == [1, 2]
     }

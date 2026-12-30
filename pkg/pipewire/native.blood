@@ -23,6 +23,7 @@ priv const LOOP_ENTER: u64 = 24
 priv const LOOP_LEAVE: u64 = 32
 priv const LOOP_ITERATE: u64 = 40
 priv const LOOP_ADD_IO: u64 = 8
+priv const LOOP_REMOVE: u64 = 80
 
 /// The start of `pw_loop`, which is all of it before PipeWire 1.2: `control` and `utils` are the objects with those two.
 @derive(Copy) @repr(C)
@@ -43,9 +44,9 @@ priv struct RegistryEvents { version: u32 = 0, appeared: u64 = 0, gone: u64 = 0 
 @derive(Copy) @repr(C)
 priv struct BoardEvents { version: u32 = 0, property: u64 = 0 }
 
-/// `pw_stream_events`.
+/// `pw_stream_events`. `turn` is its `process`.
 @repr(C)
-priv struct StreamEvents { version: u32 = 2, destroy: u64 = 0, became: u64 = 0, rest: [u64; 9] = [0; 9] }
+priv struct StreamEvents { version: u32 = 2, destroy: u64 = 0, became: u64 = 0, more: [u64; 5] = [0; 5], turn: u64 = 0, rest: [u64; 3] = [0; 3] }
 
 /// `spa_dict` and one of its items.
 @derive(Copy) @repr(C)
@@ -68,23 +69,11 @@ priv const BOARD_VERSION: u32 = 3
 priv const NODE: str = "PipeWire:Interface:Node"
 priv const BOARD: str = "PipeWire:Interface:Metadata"
 
-/// libpipewire, libdbus, libc, and the functions of `pipewire.c`.
+/// libpipewire, libdbus and libc. What the realtime thread calls is in [[Realtime]].
 pub shareable extern service Native {
-    priv fn open(on: u64, block: u32) -> u64 = "bloodcam_pipewire_open"
-    priv fn close(sound: u64) = "bloodcam_pipewire_close"
-    priv fn carry(sound: u64, i: u32, stream: u64) = "bloodcam_pipewire_carry"
-    priv fn stale(sound: u64, i: u32) = "bloodcam_pipewire_stale"
-    priv fn left(sound: u64, on: bool) -> bool = "bloodcam_pipewire_left"
-    priv fn quiet(sound: u64) = "bloodcam_pipewire_quiet"
-    priv fn is_whole(sound: u64) -> bool = "bloodcam_pipewire_is_whole"
-    priv fn take(sound: u64, @ptr mut to: [f32]) = "bloodcam_pipewire_take"
-    priv fn play(sound: u64, @ptr from: [f32]) = "bloodcam_pipewire_play"
-    priv fn give(sound: u64, @ptr from: [f32]) = "bloodcam_pipewire_give"
-    priv fn late(sound: u64) -> u64 = "bloodcam_pipewire_late"
-    priv fn delay(sound: u64) -> u32 = "bloodcam_pipewire_delay"
-
     priv fn process() -> i32 = "getpid"
     priv fn thread() -> i32 = "gettid"
+    priv fn new_bell(rings: u32, flags: i32) -> i32 = "eventfd"
     priv fn set_signal(signal: i32, new: std.os.LinuxSigaction, before: u64) -> i32 = "sigaction"
     priv fn read(file: i32, @ptr mut to: [u64], n: std.ffi.CSize) -> std.ffi.CSsize = "read"
     priv fn get_cores(thread: i32, n: std.ffi.CSize, @ptr mut cores: [u64]) -> i32 = "sched_getaffinity"
@@ -164,6 +153,8 @@ pub shareable extern service Native {
     priv fn call_iterate(call: u64, data: u64, millis: i32) -> i32
     @indirect
     priv fn call_add_io(call: u64, data: u64, file: i32, mask: u32, close: bool, rang: u64, with: u64) -> u64
+    @indirect
+    priv fn call_remove(call: u64, data: u64, source: u64)
 
     @c_symbol("bloodcam_pipewire_camera_appeared")
     priv fn camera_appeared_symbol() -> std.ffi.CFn<fn(u64, u32, u32, u64, u32, u64) -> ()>
@@ -189,6 +180,16 @@ pub shareable extern service Native {
     priv fn source_became_symbol() -> std.ffi.CFn<fn(u64, i32, i32, u64) -> ()>
     @c_symbol("bloodcam_pipewire_speaker_became")
     priv fn speaker_became_symbol() -> std.ffi.CFn<fn(u64, i32, i32, u64) -> ()>
+    @c_symbol("bloodcam_pipewire_capture_turn")
+    priv fn capture_turn_symbol() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("bloodcam_pipewire_source_turn")
+    priv fn source_turn_symbol() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("bloodcam_pipewire_silence_turn")
+    priv fn silence_turn_symbol() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("bloodcam_pipewire_speaker_turn")
+    priv fn speaker_turn_symbol() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("bloodcam_pipewire_is_whole")
+    priv fn is_whole_symbol() -> std.ffi.CFn<fn(u64, i32, u32) -> ()>
     @c_symbol("bloodcam_pipewire_calm")
     priv fn calm_symbol() -> std.ffi.CFn<fn(i32) -> ()>
 }
