@@ -18,10 +18,15 @@ priv const POINTS: [[f64; 3]; 6] = [
 ]
 
 /// What each weight of a window of 3x3 is multiplied by at the point `f` of the 36.
-priv fn factors(f: u64) -> Vec<f64> { [POINTS[f / 6][k / 3] * POINTS[f % 6][k % 3] for k in 0..9] }
+priv fn factors(f: u64) -> [f64; 9] {
+    let by = [0.0f64; 9]
+    for k in 0..9 { by[k] = POINTS[f / 6][k / 3] * POINTS[f % 6][k % 3] }
+    by
+}
 
 /// The window of 3x3 whose floats are in `bytes`, at the point that `by` are the [[factors]] of.
-priv fn at_point(bytes: [u8], by: [f64]) -> f32 {
+@inline(always)
+priv fn at_point(bytes: [u8], by: [f64; 9]) -> f32 {
     let sum: f64 = 0.0
     for k in 0..9 { sum += by[k] * onnx.float(bytes, k).to_f64() }
     sum.to_f32()
