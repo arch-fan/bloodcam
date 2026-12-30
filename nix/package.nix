@@ -33,7 +33,7 @@ buildBloodPackage {
     ];
   };
   entry = "bloodcam.main";
-  # As in packaging/fedora/bloodcam.spec: a quarter smaller, and as fast.
+  # As in packaging/fedora/bloodcam.spec: a quarter smaller. CONTRIBUTING.md says what it costs.
   extraBuildFlags = [
     "--opt"
     "s"
