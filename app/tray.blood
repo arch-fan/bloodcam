@@ -4,15 +4,45 @@ namespace bloodcam
 /// The name of the program that runs, on the bus of the session.
 priv const NAME: str = "bloodcam.Instance"
 
-/// The bus of the session with [[NAME]] on it, which is ours, for the icon. It is nothing when the program
-/// already runs, and then `wake` says whether that one has to open its window.
-fn enter_session(wake: bool) -> Option<dbus.Bus> needs { std.sys.Env, std.sys.Unix, std.sys.Net } fails { dbus.Error } {
+/// The bus of the session, for the icon, and 0 when [[NAME]] is ours on it. When another version of the program runs it is
+/// the process of that one, which has to leave: see [[take_place]]. It is nothing when this same version runs, and then
+/// `wake` says whether that one has to open its window.
+fn enter_session(wake: bool) -> Option<(dbus.Bus, u32)> needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net } fails { dbus.Error } {
     let bus = dbus.Bus.open()?
     errdefer bus.close()
-    if bus.claim(NAME)? { return .Some(move bus) }
+    if bus.claim(NAME)? { return .Some((move bus, 0)) }
+    if bus.owner(NAME) is .Some(process) && program_of("$process") != program_of("self") { return .Some((move bus, process)) }
     if wake { bus.wake(NAME)? }
     bus.close()
     .None
+}
+
+/// The file that a process runs. The old one of a program that was updated while it ran has another name.
+priv fn program_of(process: str) -> str needs { std.sys.Fs } { std.sys.Fs.resolve("/proc/$process/exe") ?? "" }
+
+/// How long the other version can take to leave, in nanoseconds.
+priv const LEAVES: u64 = 5_000_000_000
+
+/// Ends `other`, which is another version of the program, and takes its name for the bus that is in `bus`.
+fn take_place(bus: std.sync.Channel<dbus.Bus>, other: u32) needs { std.sys.Net, std.sys.Clock, Heap } fails { Problem } {
+    let b = bus.recv() catch { std.sync.ChannelClosed { .. } => return }
+    end_process(other)
+    let end = std.sys.Clock.now() + LEAVES
+    let ours = false
+    while !ours && std.sys.Clock.now() < end {
+        ours = b.claim(NAME) ?? false
+        if !ours { std.sys.Clock.sleep(std.time.millis(5)) }
+    }
+    give(bus, move b)
+    if !ours { fail problem("Another version of Bloodcam is running and does not end. Quit it, and open this one again.") }
+}
+
+/// Leaves `b` for the thread of the icon.
+fn give(bus: std.sync.Channel<dbus.Bus>, move b: dbus.Bus) needs { std.sys.Net } {
+    match move bus.send(move b) {
+        .Ok(_) => {}
+        .Err(.Closed(back) | .Full(back)) => back.close()
+    }
 }
 
 /// Shows the icon with the connection that is in `bus`, if there is one, and does what its menu says until the

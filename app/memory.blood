@@ -1,9 +1,15 @@
-/// The memory that the program has and does not use.
+/// The memory that the program has and does not use, and the rest that it asks libc for by itself.
 namespace bloodcam
 
 /// The part of libc that the program uses by itself.
-shareable extern service Heap { priv fn trim(keep: std.ffi.CSize) -> i32 = "malloc_trim" }
+shareable extern service Heap {
+    priv fn trim(keep: std.ffi.CSize) -> i32 = "malloc_trim"
+    priv fn kill(process: i32, signal: i32) -> i32 = "kill"
+}
 
 /// Gives the system all that is free. glibc keeps it for the next time, and what comes and goes while a network is read is
 /// more than all that stays. It takes some milliseconds.
 fn give_back() needs { Heap } { let _ = Heap.trim(std.ffi.CSize.from_u64(0)) }
+
+/// Ends another process, as the session does when it ends.
+fn end_process(process: u32) needs { Heap } { let _ = Heap.kill(process.to_i32(), std.sys.Signal.Term.number()) }

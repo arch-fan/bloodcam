@@ -143,6 +143,19 @@ fn Ear.take(mut e: Ear, ready: std.sync.Channel<Filter>) -> bool {
 /// Whether what was asked for is in its place.
 fn Ear.is_settled(e: Ear) -> bool { e.waiting == 0 && e.path.filters.len() == 1 }
 
+/// How long [[wait_for_voice]] waits at most, in nanoseconds.
+priv const READY: u64 = 2_000_000_000
+
+/// Waits until the microphone has a source and `noise` in its place, or a reason why it has not.
+fn wait_for_voice(heard: view std.sync.Shared<std.sync.Mutex<Heard>>, noise: Noise) needs { std.sys.Clock } {
+    let end = std.sys.Clock.now() + READY
+    while std.sys.Clock.now() < end {
+        let h = std.sync.Shared.with_mutex(heard) { mut h => h.clone() }
+        if h.problem != "" || h.from != "" && h.noise == noise { return }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}
+
 /// Runs the microphone until the user quits. What fails is said in `heard`, and it tries again after some
 /// time: PipeWire can start later, or again. `bell` is that of the microphone, to [[sleep]] on it.
 fn listen(places: [str], bell: i32, wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, heard: view std.sync.Shared<std.sync.Mutex<Heard>>, bells: Bells) needs { pipewire.Native, voice.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.EpollSys, Heap } {

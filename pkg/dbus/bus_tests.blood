@@ -109,6 +109,23 @@ test "who has the name of the program is asked to the bus" {
     }
 }
 
+test "the bus says which process has a name, and nothing when nobody has it" {
+    provide { std.sys.Host } {
+        let answers: Vec<(u8, Option<u32>)> = [(REPLY, .Some(4321)), (ERROR, .None)]
+        for (kind, process) in answers {
+            let (bus, other) = meet()?
+            defer bus.close()
+            defer std.sys.Net.close_quiet(move other)
+            std.sys.Net.send(other, std.bytes.of_str(WELCOME))?
+            std.sys.Net.send(other, Message { kind: REPLY, reply_to: 1 }.write(1))?
+            let answer = Message { kind, reply_to: 2 }
+            if process is .Some(p) { answer.add(p) } else { answer.add("nobody has that name") }
+            std.sys.Net.send(other, answer.write(2))?
+            assert bus.owner("a.b") == process
+        }
+    }
+}
+
 test "a bus that does not let us in, or that goes away, is an error that says so" {
     provide { std.sys.Host } {
         for (said, message) in [("REJECTED EXTERNAL\r\n", "D-Bus does not let us in"), (WELCOME, "D-Bus closed the connection")] {
