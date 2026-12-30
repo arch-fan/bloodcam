@@ -68,7 +68,7 @@ struct Eye {
 }
 
 /// All that the thread of the camera does needs these.
-priv bundle Machine = { rvm.Native, v4l2.Native, pipewire.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.EpollSys }
+priv bundle Machine = { rvm.Native, v4l2.Native, pipewire.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.EpollSys, Heap }
 
 /// The thread of the camera: what it knows between one [[Stage]] and the next, and whom it talks to.
 priv struct Worker {
@@ -456,6 +456,7 @@ priv fn Worker.work(mut w: Worker, mut s: Stage, place: Place, opened: Eye) -> E
         // Not before, because the window needs some time to take the last one, and would only have every other picture.
         preview = std.sync.Shared.with_mutex(w.board) { mut b => b.watched && !b.fresh }
         if !w.give(mut s, preview)? { continue }
+        if !started { give_back() }
         started = true
         if !report.live {
             report.live = true
@@ -563,6 +564,7 @@ priv fn Worker.attend(mut w: Worker, place: Place) -> End needs { Machine } fail
             w.engines.all = find_engines()
             std.sync.Shared.with_mutex(w.board) { mut b => b.engines = w.engines.all.clone() }
         }
+        give_back()
         loop {
             hush(w.bells.camera)
             if w.is_over(place) is .Some(end) { return end }

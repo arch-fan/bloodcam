@@ -84,7 +84,7 @@ fn Path.settle(mut p: Path) {
 /// Reads the networks that are asked for until nobody can ask. It is a thread of its own because it takes
 /// longer than a block of sound, and the one of the microphone goes before all other programs, so the kernel
 /// would end this one if it worked that long without a rest. Meanwhile the voice goes on as it was.
-priv fn read_filters(places: [str], asked: std.sync.Channel<Noise>, ready: std.sync.Channel<Filter>, bell: i32) needs { voice.Native, std.sys.Fs, std.sys.Stdio, std.os.EpollSys } {
+priv fn read_filters(places: [str], asked: std.sync.Channel<Noise>, ready: std.sync.Channel<Filter>, bell: i32) needs { voice.Native, std.sys.Fs, std.sys.Stdio, std.os.EpollSys, Heap } {
     loop {
         let noise = asked.recv() catch { std.sync.ChannelClosed { .. } => return }
         let f = Filter { noise }
@@ -98,6 +98,7 @@ priv fn read_filters(places: [str], asked: std.sync.Channel<Noise>, ready: std.s
         }
         let _ = ready.send(f)
         ring(bell)
+        give_back()
     }
 }
 
@@ -133,7 +134,7 @@ fn Ear.is_settled(e: Ear) -> bool { e.waiting == 0 && e.path.filters.len() == 1 
 
 /// Runs the microphone until the user quits. What fails is said in `heard`, and it tries again after some
 /// time: PipeWire can start later, or again. `bell` is that of the microphone, to [[sleep]] on it.
-fn listen(places: [str], bell: i32, wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, heard: view std.sync.Shared<std.sync.Mutex<Heard>>, bells: Bells) needs { pipewire.Native, voice.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.EpollSys } {
+fn listen(places: [str], bell: i32, wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, heard: view std.sync.Shared<std.sync.Mutex<Heard>>, bells: Bells) needs { pipewire.Native, voice.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.EpollSys, Heap } {
     let asked = std.sync.Channel.unbounded<Noise>()
     defer asked.release()
     let ready = std.sync.Channel.unbounded<Filter>()

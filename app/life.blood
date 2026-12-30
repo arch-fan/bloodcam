@@ -4,7 +4,7 @@ namespace bloodcam
 /// Opens the window each time that it is asked for, and keeps what the user chooses, until the user quits. To close the
 /// window is not to quit: the calls would hear the microphone again, and at rest the program costs nothing. Only without
 /// D-Bus it is, because nobody could open the window again.
-fn live(at_once: bool, named: [str], folder: str, places: [str], wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sync.Shared<std.sync.Mutex<Board>>, heard: view std.sync.Shared<std.sync.Mutex<Heard>>, ask: std.sync.Sink<Job>, errands: view std.sync.Shared<std.sync.Mutex<Errands>>, send: std.sync.Sink<Errand>, bells: Bells) needs { rvm.Native, v4l2.Native, ui.WindowHost, std.os.EpollSys, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Clock, std.sys.Unix } fails { Problem } {
+fn live(at_once: bool, named: [str], folder: str, places: [str], wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sync.Shared<std.sync.Mutex<Board>>, heard: view std.sync.Shared<std.sync.Mutex<Heard>>, ask: std.sync.Sink<Job>, errands: view std.sync.Shared<std.sync.Mutex<Errands>>, send: std.sync.Sink<Errand>, bells: Bells) needs { rvm.Native, v4l2.Native, ui.WindowHost, std.os.EpollSys, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Clock, std.sys.Unix, Heap } fails { Problem } {
     let watched = watch([bells.window])?
     let (saved, alone) = std.sync.Shared.with_mutex(wishes) { mut w => (w.kept(), w.alone) }
     // Whether this is the window that the program starts with, and whether the user knows that the program goes on.
@@ -15,6 +15,7 @@ fn live(at_once: bool, named: [str], folder: str, places: [str], wishes: view st
             try {
                 show(wishes, board, heard, ask, errands, send, bells, find_pictures(named, folder), places, mut saved)?
                 closed = true
+                give_back()
             } catch {
                 p => {
                     notify("Bloodcam cannot open its window", p.text)

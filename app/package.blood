@@ -2,8 +2,8 @@
 Package {
     name: "bloodcam"
     entry: "bloodcam.main"
-    // For std.os.EpollSys, with which the threads wake each other.
-    ffi: Ffi { symbols: [] }
+    // Also for std.os.EpollSys, with which the threads wake each other.
+    ffi: Ffi { symbols: ["malloc_trim"] }
     deps: [
         Dep { name: "dbus", caps: [.Env, .Net] }
         Dep { name: "look", allow_ffi: true }
