@@ -2,7 +2,7 @@ What the packages of `build` are made from, and is neither here nor in the syste
 app/models.blood. Each line is a file, its size, its SHA-256 and its address.
 
 The compiler of Blood, which has to be the one of package.lock and flake.lock:
-blood-0.0.26-linux-x86_64.tar.gz 144212448 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6 https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-linux-x86_64.tar.gz
+blood-0.0.27-linux-x86_64.tar.gz 149756344 cf8ed8424b7a6bf28425c3464ba9f4d4c005bd0a3c424a14df612ece0e28878a https://github.com/anomalyco/blood/releases/download/v0.0.27/blood-0.0.27-linux-x86_64.tar.gz
 
 wgpu-native, which that system does not have, and the headers that its archive leaves out:
 wgpu-native-29.0.1.1.tar.gz 123883 6008651e1d10022d4ded15b69405b4ba88577be5d623938ba98ad241b2cbf818 https://github.com/gfx-rs/wgpu-native/archive/refs/tags/v29.0.1.1.tar.gz
