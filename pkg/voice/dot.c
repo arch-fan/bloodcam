@@ -5,6 +5,9 @@
 ///
 /// In 16 bits the sums go around at 32 bits as those of Blood do, and the rest is the same arithmetic: so the same bits come
 /// out. In 8 bits no sum gets there: 4096 products of 255 by 128 are far from 2^31.
+///
+/// The rest could be in Blood, and with 0.0.27 it is slower. On a Core Ultra 5 125U, Best takes 3 % longer with `round` there,
+/// a fifth longer if the sums go back to it to be scaled, and Good a third longer with its own products of 16 bits.
 #include <stdbool.h>
 #include <stdint.h>
 
