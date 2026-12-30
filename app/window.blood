@@ -346,7 +346,11 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
     }
     ring(bells.camera)
     defer {
-        std.sync.Shared.with_mutex(board) { mut b => b.watched = false }
+        std.sync.Shared.with_mutex(board) { mut b =>
+            b.watched = false
+            b.spare = []
+            if !b.still { b.preview = [] }
+        }
         ring(bells.camera)
     }
     let chooser: Option<portal.Chooser> = .None
@@ -427,7 +431,7 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
                         p.picture_width = b.width
                         p.picture_height = b.height
                     }
-                    if b.still { p.pixels = b.preview.clone() } else { std.mem.swap(mut p.pixels, mut b.preview) }
+                    p.pixels = if b.still { b.preview.clone() } else { std.mem.replace(mut b.preview, []) }
                 }
                 (fresh, std.mem.replace(mut b.thumbnails, []))
             }
@@ -441,6 +445,7 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
                 if icon is .Some(i) && p.icon.is_none() { p.icon = w.upload_image(i.pixels, i.w.to_u64(), i.h.to_u64()) }
                 for t in small { if p.receive(t) { p.thumbnails.insert(t.path.clone(), w.upload_image(t.pixels, THUMBNAIL_WIDTH.to_u64(), THUMBNAIL_HEIGHT.to_u64())) } }
             }
+            if !p.pixels.is_empty() { std.sync.Shared.with_mutex(board) { mut b => b.spare = std.mem.replace(mut p.pixels, []) } }
             r.invalidate(ui.app.MAIN)
         }
         if todo.close { r.request_quit() }

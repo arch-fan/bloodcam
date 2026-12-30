@@ -36,6 +36,8 @@ struct Board {
     engines: Vec<rvm.Engine> = []
     /// RGBA, or nothing when the others have a black picture, and whether nobody has taken it yet.
     preview: Vec<u8> = []
+    /// One that the window has shown already, for the next one to be written there.
+    spare: Vec<u8> = []
     width: u32 = 0
     height: u32 = 0
     fresh: bool = false
@@ -100,8 +102,6 @@ struct Stage {
     priv note: str
     /// The last JPEG of the camera.
     priv jpeg: Vec<u8> = []
-    /// The next preview. It is read here, because the window does not have to wait for the GPU.
-    priv preview: Vec<u8> = []
     /// The path of the last picture that was asked for, and why it is not behind the person.
     priv image: str = ""
     priv trouble: str = ""
@@ -288,7 +288,8 @@ priv fn Worker.darken(mut w: Worker) needs { v4l2.Native, std.sys.Clock, std.os.
     if w.black { return }
     w.black = true
     std.sync.Shared.with_mutex(w.board) { mut b =>
-        b.preview.clear()
+        b.preview = []
+        b.spare = []
         b.still = false
         b.fresh = true
     }
@@ -341,10 +342,12 @@ priv fn Worker.give(mut w: Worker, mut s: Stage, preview: bool) -> bool needs { 
 priv fn Worker.show(mut w: Worker, mut s: Stage, still: bool) needs { wgpu.Native, std.os.EpollSys } fails { wgpu.Error } {
     let (width, height) = (s.scene.preview_width, s.scene.preview_height)
     let bytes = width.to_u64() * height.to_u64() * 4
-    if s.preview.len() != bytes { s.preview = Vec.filled(bytes, 0) }
-    s.scene.gpu.read(s.scene.preview, mut s.preview)?
+    // Out of the board, because the window does not have to wait for the GPU.
+    let next = std.sync.Shared.with_mutex(w.board) { mut b => std.mem.replace(mut b.spare, []) }
+    next.resize_u8(bytes, 0)
+    s.scene.gpu.read(s.scene.preview, mut next)?
     std.sync.Shared.with_mutex(w.board) { mut b =>
-        std.mem.swap(mut b.preview, mut s.preview)
+        b.spare = std.mem.replace(mut b.preview, move next)
         b.width = width
         b.height = height
         b.still = still
