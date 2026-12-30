@@ -112,7 +112,8 @@ fn Products.run_on(l: Products, dot: bool, x: [f32], mut whole: Whole, mut y: [f
     while first < rows {
         let some = std.num.min(most, rows - first)
         if small {
-            Native.round(x[first * n..(first + some) * n], some * l.groups, words, l.largest, mut whole.pairs, mut whole.scales, mut whole.lowest)
+            let (pairs, all) = (whole.pairs.len(), whole.scales.len())
+            round_rows_bytes(x[first * n..(first + some) * n], l.ins, l.largest, mut whole.pairs[0..pairs], mut whole.scales[0..all], mut whole.lowest[0..all])
         } else {
             for g in 0..some * l.groups {
                 let at = first * n + g * l.ins
@@ -183,16 +184,23 @@ priv fn round(x: [f32], mut pairs: [u32]) -> f32 {
     let whole = std.simd.f32x8.splat(12582912.0)
     for i in 0..x.len() / 16 {
         let c = x[i * 16..i * 16 + 16]
-        let a = std.simd.f32x8.to_array(std.simd.f32x8.fma(load(c, 0), scale, whole))
-        let b = std.simd.f32x8.to_array(std.simd.f32x8.fma(load(c, 1), scale, whole))
-        join(a, b, mut pairs[i * 8..i * 8 + 8])
+        let (a, b) = (std.simd.f32x8.fma(load(c, 0), scale, whole), std.simd.f32x8.fma(load(c, 1), scale, whole))
+        std.simd.u32x8.store_slice(join(bits(a), bits(b)), mut pairs, i * 8)
     }
     length * (1.0 / NUMBERS)
 }
 
+/// The low halves of `a`, each with that of `b` over it.
 @inline(always)
-priv fn join(a: [f32; 8], b: [f32; 8], mut pairs: [u32]) {
-    for z in 0..8 { pairs[z] = (a[z].to_bits() & 65535) | (b[z].to_bits() << 16) }
+fn join(a: simd<u32, 8>, b: simd<u32, 8>) -> simd<u32, 8> {
+    (a & std.simd.u32x8.splat(65535)) | (std.simd.u32x8.rotate_left(b, 16) & std.simd.u32x8.splat(4294901760))
+}
+
+@inline(always)
+fn bits(v: simd<f32, 8>) -> simd<u32, 8> {
+    let bytes = [0u8; 32]
+    std.simd.f32x8.store(v, mut bytes, 0)
+    std.simd.u32x8.load(bytes, 0)
 }
 
 /// The sums of a tile, each quarter of them with the numbers of its group.

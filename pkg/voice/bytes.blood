@@ -37,7 +37,7 @@ priv fn shrink_tile(tile: [Part], joined: bool, mut to: Vec<Part>) {
     for word in 0..n / 4 {
         let of = [0u8; 256]
         for k in 0..256 {
-            // As `round` in `dot.c` leaves them.
+            // As [[round_bytes]] leaves the numbers.
             let (j, i) = (k / 4, word / 4 * 16 + word % 4 * 2 + k % 4 / 2 + k % 2 * 8)
             let w = (whole_weight(tile, i, j) * less[j]).round()
             of[k] = (w.to_i32() & 255).to_u8()
@@ -72,6 +72,67 @@ priv fn heaviest(tile: [Part], j: u64) -> f32 {
 priv fn whole_weight(tile: [Part], i: u64, j: u64) -> f32 {
     let (part, at) = (2 + i / 16 * 8 + i % 8, j * 4 + i / 8 % 2 * 2)
     ((tile[part].of[at].to_u32() | (tile[part].of[at + 1].to_u32() << 8)).to_u16()).to_i16().to_f32()
+}
+
+/// The rows of `x` as whole numbers in `pairs`: see [[round_bytes]].
+///
+/// What it gives goes to slices, because a `Vec` looks at each write whether its memory is its own.
+@inline(never)
+fn round_rows_bytes(x: [f32], ins: u64, largest: f32, mut pairs: [u32], mut scales: [f32], mut lowest: [f32]) {
+    let (g, at) = (0u64, 0u64)
+    while at < x.len() {
+        let (scale, least) = round_bytes(x[at..at + ins], largest, mut pairs[at / 4..at / 4 + ins / 16 * 4])
+        scales[g] = scale
+        lowest[g] = least
+        g += 1
+        at += ins
+    }
+}
+
+/// A row of numbers as whole ones, four in each word: from 0, which is the lowest of the row, to `largest`, the highest. Gives
+/// what one of the whole ones is worth, and the lowest. A word has a number, the one that is eight after it, and the next
+/// ones of both: so they are joined with the fewest instructions.
+@inline(always)
+priv fn round_bytes(x: [f32], largest: f32, mut to: [u32]) -> (f32, f32) {
+    let (high, low) = ([load(x, 0), load(x, 1)], [load(x, 0), load(x, 1)])
+    for i in 1..x.len() / 16 {
+        let c = x[i * 16..i * 16 + 16]
+        let (a, b) = (load(c, 0), load(c, 1))
+        high = [std.simd.f32x8.max(high[0], a), std.simd.f32x8.max(high[1], b)]
+        low = [std.simd.f32x8.min(low[0], a), std.simd.f32x8.min(low[1], b)]
+    }
+    let least = lowest_of(std.simd.f32x8.min(low[0], low[1]))
+    let range = -lowest_of(std.simd.f32x8.splat(0.0) - std.simd.f32x8.max(high[0], high[1])) - least
+    if range < 1.0e-30 { range = 1.0e-30 }
+    // Added to this, a number is left whole in the low bits.
+    let (from, scale, whole) = (std.simd.f32x8.splat(least), std.simd.f32x8.splat(largest / range), std.simd.f32x8.splat(12582912.0))
+    for i in 0..x.len() / 16 {
+        let c = x[i * 16..i * 16 + 16]
+        let (a, b) = (std.simd.f32x8.fma(load(c, 0) - from, scale, whole), std.simd.f32x8.fma(load(c, 1) - from, scale, whole))
+        join_bytes(bits(a), bits(b), mut to[i * 4..i * 4 + 4])
+    }
+    (range * (1.0 / largest), least)
+}
+
+@inline(always)
+priv fn lowest_of(v: simd<f32, 8>) -> f32 {
+    let all = [0.0f32; 8]
+    std.simd.f32x8.store_slice(v, mut all, 0)
+    let x = std.simd.f32x4.to_array(std.simd.f32x4.min(std.simd.f32x4.load_slice(all, 0), std.simd.f32x4.load_slice(all, 4)))
+    lower(lower(x[0], x[2]), lower(x[1], x[3]))
+}
+
+@inline(always)
+priv fn lower(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+
+/// The numbers of `a` and `b` in turns, a byte each.
+@inline(always)
+priv fn join_bytes(a: simd<u32, 8>, b: simd<u32, 8>, mut to: [u32]) {
+    let (halves, bytes) = ([0u8; 32], [0u8; 16])
+    std.simd.u32x8.store(join(a, b), mut halves, 0)
+    let all = std.simd.u16x16.to_array(std.simd.u16x16.load(halves, 0))
+    for i in 0..16 { bytes[i] = (all[i] & 255).to_u8() }
+    std.simd.u32x4.store_slice(std.simd.u32x4.load(bytes, 0), mut to, 0)
 }
 
 priv fn floats(p: Part) -> [f32; 64] {

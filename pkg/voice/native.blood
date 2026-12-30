@@ -7,8 +7,6 @@ pub shareable extern service Native {
     /// The largest whole number in 8 bits that a product takes here: 255 where the processor has an instruction for it, that
     /// also makes those of 16 bits; 127 where it has not; and 0 where there are only products of 16 bits.
     priv fn largest() -> f32 = "bloodcam_voice_largest"
-    /// Rows of `x` as whole numbers of 8 bits.
-    priv fn round(@ptr x: [f32], rows: u64, words: u64, largest: f32, @ptr mut pairs: [u32], @ptr mut scales: [f32], @ptr mut lowest: [f32]) = "bloodcam_voice_round"
     /// The rows of `x` through the weights of some tiles. Without `dot`, that is that instruction, only of 8 bits.
     priv fn product(dot: bool, bytes: bool, @ptr parts: [Part], tiles: u64, words: u64, @ptr x: [u32], groups: u64, rows: u64, @ptr of: [u64], @ptr scales: [f32], @ptr lowest: [f32], least: f32, @ptr mut y: [f32]) = "bloodcam_voice_product"
 }
