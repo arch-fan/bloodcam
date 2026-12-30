@@ -10,7 +10,7 @@
 /// two outputs of each three are a fifth smaller.
 namespace voice
 
-/// From 16 bits to 8, for numbers up to `largest`: that of [[Native]], or 127.
+/// From 16 bits to 8, for numbers up to `largest`: what the function of that name gives, or 127.
 fn Products.shrink(mut l: Products, largest: f32) {
     let (tiles, words) = (l.of.len() / 4, l.ins / 4)
     let parts: Vec<Part> = Vec.with_capacity(tiles * (3 + words))

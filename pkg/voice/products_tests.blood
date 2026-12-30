@@ -51,9 +51,10 @@ priv fn product_error(dot: bool, largest: f32, groups: u64, ins: u64, outs: u64,
 }
 
 test "products are plain products, for any shape and loudness, in 16 bits and in 8" (seed: u64) {
-    // Groups, numbers of a group, outputs of a group and rows: those of the networks, and some that fill nothing.
+    // Groups, numbers of a group, outputs of a group and rows: those of the networks, some that fill nothing, a small matrix of
+    // more than three tiles, and one whose groups fill all the memory of a row.
     provide { Native } {
-        for (groups, ins, outs, rows) in [(1u64, 256u64, 256u64, 1u64), (8, 64, 32, 3), (32, 16, 16, 2), (32, 80, 16, 1), (1, 5, 70, 9), (1, 481, 32, 2), (2, 17, 3, 20)] {
+        for (groups, ins, outs, rows) in [(1u64, 256u64, 256u64, 1u64), (8, 64, 32, 3), (32, 16, 16, 2), (32, 80, 16, 1), (1, 5, 70, 9), (1, 481, 32, 2), (2, 17, 3, 20), (1, 64, 200, 4), (16, 256, 16, 2)] {
             for loud in [1.0f32, 1.0e-6, 30000.0] {
                 for (dot, largest) in ways() {
                     assert product_error(dot, largest, groups, ins, outs, rows, seed % 2 == 0, loud, seed) < if largest == 0.0 { 2.0e-4 } else if largest == 255.0 { 2.0e-2 } else { 3.0e-2 }
@@ -65,7 +66,7 @@ test "products are plain products, for any shape and loudness, in 16 bits and in
 
 test "the same bits come out in all the ways with the same numbers, and for a row alone and beside others" (seed: u64) {
     provide { Native } {
-        for (groups, ins, outs, rows) in [(1u64, 256u64, 96u64, 40u64), (4, 32, 16, 5), (1, 16, 64, 1), (2, 48, 64, 7)] {
+        for (groups, ins, outs, rows) in [(1u64, 256u64, 96u64, 40u64), (4, 32, 16, 5), (1, 16, 64, 1), (2, 48, 64, 7), (1, 64, 200, 4), (16, 256, 16, 2)] {
             let r = std.rand.seeded(seed)
             // Also weights and numbers that are all in one place: whole, they are the largest that there are.
             let weights = Vec.from_fn(groups * outs * ins) { i => if i / ins % 3 != 0 { r.normal_f32() } else if i % ins == 1 { -1.0 } else { 0.0 } }
