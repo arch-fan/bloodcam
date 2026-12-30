@@ -1,0 +1,323 @@
+/// A virtual microphone, that gives other programs the sound of a real one after this program has worked on it.
+namespace pipewire
+
+/// A microphone whose sound this program changes on its way to the others.
+pub linear struct Microphone {
+    priv link: Link
+    /// What `pipewire.c` keeps of it.
+    priv sound: u64
+    priv block: u32
+    /// By their numbers. The last two are not always there.
+    priv streams: [u64; 4]
+    /// Those of the streams, in the same places. The one that gives silence has none.
+    priv ears: [u64; 4]
+    priv state: u64
+    /// The system bus, or 0 if there is none.
+    priv bus: u64
+    /// The source to listen to, and the board that knows it.
+    priv from: str = ""
+    priv told: u32 = 0
+}
+
+/// The streams, by their numbers in `pipewire.c`: what comes, what the others hear, the source that gives silence, and what
+/// the user hears.
+priv const CAPTURE: u32 = 0
+priv const SOURCE: u32 = 1
+priv const SILENCE: u32 = 2
+priv const SPEAKER: u32 = 3
+
+/// What a stream needs when it becomes something else.
+@derive(Copy)
+priv struct Around { known: u64, sound: u64, bus: u64 }
+
+/// The frames of a turn when all that is given is silence, which is not worth more work than that.
+priv const IDLE: u32 = 8192
+/// What people read.
+priv const TITLE: str = "Bloodcam"
+priv const NOBODY: str = "bloodcam-silence"
+
+/// Of `pw_direction` and `pw_stream_flags`.
+priv const IN: i32 = 0
+priv const OUT: i32 = 1
+priv const AUTOCONNECT: u32 = 1
+priv const MAP_BUFFERS: u32 = 4
+priv const REALTIME: u32 = 16
+priv const TRIGGER: u32 = 512
+priv const ASYNC: u32 = 1024
+
+/// The sound of every stream, as a `spa_pod`: an object with a line for each property, which has its key, its flags, the
+/// bytes of its value, the kind of value, and the value, filled up to 8 bytes.
+priv const FORMAT: [u32; 42] = [
+    // The bytes that follow, `SPA_TYPE_Object`, `SPA_TYPE_OBJECT_Format` and `SPA_PARAM_EnumFormat`.
+    160, 15, 0x40003, 3
+    // It is audio, raw,
+    1, 0, 4, 3, 1, 0
+    2, 0, 4, 3, 1, 0
+    // of `f32`,
+    0x10001, 0, 4, 3, 283, 0
+    // at 48000 Hz,
+    0x10003, 0, 4, 4, 48000, 0
+    // with one channel,
+    0x10004, 0, 4, 4, 1, 0
+    // and an array of the places of its channels, which are ids of 4 bytes: mono.
+    0x10005, 0, 12, 13, 4, 3, 2, 0
+]
+
+priv fn start(stream: u64, direction: i32, flags: u32) needs { Native } {
+    let bytes = FORMAT.len() * 4
+    // The list of its formats, with one, and behind it that one.
+    let formats = take(8 + bytes)
+    let _ = Native.put_item(formats, Item { key: formats + 8 }, size(8))
+    let _ = Native.put_numbers(formats + 8, FORMAT, size(bytes))
+    let _ = Native.connect_stream(stream, direction, NONE, flags | MAP_BUFFERS | REALTIME, formats, 1)
+    Native.free(formats)
+}
+
+/// Shows the virtual microphone, with silence until [[Microphone.listen_to]]. The sound is mono at 48000 Hz,
+/// in blocks of `block` frames. It has to be closed before the [[Watch]], and used by the same thread.
+///
+/// Programs that listen to the default microphone hear this one instead while it is open, with WirePlumber 0.5
+/// or newer. With an older one they have to choose it.
+///
+/// That thread goes from now on before those of other programs until it works for 100 ms without a rest: what
+/// takes that long is better done in another one. Slow cores are not for it any more, also after that.
+///
+/// Nothing runs, and the microphone is off, while no other program listens and the user does not hear themselves.
+pub fn Microphone.open(w: Watch, block: u32) -> Microphone needs { Native, std.sys.Fs } {
+    let l = w.link
+    let sound = Native.open(l.raw_loop, block)
+    avoid_slow_cores()
+    let bus = Native.own_bus(SYSTEM, 0)
+    if bus != 0 { Native.end_with_bus(bus, 0) }
+    // The two are one group: the same clock moves them, so they cannot drift apart, and the session
+    // manager never takes one as the input of the other.
+    let group = group()
+    let capture = Native.new_stream(l.core, c"capture", options([
+        ("media.type", "Audio")
+        ("node.group", group.clone())
+        ("node.link-group", group.clone())
+        ("node.name", "bloodcam-input")
+        // It does not wake the microphone: only who listens to the source does.
+        ("node.passive", "true")
+        // It is of no source until the board says one, and when that one goes away it waits for it. The default
+        // one would come in its place, and that can be a filter, or what the user does not want.
+        ("target.object", "-1")
+        ("node.dont-fallback", "true")
+        ("node.linger", "true")
+    ]))
+    let source = Native.new_stream(l.core, c"source", options([
+        ("media.type", "Audio")
+        ("node.group", group.clone())
+        ("node.link-group", group.clone())
+        ("node.name", NAME.clone())
+        ("node.description", TITLE.clone())
+        ("media.class", "Audio/Source")
+        // Programs hear it without choosing it: the default source goes on being the microphone of the user, and
+        // WirePlumber gives ours to those that want that one. Before its version 0.5 it does not know this, and
+        // ours is one more to choose. The priority is below that of those without one, which is 0, because ours
+        // is not to be the default one unless the user says so.
+        ("filter.smart", "true")
+        ("priority.session", "-1")
+    ]))
+    Native.carry(sound, CAPTURE, capture)
+    Native.carry(sound, SOURCE, source)
+    let state = std.hot.box_new(Around { known: l.known, sound, bus })
+    let ears = [
+        hear_stream(capture, StreamEvents { became: Native.capture_became_symbol().raw() }, state)
+        hear_stream(source, StreamEvents { became: Native.source_became_symbol().raw() }, state)
+        0
+        0
+    ]
+    let m = Microphone { link: l, sound, block, streams: [capture, source, 0, 0], ears, state, bus }
+    m.set_turn(IDLE)
+    start(capture, IN, AUTOCONNECT | ASYNC)
+    start(source, OUT, AUTOCONNECT | TRIGGER)
+    m
+}
+
+/// The name of the group of the streams of this program.
+priv fn group() -> str needs { Native } { "$NAME-${Native.process()}" }
+
+/// Asks for turns of `frames` at most. The graph takes the shortest that somebody asks for, as a power of two.
+priv fn Microphone.set_turn(m: Microphone, frames: u32) needs { Native } {
+    // The first thing in the options of PipeWire is their `spa_dict`.
+    let turn = options([("node.latency", "$frames/48000")])
+    let _ = Native.set_stream_options(m.streams[CAPTURE.to_u64()], turn)
+    let _ = Native.set_stream_options(m.streams[SOURCE.to_u64()], turn)
+    Native.free_options(turn)
+}
+
+/// Takes away the stream `i`, if it is there.
+priv fn Microphone.end(mut m: Microphone, i: u32) needs { Native } {
+    let at = i.to_u64()
+    if m.streams[at] != 0 { Native.destroy_stream(m.streams[at]) }
+    Native.free(m.ears[at])
+    m.streams[at] = 0
+    m.ears[at] = 0
+}
+
+/// Changes the source for the one with that name, and who listens only hears a moment of silence. When it goes
+/// away there is silence until it comes back. If it is not there yet, the one before goes on until it is.
+pub fn Microphone.listen_to(mut m: Microphone, name: str) needs { Native } {
+    if m.from == name { return }
+    m.from = name.clone()
+    m.told = 0
+    m.end(SILENCE)
+    // This gives 256 frames. Without it, with who listens in no hurry, there are 1024 or 2048, and all are delay.
+    m.set_turn(m.block)
+    // What is in the ring is of before.
+    Native.stale(m.sound, SOURCE)
+    Native.stale(m.sound, SPEAKER)
+    let _ = Native.left(m.sound, false)
+}
+
+/// Listens to nothing until the next [[Microphone.listen_to]]: the source is left free, and who listens to this
+/// one gets silence from this moment on. There are no more blocks.
+pub fn Microphone.leave(mut m: Microphone) needs { Native } {
+    if Native.left(m.sound, true) { return }
+    // The session manager does not take a source away from who has one, it only gives another in its place, so there is one
+    // with silence. With the class Internal no program shows it.
+    m.from = NOBODY.clone()
+    m.told = 0
+    m.set_turn(IDLE)
+    let silence = Native.new_stream(m.link.core, c"silence", options([
+        ("media.type", "Audio")
+        ("media.class", "Audio/Source/Internal")
+        ("node.name", NOBODY.clone())
+        ("node.description", NOBODY.clone())
+    ]))
+    m.streams[SILENCE.to_u64()] = silence
+    Native.carry(m.sound, SILENCE, silence)
+    start(silence, OUT, 0)
+}
+
+/// Whether the user hears what [[Microphone.play]] gives, where the desktop plays its sound. It wakes the microphone.
+pub fn Microphone.speak(mut m: Microphone, on: bool) needs { Native } {
+    let at = SPEAKER.to_u64()
+    if on == (m.streams[at] != 0) { return }
+    if !on {
+        m.end(SPEAKER)
+        return
+    }
+    // It is of the group of the other two, so it wakes the microphone when nobody else does and has their clock. But it is
+    // not of their link group: the session manager looks there for the two ends of a filter.
+    let speaker = Native.new_stream(m.link.core, c"speaker", options([
+        ("media.type", "Audio")
+        ("media.category", "Playback")
+        ("media.name", "Hear yourself")
+        ("node.name", "bloodcam-speaker")
+        ("node.description", TITLE.clone())
+        ("node.group", group())
+        ("node.latency", "${m.block}/48000")
+    ]))
+    Native.stale(m.sound, SPEAKER)
+    m.streams[at] = speaker
+    Native.carry(m.sound, SPEAKER, speaker)
+    m.ears[at] = hear_stream(speaker, StreamEvents { became: Native.speaker_became_symbol().raw() }, m.state)
+    start(speaker, OUT, AUTOCONNECT)
+}
+
+/// Gives the user the sound of the last block, which can be another one than what the others get. While
+/// [[Microphone.speak]] is on it goes before each [[Microphone.give]].
+pub fn Microphone.play(m: Microphone, block: [f32]) needs { Native } { Native.play(m.sound, block) }
+
+/// Says on the board which source we want. The capture has a number in the graph only a moment after it is made, and the
+/// board can be a new one.
+priv fn Microphone.tell(mut m: Microphone) needs { Native } {
+    let (board, boards) = m.link.ask { k => (k.board, k.boards) }
+    if m.from == "" || board == 0 || m.told == boards { return }
+    let id = Native.node_of(m.streams[CAPTURE.to_u64()])
+    if id == NONE { return }
+    m.told = boards
+    let (call, data) = method(board, BOARD_SET)
+    provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(m.from) catch { std.Malformed { .. } => return }
+        Native.quiet(m.sound)
+        let _ = Native.call_set(call, data, id, c"target.object", c"Spa:String", name)
+    }
+}
+
+/// Puts the next block in `out`. Waits up to `millis` for it, or for ever if it is negative, and answers whether
+/// there was one. It also comes back when something else happens.
+pub fn Microphone.next(mut m: Microphone, mut out: Vec<f32>, millis: i32 = 1000) -> bool needs { Native } fails { Error } {
+    if out.len() != m.block.to_u64() { out = Vec.filled(m.block.to_u64(), 0.0) }
+    m.tell()
+    // Also when there is one, because all that PipeWire says is heard here.
+    let ready = Native.is_whole(m.sound) || m.link.ask { k => k.rung }
+    let _ = m.link.hear(if ready { 0 } else { millis })
+    let over = m.link.ask { mut k =>
+        k.rung = false
+        k.lost
+    }
+    if over { fail lost("listening to a microphone") }
+    if !Native.is_whole(m.sound) { return false }
+    Native.take(m.sound, mut out)
+    true
+}
+
+/// Gives the other programs what the last block has become. Each block has to come back, or
+/// [[Microphone.next]] gives the same one again.
+pub fn Microphone.give(m: Microphone, block: [f32]) needs { Native } { Native.give(m.sound, block) }
+
+/// The frames in which the listener had silence because their block came back too late.
+pub fn Microphone.late(m: Microphone) -> u64 needs { Native } { Native.late(m.sound) }
+
+/// The frames that this adds to the sound, as heard by a program that takes part in each turn of the graph:
+/// all those that listen through PulseAudio, ALSA or JACK. One that does not, as `pw-record`, hears it a
+/// whole turn later, because that is how PipeWire gives it the sound of anything but the clock.
+pub fn Microphone.delay(m: Microphone) -> u32 needs { Native } { Native.delay(m.sound) }
+
+pub fn Microphone.close(move m: Microphone) needs { Native } {
+    // Without these, to take the streams away would seem that PipeWire did it.
+    unhook(m.ears[CAPTURE.to_u64()])
+    unhook(m.ears[SOURCE.to_u64()])
+    for i in [CAPTURE, SOURCE, SILENCE, SPEAKER] { m.end(i) }
+    let Microphone { sound, state, bus, .. } = m
+    Native.close(sound)
+    Native.calm(0)
+    if bus != 0 {
+        Native.close_bus(bus)
+        Native.free_bus(bus)
+    }
+    std.hot.box_drop<Around>(state)
+}
+
+/// Of `pw_stream_state`.
+priv const UNCONNECTED: i32 = 0
+priv const PAUSED: i32 = 2
+priv const STREAMING: i32 = 3
+
+priv fn around(state: u64) -> Around { std.hot.with_box_mut<Around, Around>(state) { a => a } }
+
+/// Because PipeWire ended, or somebody took the stream away from it.
+priv fn Around.look(a: Around, now: i32) { if now == UNCONNECTED { Link { known: a.known }.ask { mut k => k.lost = true } } }
+
+/// These three are called inside of [[Link.hear]] or of what starts and ends a stream.
+@c_fn("bloodcam_pipewire_capture_became")
+pub fn capture_became(state: u64, _before: i32, now: i32, _error: u64) { around(state).look(now) }
+
+@c_fn("bloodcam_pipewire_source_became")
+pub fn source_became(state: u64, _before: i32, now: i32, _error: u64) {
+    let a = around(state)
+    a.look(now)
+    provide { std.Unsafe } {
+        provide { Native } {
+            if now == PAUSED { Native.stale(a.sound, SOURCE) }
+            // Already when nobody listens, for the first block to find it done, and again when somebody does,
+            // because what was loaded meanwhile can have undone it.
+            if now >= PAUSED { go_first(a.bus) }
+        }
+    }
+}
+
+/// When there is nothing to hear it on, it waits for it: the others go on.
+@c_fn("bloodcam_pipewire_speaker_became")
+pub fn speaker_became(state: u64, _before: i32, now: i32, _error: u64) {
+    let a = around(state)
+    provide { std.Unsafe } {
+        provide { Native } {
+            if now == PAUSED { Native.stale(a.sound, SPEAKER) }
+            if now == STREAMING { go_first(a.bus) }
+        }
+    }
+}

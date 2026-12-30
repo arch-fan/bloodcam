@@ -1,0 +1,56 @@
+namespace pipewire
+
+priv fn found(name: str, priority: i64, device: bool) -> Found { Found { id: 0, priority, device, name: name.clone(), description: "" } }
+
+test "the default one is that of the system if it is of a device, and if not the first device" {
+    let all = [found("filter", 3000, false), found("webcam", 1000, true), found("headset", 2000, true)]
+    assert default_of(all, "webcam") == .Some(1)
+    assert default_of(all, "filter") == .Some(2)
+    assert default_of(all, "") == .Some(2)
+    assert default_of([found("filter", 3000, false)], "filter") == .None
+}
+
+test "when the user chooses ours, the one that was before goes on" {
+    let k = Known { registry: 0 }
+    k.choose("webcam")
+    assert k.changed
+    k.changed = false
+    k.choose(NAME)
+    k.choose("webcam")
+    assert k.chosen == "webcam" && !k.changed
+    k.choose("")
+    assert k.chosen == "" && k.changed
+}
+
+test "the board says a name in JSON, as strict as WirePlumber writes it or as loose as people do" {
+    provide { std.Unsafe } {
+        provide { Native } {
+            for (value, name) in [
+                ("{\"name\":\"alsa_input.usb-Mic\"}", "alsa_input.usb-Mic")
+                ("{ name = webcam }", "webcam")
+                ("{ \"name\": \"a \\\"b\\\" ñ\" }", "a \"b\" ñ")
+                ("{ \"other\": 1 }", "")
+                ("", "")
+            ] {
+                // The options keep it as a text of C.
+                let all = options([("value", value.clone())])
+                assert name_in(Native.option(all, c"value")) == name
+                Native.free_options(all)
+            }
+            assert name_in(0) == ""
+        }
+    }
+}
+
+/// The numbers are those that `spa_format_audio_raw_build` writes.
+test "the format says how many bytes it has" {
+    assert FORMAT[0].to_u64() + 8 == FORMAT.len() * 4
+    // From property to property, with each value filled up to 8 bytes.
+    let (at, keys): (u64, Vec<u32>) = (4, [])
+    while at < FORMAT.len() {
+        keys.push(FORMAT[at])
+        at += 4 + (FORMAT[at + 2].to_u64() + 7) / 8 * 2
+    }
+    assert at == FORMAT.len()
+    assert keys == [1, 2, 0x10001, 0x10003, 0x10004, 0x10005]
+}

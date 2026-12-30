@@ -1,0 +1,58 @@
+/// The thread that computes the sound, before those of other programs.
+namespace pipewire
+
+/// Leaves to this thread only the cores that reach 60 % of the frequency of the fastest one. The kernel
+/// does not know that the others are slow, and leaves a realtime thread for ever on the one where it began.
+priv fn avoid_slow_cores() needs { Native, std.sys.Fs } {
+    let cores: [u64; 16] = [0; 16]
+    if Native.get_cores(0, size(128), mut cores) != 0 { return }
+    let (speeds, best): (Vec<(u64, u64)>, u64) = ([], 0)
+    for i in 0..1024 {
+        if (cores[i / 64] >> (i % 64)) & 1 == 0 { continue }
+        let text = std.sys.Fs.read_text("/sys/devices/system/cpu/cpu$i/cpufreq/cpuinfo_max_freq") ?? ""
+        let speed = std.num.parse_u64(text.trim()) ?? 0
+        speeds.push((i, speed))
+        best = std.num.max(best, speed)
+    }
+    for (i, speed) in speeds { if speed * 10 < best * 6 { cores[i / 64] &= ~(1u64 << (i % 64)) } }
+    let _ = Native.set_cores(0, size(128), cores)
+}
+
+/// `SCHED_RR` with `SCHED_RESET_ON_FORK`: what this thread starts is not before the others too.
+priv const IN_TURNS: i32 = 0x40000002
+/// `RLIMIT_RTTIME`: how long a thread like this can work without a rest, in microseconds, until the kernel says so and until
+/// it ends the program.
+priv const LONGEST: i32 = 15
+/// `DBUS_BUS_SYSTEM`, and how libdbus calls two kinds of numbers.
+priv const SYSTEM: i32 = 1
+priv const LONG: i32 = 116
+priv const NUMBER: i32 = 117
+
+/// Puts this thread before those of other programs, but after those of PipeWire. Without it, when others
+/// use the whole processor a part of the voice is lost.
+///
+/// PipeWire asks for this only for the threads that it makes, so here rtkit is asked for it directly, on `bus`, and
+/// without waiting for its answer, that takes longer than two blocks. The kernel ends a program with a
+/// thread like this that works for 200 ms without a rest, as when a model is loaded, and at 100 ms says
+/// so: then the thread is again as any other.
+priv fn go_first(bus: u64) needs { Native } {
+    let thread = Native.hurried()
+    let _ = Native.set_limit(LONGEST, [100000u64, 200000])
+    if Native.set_order(0, IN_TURNS, [10i32]) == 0 || bus == 0 { return }
+    let ask = Native.new_call(c"org.freedesktop.RealtimeKit1", c"/org/freedesktop/RealtimeKit1", c"org.freedesktop.RealtimeKit1", c"MakeThreadRealtime")
+    let at = MessagePlace {}
+    Native.start_arguments(ask, mut at)
+    let _ = Native.add_long(mut at, LONG, [thread.to_u64()])
+    let _ = Native.add_number(mut at, NUMBER, [10u32])
+    Native.want_no_reply(ask, 1)
+    let _ = Native.send(bus, ask, 0)
+    Native.flush(bus)
+    Native.free_message(ask)
+}
+
+/// Puts this thread before those of other programs as [[Microphone.open]] does, to measure what it takes there.
+/// It gets there a moment later.
+pub fn hurry() needs { Native, std.sys.Fs } {
+    avoid_slow_cores()
+    go_first(Native.bus(SYSTEM, 0))
+}

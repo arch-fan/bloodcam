@@ -1,22 +1,14 @@
-/// The microphones of this computer, and a virtual one that gives other programs the sound of one of
-/// them after this program has worked on it. `pipewire.c` says why it is not all in Blood.
+/// The connection to PipeWire, and the microphones that it knows.
+///
+/// All that PipeWire says is heard inside of [[Link.hear]], by the thread that opened the connection. Only the sound goes
+/// through another thread, that of `pipewire.c`.
 namespace pipewire
 
 @derive(Eq, Show)
 pub struct Error { pub doing: str, pub message: str }
 
-/// What C knows of a source.
-@repr(C)
-priv struct Found {
-    id: u32 = 0
-    priority: i32 = 0
-    /// Whether it is of a device, and not of a program.
-    device: u32 = 0
-    /// Whether it is the default one of the system.
-    chosen: u32 = 0
-    name: [u8; 256] = [0; 256]
-    description: [u8; 256] = [0; 256]
-}
+/// The name of the virtual microphone.
+priv const NAME: str = "bloodcam"
 
 /// A microphone, or another thing that gives sound as one.
 @derive(Eq)
@@ -28,114 +20,256 @@ pub struct Source {
     pub default: bool
 }
 
+/// What PipeWire says of one.
+priv struct Found {
+    id: u32
+    priority: i64
+    /// Whether it is of a device, and not of a program.
+    device: bool
+    name: str
+    description: str
+}
+
+/// What PipeWire has said.
+struct Known {
+    registry: u64
+    /// Where the session manager says which source is the default one, and hears which one we want. It is
+    /// another one each time that it restarts, and `boards` counts them.
+    board: u64 = 0
+    board_id: u32 = 0
+    boards: u32 = 0
+    board_ear: u64 = 0
+    answers: u32 = 0
+    /// Whether PipeWire is gone, whether the sources have changed since they were read, and whether the bell of the program
+    /// rang and nobody has looked yet.
+    lost: bool = false
+    changed: bool = false
+    rung: bool = false
+    sources: Vec<Found> = []
+    /// The default one of the system.
+    chosen: str = ""
+}
+
+/// The connection, for who only borrows it. `known` is the [[Known]] of it.
+@derive(Copy)
+struct Link { raw_loop: u64 = 0, context: u64 = 0, core: u64 = 0, registry: u64 = 0, known: u64 = 0 }
+
 /// The connection to PipeWire, and the list of the microphones while they come and go.
-pub linear struct Watch { priv raw: u64 }
+pub linear struct Watch { priv link: Link, priv ears: [u64; 2] }
+
+/// The two objects with the functions of a loop.
+priv fn parts(raw_loop: u64) -> Loop needs { Native } {
+    let l = Loop {}
+    let _ = Native.get_loop(mut l, raw_loop, size(std.mem.size_of<Loop>()))
+    l
+}
 
 /// `bell` is an eventfd that ends the wait of [[Microphone.next]], or -1. It is read here.
+///
+/// It waits until it knows all that there is.
 pub fn Watch.open(bell: i32 = -1) -> Watch needs { Native } fails { Error } {
-    let raw = Native.watch(bell)
-    if raw == 0 { fail Error { doing: "looking for microphones", message: "PipeWire is not running" } }
-    Watch { raw }
+    Native.init(0, 0)
+    let l = Link { raw_loop: Native.new_loop(0) }
+    if l.raw_loop != 0 {
+        let (call, data) = method(parts(l.raw_loop).control, LOOP_ENTER)
+        Native.call_loop(call, data)
+        l.context = Native.new_context(l.raw_loop, 0, size(0))
+    }
+    if l.context != 0 { l.core = Native.connect(l.context, 0, size(0)) }
+    if l.core == 0 {
+        l.close()
+        fail Error { doing: "looking for microphones", message: "PipeWire is not running" }
+    }
+    l.registry = registry_of(l.core)
+    l.known = std.hot.box_new(Known { registry: l.registry })
+    let ears = [
+        hear_core(l.core, CoreEvents { done: Native.answered_symbol().raw(), error: Native.failed_symbol().raw() }, l.known)
+        hear_registry(l.registry, RegistryEvents { appeared: Native.appeared_symbol().raw(), gone: Native.gone_symbol().raw() }, l.known)
+    ]
+    if bell >= 0 {
+        let (call, data) = method(parts(l.raw_loop).utils, LOOP_ADD_IO)
+        let _ = Native.call_add_io(call, data, bell, READABLE, false, Native.rang_symbol().raw(), l.known)
+    }
+    // The sources and the board come before the first answer, and what the board says before the second.
+    for i in 0..2 {
+        sync(l.core)
+        while l.ask({ k => k.answers.to_u64() == i && !k.lost }) && l.hear(1000) > 0 {}
+    }
+    Watch { link: l, ears }
+}
+
+/// `SPA_IO_IN`.
+priv const READABLE: u32 = 1
+
+/// Looks at what is known. `f` cannot call PipeWire, which could want to write there.
+fn Link.ask<T>(l: Link, f: |mut Known| -> T) -> T { std.hot.with_box_mut<Known, T>(l.known, f) }
+
+/// Hears what PipeWire has to say, and waits up to `millis` for it. Answers how many things it heard.
+fn Link.hear(l: Link, millis: i32) -> i32 needs { Native } {
+    let (call, data) = method(parts(l.raw_loop).control, LOOP_ITERATE)
+    Native.call_iterate(call, data, millis)
+}
+
+priv fn Link.close(l: Link) needs { Native } {
+    if l.context != 0 { Native.destroy_context(l.context) }
+    if l.raw_loop != 0 {
+        let (call, data) = method(parts(l.raw_loop).control, LOOP_LEAVE)
+        Native.call_loop(call, data)
+        Native.destroy_loop(l.raw_loop)
+    }
 }
 
 /// Whether there may be something new in [[Watch.sources]] since the last time. It does not wait. After an
 /// error, here or in [[Microphone.next]], the only thing to do is to close all and open it again.
 pub fn Watch.changed(w: Watch) -> bool needs { Native } fails { Error } {
-    let news = Native.changed(w.raw)
-    if news < 0 { fail lost("looking for microphones") }
-    news > 0
+    while !w.link.ask({ k => k.lost }) && w.link.hear(0) > 0 {}
+    if w.link.ask({ k => k.lost }) { fail lost("looking for microphones") }
+    w.link.ask { k => k.changed }
 }
 
 /// The microphones that there are, without our own.
-///
+pub fn Watch.sources(w: Watch) -> Vec<Source> {
+    w.link.ask { mut k =>
+        k.changed = false
+        let best = default_of(k.sources, k.chosen)
+        Vec.from_fn(k.sources.len()) { i => Source { name: k.sources[i].name.clone(), description: k.sources[i].description.clone(), default: best == .Some(i) } }
+    }
+}
+
 /// The default one of the system can be a filter, and then the voice would be filtered twice. So the default
 /// one is that of the system only if it is of a device, and if not the first one of a device in the order of
 /// the system.
-pub fn Watch.sources(w: Watch) -> Vec<Source> needs { Native } {
-    let out: Vec<Source> = []
+priv fn default_of(sources: [Found], chosen: str) -> Option<u64> {
     let best: Option<u64> = .None
     let highest = std.i64.MIN
-    let found = Found {}
-    while Native.source(w.raw, out.len().to_u32(), mut found) {
-        let rank = if found.chosen != 0 { std.i64.MAX } else { found.priority.to_i64() }
-        if found.device != 0 && rank > highest {
-            best = .Some(out.len())
+    for i in 0..sources.len() {
+        let rank = if sources[i].name == chosen { std.i64.MAX } else { sources[i].priority }
+        if sources[i].device && rank > highest {
+            best = .Some(i)
             highest = rank
         }
-        out.push(Source { name: text_in(found.name), description: text_in(found.description), default: false })
     }
-    if best is .Some(i) { out[i].default = true }
-    out
+    best
 }
 
 pub fn Watch.close(move w: Watch) needs { Native } {
-    let Watch { raw } = w
-    Native.unwatch(raw)
+    let Watch { link, ears } = w
+    let (board, ear) = link.ask { k => (k.board, k.board_ear) }
+    if board != 0 { Native.destroy_proxy(board) }
+    Native.destroy_proxy(link.registry)
+    link.close()
+    Native.free(ear)
+    for ear in ears { Native.free(ear) }
+    std.hot.box_drop<Known>(link.known)
 }
 
 priv fn lost(doing: str) -> Error { Error { doing: doing.clone(), message: "PipeWire closed the connection" } }
 
-/// The text of C at the start of `bytes`.
-priv fn text_in(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes[0..bytes.find_index({ b => b == 0 }) ?? 0]) }
-
-/// A microphone whose sound this program changes on its way to the others.
-pub linear struct Microphone { priv raw: u64, priv block: u64 }
-
-/// Shows the virtual microphone, with silence until [[Microphone.listen_to]]. The sound is mono at 48000 Hz,
-/// in blocks of `block` frames. It has to be closed before the [[Watch]], and used by the same thread.
-///
-/// Programs that listen to the default microphone hear this one instead while it is open, with WirePlumber 0.5
-/// or newer. With an older one they have to choose it.
-///
-/// That thread goes from now on before those of other programs until it works for 100 ms without a rest: what
-/// takes that long is better done in another one. Slow cores are not for it any more, also after that.
-///
-/// Nothing runs, and the microphone is off, while no other program listens and the user does not hear themselves.
-pub fn Microphone.open(w: Watch, block: u32) -> Microphone needs { Native } {
-    Microphone { raw: Native.open(w.raw, block), block: block.to_u64() }
+/// The default source is that one now, or none.
+fn Known.choose(mut k: Known, name: str) {
+    // The user can choose ours by hand too, and then we go on with the one that was before.
+    if name == NAME || name == k.chosen { return }
+    k.chosen = name.clone()
+    k.changed = true
 }
 
-/// Changes the source for the one with that name, and who listens only hears a moment of silence. When it goes
-/// away there is silence until it comes back. If it is not there yet, the one before goes on until it is.
-pub fn Microphone.listen_to(m: Microphone, name: str) needs { Native } { Native.listen_to(m.raw, std.bytes.of_str(name), name.len()) }
-
-/// Listens to nothing until the next [[Microphone.listen_to]]: the source is left free, and who listens to this
-/// one gets silence from this moment on. There are no more blocks.
-pub fn Microphone.leave(m: Microphone) needs { Native } { Native.leave(m.raw) }
-
-/// Whether the user hears what [[Microphone.play]] gives, where the desktop plays its sound. It wakes the microphone.
-pub fn Microphone.speak(m: Microphone, on: bool) needs { Native } { Native.speak(m.raw, on) }
-
-/// Gives the user the sound of the last block, which can be another one than what the others get. While
-/// [[Microphone.speak]] is on it goes before each [[Microphone.give]].
-pub fn Microphone.play(m: Microphone, block: [f32]) needs { Native } { Native.play(m.raw, block) }
-
-/// Puts the next block in `out`. Waits up to `millis` for it, or for ever if it is negative, and answers whether
-/// there was one. It also comes back when something else happens.
-pub fn Microphone.next(m: Microphone, mut out: Vec<f32>, millis: i32 = 1000) -> bool needs { Native } fails { Error } {
-    if out.len() != m.block { out = Vec.filled(m.block, 0.0) }
-    let n = Native.next(m.raw, mut out, millis)
-    if n < 0 { fail lost("listening to a microphone") }
-    n > 0
+/// The name in what the board says of a source, which is JSON as PipeWire writes it: `{ "name": "…" }`.
+priv fn name_in(value: u64) -> str needs { Native } {
+    let all = if value == 0 { 0 } else { Native.read_options(value) }
+    if all == 0 { return "" }
+    let name = text_at(Native.option(all, c"name")) ?? ""
+    Native.free_options(all)
+    name
 }
 
-/// Gives the other programs what the last block has become. Each block has to come back, or
-/// [[Microphone.next]] gives the same one again.
-pub fn Microphone.give(m: Microphone, block: [f32]) needs { Native } { Native.give(m.raw, block) }
-
-/// The frames in which the listener had silence because their block came back too late.
-pub fn Microphone.late(m: Microphone) -> u64 needs { Native } { Native.late(m.raw) }
-
-/// The frames that this adds to the sound, as heard by a program that takes part in each turn of the graph:
-/// all those that listen through PulseAudio, ALSA or JACK. One that does not, as `pw-record`, hears it a
-/// whole turn later, because that is how PipeWire gives it the sound of anything but the clock.
-pub fn Microphone.delay(m: Microphone) -> u32 needs { Native } { Native.delay(m.raw) }
-
-pub fn Microphone.close(move m: Microphone) needs { Native } {
-    let Microphone { raw, .. } = m
-    Native.close(raw)
+/// All these are called inside of [[Link.hear]].
+@c_fn("bloodcam_pipewire_appeared")
+pub fn appeared(state: u64, id: u32, _permissions: u32, kind: u64, _version: u32, props: u64) {
+    if props == 0 { return }
+    provide { std.Unsafe } {
+        provide { Native } {
+            let l = Link { known: state }
+            let what = text_at(kind) ?? ""
+            if what == BOARD && look_up(props, "metadata.name") == .Some("default") && l.ask({ k => k.board == 0 }) {
+                let (call, data) = method(l.ask({ k => k.registry }), REGISTRY_BIND)
+                let board = Native.call_bind(call, data, id, kind, BOARD_VERSION, size(0))
+                let ear = hear_board(board, BoardEvents { property: Native.written_symbol().raw() }, state)
+                l.ask { mut k =>
+                    k.board = board
+                    k.board_id = id
+                    k.board_ear = ear
+                    k.boards += 1
+                }
+            }
+            // The monitor of a loudspeaker is not here: it is a port of its node, which is an Audio/Sink. Those of
+            // the class Internal are parts of others, and no program shows them.
+            let class = look_up(props, "media.class") ?? ""
+            if what != NODE || !class.starts_with("Audio/Source") || class == "Audio/Source/Internal" { return }
+            let .Some(name) = look_up(props, "node.name") else { return }
+            if name == NAME { return }
+            let found: Option<Found> = .Some(Found {
+                id
+                priority: std.num.parse_i64(look_up(props, "priority.session") ?? "") ?? 0
+                device: look_up(props, "device.id").is_some()
+                description: look_up(props, "node.description") ?? name.clone()
+                name: move name
+            })
+            l.ask { mut k =>
+                if std.mem.take(mut found) is .Some(s) { k.sources.push(s) }
+                k.changed = true
+            }
+        }
+    }
 }
 
-/// Puts this thread before those of other programs as [[Microphone.open]] does, to measure what it takes there.
-/// It gets there a moment later.
-pub fn hurry() needs { Native } { Native.hurry() }
+@c_fn("bloodcam_pipewire_gone")
+pub fn gone(state: u64, id: u32) {
+    let (board, ear) = Link { known: state }.ask { mut k =>
+        let count = k.sources.len()
+        k.sources.retain { s => s.id != id }
+        if k.sources.len() != count { k.changed = true }
+        if k.board == 0 || id != k.board_id { return (0u64, 0u64) }
+        k.choose("")
+        (std.mem.take(mut k.board), std.mem.take(mut k.board_ear))
+    }
+    if board == 0 { return }
+    provide { std.Unsafe } {
+        provide { Native } {
+            unhook(ear)
+            Native.destroy_proxy(board)
+            Native.free(ear)
+        }
+    }
+}
+
+/// The subject 0 is the whole system, and any other one is a node. Without a key, all that was said of it goes away.
+@c_fn("bloodcam_pipewire_written")
+pub fn written(state: u64, subject: u32, key: u64, _kind: u64, value: u64) -> i32 {
+    provide { std.Unsafe } {
+        provide { Native } {
+            if subject == 0 && (key == 0 || text_at(key) == .Some("default.audio.source")) {
+                let name = name_in(if key == 0 { 0 } else { value })
+                Link { known: state }.ask { mut k => k.choose(name) }
+            }
+        }
+    }
+    0
+}
+
+@c_fn("bloodcam_pipewire_answered")
+pub fn answered(state: u64, id: u32, _number: i32) { if id == CORE { Link { known: state }.ask { mut k => k.answers += 1 } } }
+
+/// `EPIPE`: there is nobody at the other end.
+priv const BROKEN: i32 = -32
+
+@c_fn("bloodcam_pipewire_failed")
+pub fn failed(state: u64, id: u32, _number: i32, result: i32, _message: u64) {
+    if id == CORE && result == BROKEN { Link { known: state }.ask { mut k => k.lost = true } }
+}
+
+@c_fn("bloodcam_pipewire_rang")
+pub fn rang(state: u64, bell: i32, _mask: u32) {
+    let rings: [u64; 1] = [0]
+    provide { std.Unsafe } { provide { Native } { let _ = Native.read(bell, mut rings, size(8)) } }
+    Link { known: state }.ask { mut k => k.rung = true }
+}

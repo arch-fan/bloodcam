@@ -192,7 +192,7 @@ fn listen(places: [str], bell: i32, wishes: view std.sync.Shared<std.sync.Mutex<
 
 /// Takes the sound through the filters until the user quits. This thread goes before those of other
 /// programs, so it never waits for a lock: what is taken is looked at again with the next block.
-priv fn Ear.work(mut e: Ear, asked: std.sync.Channel<Noise>, ready: std.sync.Channel<Filter>, wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, heard: view std.sync.Shared<std.sync.Mutex<Heard>>, bells: Bells) needs { pipewire.Native, voice.Native, std.sys.Clock, std.os.EpollSys } fails { pipewire.Error } {
+priv fn Ear.work(mut e: Ear, asked: std.sync.Channel<Noise>, ready: std.sync.Channel<Filter>, wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, heard: view std.sync.Shared<std.sync.Mutex<Heard>>, bells: Bells) needs { pipewire.Native, voice.Native, std.sys.Fs, std.sys.Clock, std.os.EpollSys } fails { pipewire.Error } {
     let w = pipewire.Watch.open(bells.microphone)?
     defer w.close()
     let m = pipewire.Microphone.open(w, voice.HOP.to_u32())

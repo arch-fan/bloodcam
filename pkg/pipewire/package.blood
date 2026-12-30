@@ -1,9 +1,25 @@
 /// `pipewire`: the microphones of this computer, a virtual one with the sound of one of them, and the virtual camera.
 Package {
     name: "pipewire"
-    caps: []
+    // How fast each core is, in /sys.
+    caps: [.Fs]
     ffi: Ffi {
-        symbols: ["bloodcam_pipewire_*", "pw_*", "calloc", "free", "memcpy", "strlen", "@indirect"]
+        symbols: [
+            "bloodcam_pipewire_*"
+            "pw_*"
+            "dbus_*"
+            "calloc"
+            "free"
+            "memcpy"
+            "strlen"
+            "getpid"
+            "read"
+            "sched_getaffinity"
+            "sched_setaffinity"
+            "sched_setscheduler"
+            "setrlimit"
+            "@indirect"
+        ]
         linux: Link { c_sources: ["pipewire.c"], c_flags: ["-O2"], libs: ["pipewire-0.3", "dbus-1"] }
     }
 }

@@ -60,7 +60,7 @@ fn bench(c: Choices, steps: bool) needs { rvm.Native, pipewire.Native, voice.Nat
 }
 
 /// Runs a network as the microphone does: a hop each 10 ms, and before the threads of other programs.
-priv fn measure_voice(move v: voice.Voice, right: [f32]) needs { pipewire.Native, voice.Native, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock } {
+priv fn measure_voice(move v: voice.Voice, right: [f32]) needs { pipewire.Native, voice.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let (sound, times, off): (Vec<f32>, Vec<u64>, f32) = (babble(), [], 0.0)
     let step: u64 = 10_000_000
     pipewire.hurry()
