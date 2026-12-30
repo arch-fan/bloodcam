@@ -40,6 +40,8 @@ enum Msg {
     Microphone { index: u64 }
     Noise { to: Noise }
     Limit { to: u64 }
+    /// What the user hears of themselves.
+    Hear { to: Hear }
     /// Asks for something that takes minutes, and stops the download that goes on.
     Do { errand: Errand }
     Stop
@@ -54,6 +56,8 @@ struct Panel {
     last: Last = Last {}
     report: Report = Report {}
     heard: Heard = Heard {}
+    /// What the user hears of themselves.
+    hear: Hear = .Off
     devices: Vec<v4l2.Device> = []
     engines: Vec<rvm.Engine> = []
     /// Whether the sound comes too late, by the last [[Count]].
@@ -115,6 +119,7 @@ struct Todo {
     /// The worker has to be told of the choices.
     tell: bool = false
     freeze: Option<bool> = .None
+    hear: Option<Hear> = .None
     close: bool = false
     quit: bool = false
     /// Look again at which cameras there are.
@@ -259,6 +264,10 @@ priv fn on(mut p: Panel, move msg: Msg) {
             return
         }
         .Limit { to } => p.choices.limit = .Some(to)
+        .Hear { to } => {
+            p.hear = to
+            p.todo.hear = .Some(to)
+        }
         .Color { to } => {
             p.choices.color = .Some(to)
             p.put(.Color)
@@ -331,6 +340,14 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
     if (std.sys.Env.var("WAYLAND_DISPLAY") ?? "") == "" { fail problem("Bloodcam needs a desktop with Wayland, and this session has none. Log out, and choose one with Wayland when you log in.") }
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
+    let _ = change(wishes, bells) { mut w => w.seen = true }
+    // Who closes the window does not want to go on hearing themselves, and would not know how to end it.
+    defer {
+        let _ = change(wishes, bells) { mut w =>
+            w.seen = false
+            w.hear = .Off
+        }
+    }
     let (choices, known, lost, frozen) = std.sync.Shared.with_mutex(wishes) { mut w => (w.choices.clone(), w.version, std.mem.replace(mut w.lost, ""), w.flow() == .Frozen) }
     // What this window and the others had the last time that they told each other.
     let agreed = choices.clone()
@@ -382,7 +399,8 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
         if seen != watched {
             watched = seen
             std.sync.Shared.with_mutex(board) { mut b => b.watched = seen }
-            ring(bells.camera)
+            // Nor the microphone to say how loud it is.
+            let _ = change(wishes, bells) { mut w => w.seen = seen }
         }
         // To know when it is seen again.
         if !seen { r.invalidate(ui.app.MAIN) }
@@ -398,6 +416,7 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
             let (over, version) = std.sync.Shared.with_mutex(wishes) { mut w =>
                 p.tray = w.icon
                 p.frozen = w.frozen
+                p.hear = w.hear
                 p.last = w.last
                 (w.quit || w.open, w.version)
             }
@@ -415,7 +434,11 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
                 came = models
                 p.find_models(places)
             }
-            p.hear(std.sync.Shared.with_mutex(heard) { mut h => h.clone() }, std.sys.Clock.now())
+            let told = std.sync.Shared.with_mutex(heard) { mut h =>
+                h.looks += 1
+                h.clone()
+            }
+            p.hear(told, std.sys.Clock.now())
             let (fresh, small) = std.sync.Shared.with_mutex(board) { mut b =>
                 p.report = b.report.clone()
                 if p.devices != b.devices { p.devices = b.devices.clone() }
@@ -490,6 +513,7 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
                 p.choices = w.choices.clone()
                 p.last = w.last
                 if todo.freeze is .Some(to) { w.frozen = to }
+                if todo.hear is .Some(to) { w.hear = to }
                 if todo.quit { w.quit = true }
             }
             agreed = p.choices.clone()

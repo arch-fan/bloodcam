@@ -11,6 +11,7 @@ License:        MIT OR Apache-2.0
 URL:            https://github.com/gfx-rs/wgpu-native
 Source0:        wgpu-native-%{version}.tar.gz
 Source1:        webgpu-headers.tar.gz
+Source2:        wgpu-native.crates.patch
 Patch0:         wgpu-native.patch
 
 BuildRequires:  cargo
@@ -36,6 +37,7 @@ export CARGO_HOME=$PWD/cargo
 cargo fetch --locked
 grep -l ' _shader_module: ' "$CARGO_HOME"/registry/src/*/wgpu-core-*/src/{pipeline,device/resource}.rs |
   xargs sed -i '/ _shader_module: /d'
+patch -d "$CARGO_HOME"/registry/src/* -p1 <%{SOURCE2}
 # In place of those of the system, that say how to optimise it: that is in the patch. As in nix/native.nix.
 export RUSTFLAGS=-Cforce-unwind-tables=no
 cargo build --release --locked

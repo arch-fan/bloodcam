@@ -1,0 +1,94 @@
+/// The voice as the user sees it in the bar and as they hear it: how loud its last moments were, before and after the
+/// filter, and which of the two goes to their headphones.
+namespace bloodcam
+
+/// How many bars the longest wave has, and how many blocks are in each bar, which is then of 100 ms. Each new bar can be
+/// one more picture of the window, and that is what a wave costs.
+const BARS: u64 = 14
+priv const BLOCKS: u64 = 10
+/// How many blocks can be waited for: more than any filter is late.
+priv const WAITING: u64 = 8
+/// How many heights a bar can have, without that of silence.
+priv const HEIGHTS: f32 = 16.0
+
+/// How loud each moment was, from 0 to 1. The last one is the newest.
+@derive(Eq)
+struct Wave {
+    /// What the microphone gave, and what the others get of it.
+    raw: [f32; 14] = [0.0; 14]
+    clean: [f32; 14] = [0.0; 14]
+}
+
+/// Makes a [[Wave]] of the blocks while they go by.
+struct Meter {
+    wave: Wave = Wave {}
+    /// The last blocks of the microphone, for each one to be beside its result, which comes later.
+    before: [f32; 8] = [0.0; 8]
+    count: u64 = 0
+    /// The loudest of the bar that is being made.
+    raw: f32 = 0.0
+    clean: f32 = 0.0
+}
+
+/// Takes the [[peak]] of a block and that of what came out for it, when that is of `late` blocks before. Answers whether
+/// there is a new bar.
+fn Meter.take(mut m: Meter, raw: f32, clean: f32, late: u64) -> bool {
+    m.before[m.count % WAITING] = raw
+    let then = std.num.min(late, WAITING - 1)
+    m.raw = std.f32.max(m.raw, if m.count < then { 0.0 } else { m.before[(m.count - then) % WAITING] })
+    m.clean = std.f32.max(m.clean, clean)
+    m.count += 1
+    if m.count % BLOCKS != 0 { return false }
+    for i in 1..BARS {
+        m.wave.raw[i - 1] = m.wave.raw[i]
+        m.wave.clean[i - 1] = m.wave.clean[i]
+    }
+    m.wave.raw[BARS - 1] = height(m.raw)
+    m.wave.clean[BARS - 1] = height(m.clean)
+    m.raw = 0.0
+    m.clean = 0.0
+    true
+}
+
+/// The loudest sample.
+fn peak(block: [f32]) -> f32 {
+    let most: f32 = 0.0
+    for x in block { most = std.f32.max(most, std.f32.abs(x)) }
+    most
+}
+
+/// How high the bar of a peak is. It goes by decibels, as ears do: a quiet room is at 60 under the loudest that there can
+/// be, and a voice that is near reaches the top at 10. What is low is made lower, for a voice to stand out of its noise.
+/// It goes by steps that are hardly seen, for a quiet room to be always the same wave, which nobody has to draw again.
+priv fn height(peak: f32) -> f32 {
+    if peak <= 0.0 { return 0.0 }
+    std.f32.round(std.f32.pow(ui.clamp01((20.0 * std.f32.log10(peak) + 60.0) / 50.0), 1.5) * HEIGHTS) / HEIGHTS
+}
+
+/// What the user hears of themselves.
+@derive(Copy, Eq)
+enum Hear {
+    Off
+    /// The microphone as it is.
+    Raw
+    /// What the others get.
+    Clean
+}
+
+priv fn Hear.pick(h: Hear, raw: f32, clean: f32) -> f32 {
+    match h {
+        .Off => 0.0
+        .Raw => raw
+        .Clean => clean
+    }
+}
+
+/// Leaves in `own`, which has what the microphone gave, what the user hears of a block. It goes from what they heard `before`
+/// to what they hear `now` along the block, for it not to be a click.
+fn choose(mut own: Vec<f32>, clean: [f32], before: Hear, now: Hear) {
+    if before == .Raw && now == .Raw { return }
+    for i in 0..own.len() {
+        let part = (i + 1).to_f32() / own.len().to_f32()
+        own[i] = std.f32.lerp(before.pick(own[i], clean[i]), now.pick(own[i], clean[i]), part)
+    }
+}

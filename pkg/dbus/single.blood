@@ -19,6 +19,17 @@ pub fn Bus.claim(mut b: Bus, name: str) -> bool needs { std.sys.Net } fails { Er
     read_number(mut r)? == 1
 }
 
+/// The process that has `name`, or nothing when nobody has it any more. It is for the start, as [[Bus.claim]].
+pub fn Bus.owner(mut b: Bus, name: str) -> Option<u32> needs { std.sys.Net } {
+    let m = Message.call(BUS, "GetConnectionUnixProcessID")
+    m.add(name)
+    try {
+        let answer = b.ask(m)?
+        let r = std.bytes.Reader.new(answer.body)
+        .Some(read_number(mut r)?)
+    } catch { Error { .. } => .None }
+}
+
 /// Asks the program that has `name` to show itself. When this comes back the question is on its way, also if
 /// this program ends.
 pub fn Bus.wake(mut b: Bus, name: str) needs { std.sys.Net } fails { Error } {

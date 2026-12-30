@@ -1,0 +1,97 @@
+namespace pipewire
+
+/// `memcpy`, to see a struct as C does.
+priv extern service Look {
+    priv fn interface(@ptr mut to: [u8], from: Interface, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn core_events(@ptr mut to: [u8], from: CoreEvents, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn registry_events(@ptr mut to: [u8], from: RegistryEvents, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn board_events(@ptr mut to: [u8], from: BoardEvents, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn stream_events(@ptr mut to: [u8], from: StreamEvents, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn raw_loop(@ptr mut to: [u8], from: Loop, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn dict(@ptr mut to: [u8], from: Dict, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn buffer(@ptr mut to: [u8], from: Buffer, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn parts(@ptr mut to: [u8], from: Parts, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn part(@ptr mut to: [u8], from: Part, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn chunk(@ptr mut to: [u8], from: Chunk, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn item(@ptr mut to: [u8], from: Item, n: std.ffi.CSize) -> u64 = "memcpy"
+}
+
+/// The byte at each of `places`: all the numbers of these tests are small.
+priv fn at(bytes: [u8], places: [u64]) -> Vec<u8> { [bytes[p] for p in places] }
+
+/// The sizes and the places are those that a C compiler gives with the headers of PipeWire 1.6 and of libdbus 1.16.
+test "each struct has the size and the places that it has in C" {
+    assert [std.mem.size_of<Interface>(), std.mem.size_of<CoreEvents>(), std.mem.size_of<RegistryEvents>()] == [32, 80, 24]
+    assert [std.mem.size_of<BoardEvents>(), std.mem.size_of<StreamEvents>(), std.mem.size_of<Loop>()] == [16, 96, 32]
+    assert [std.mem.size_of<Buffer>(), std.mem.size_of<Parts>(), std.mem.size_of<Part>(), std.mem.size_of<Chunk>()] == [32, 24, 40, 16]
+    assert [std.mem.size_of<Dict>(), std.mem.size_of<Item>(), std.mem.size_of<MessagePlace>()] == [16, 16, 72]
+    let bytes: Vec<u8> = Vec.filled(96, 0)
+    provide { Look } {
+        let _ = Look.interface(mut bytes, Interface { kind: 1, version: 2, functions: 3, data: 4 }, size(32))
+        assert at(bytes, [0, 8, 16, 24]) == [1, 2, 3, 4]
+        let _ = Look.core_events(mut bytes, CoreEvents { version: 1, info: 2, done: 3, ping: 4, error: 5 }, size(80))
+        assert at(bytes, [0, 8, 16, 24, 32]) == [1, 2, 3, 4, 5]
+        let _ = Look.registry_events(mut bytes, RegistryEvents { version: 1, appeared: 2, gone: 3 }, size(24))
+        assert at(bytes, [0, 8, 16]) == [1, 2, 3]
+        let _ = Look.board_events(mut bytes, BoardEvents { version: 1, property: 2 }, size(16))
+        assert at(bytes, [0, 8]) == [1, 2]
+        let _ = Look.stream_events(mut bytes, StreamEvents { version: 1, destroy: 2, became: 3, turn: 4 }, size(96))
+        assert at(bytes, [0, 8, 16, 64]) == [1, 2, 3, 4]
+        let _ = Look.raw_loop(mut bytes, Loop { system: 1, raw: 2, control: 3, utils: 4 }, size(32))
+        assert at(bytes, [0, 8, 16, 24]) == [1, 2, 3, 4]
+        let _ = Look.dict(mut bytes, Dict { flags: 1, count: 2, items: 3 }, size(16))
+        assert at(bytes, [0, 4, 8]) == [1, 2, 3]
+        let _ = Look.buffer(mut bytes, Buffer { buffer: 1, with: 2, size: 3, requested: 4 }, size(32))
+        assert at(bytes, [0, 8, 16, 24]) == [1, 2, 3, 4]
+        let _ = Look.parts(mut bytes, Parts { metas: 1, count: 2, meta: 3, first: 4 }, size(24))
+        assert at(bytes, [0, 4, 8, 16]) == [1, 2, 3, 4]
+        let _ = Look.part(mut bytes, Part { kind: 1, flags: 2, file: 3, offset: 4, room: 5, data: 6, chunk: 7 }, size(40))
+        assert at(bytes, [0, 4, 8, 16, 20, 24, 32]) == [1, 2, 3, 4, 5, 6, 7]
+        let _ = Look.chunk(mut bytes, Chunk { offset: 1, size: 2, stride: 3, flags: 4 }, size(16))
+        assert at(bytes, [0, 4, 8, 12]) == [1, 2, 3, 4]
+        let _ = Look.item(mut bytes, Item { key: 1, value: 2 }, size(16))
+        assert at(bytes, [0, 8]) == [1, 2]
+    }
+}
+
+/// What libpipewire itself reads and writes, without a PipeWire that runs.
+test "the options of PipeWire say what they were given" {
+    provide { std.Unsafe } {
+        provide { Native } {
+            let all = options([("node.name", "one"), ("node.description", "Try \"it\" ñ")])
+            assert look_up(all, "node.description") == .Some("Try \"it\" ñ")
+            assert look_up(all, "node") == .None
+            Native.free_options(all)
+        }
+    }
+}
+
+test "an ear leaves its list, and the others stay" {
+    provide { std.Unsafe } {
+        provide { Native } {
+            // A ring of three: the list, an ear, and another one.
+            let at = [take(HOOK), take(HOOK), take(HOOK)]
+            for i in 0..3 { let _ = Native.put_item(at[i], Item { key: at[(i + 1) % 3], value: at[(i + 2) % 3] }, size(16)) }
+            unhook(at[1])
+            let (list, other) = (Item {}, Item {})
+            let _ = Native.get_item(mut list, at[0], size(16))
+            let _ = Native.get_item(mut other, at[2], size(16))
+            assert (list.key, list.value) == (at[2], at[2])
+            assert (other.key, other.value) == (at[0], at[0])
+            for ear in at { Native.free(ear) }
+        }
+    }
+}
+
+/// The kernel keeps it, and the call of the signal reads it there.
+test "the thread to make calm is the one that was said, up to the greatest number that one can have" {
+    for thread in [1i32, 4242, 0x3fffff] { assert who_is_it(when_too_long(8, thread)) == thread }
+    provide { std.Unsafe } {
+        provide { Native, Late } {
+            let now = std.os.LinuxSigaction { handler: 0, mask: [0; 16], flags: 0, pad: 0, restorer: 0 }
+            assert Native.set_signal(TOO_LONG, when_too_long(Native.calm_symbol().raw(), 0x3fffff), 0) == 0
+            assert Late.get_signal(TOO_LONG, 0, mut now) == 0
+            assert who_is_it(now) == 0x3fffff && now.handler == Native.calm_symbol().raw()
+        }
+    }
+}

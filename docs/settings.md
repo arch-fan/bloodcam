@@ -46,6 +46,8 @@ noise = "good"
 | Microphone off | Silence, if they use the default microphone | Closed |
 | Noise removal `off` | The microphone as it is | In use |
 
+**Hear yourself** uses the microphone too, also when no other program does. It ends when the window is closed.
+
 What is off stays off the next time that the program starts, so a camera never turns on by surprise. A frozen
 picture is never kept: the program starts without it, and turning the camera off ends it too.
 
@@ -69,7 +71,7 @@ The [example of the README](../README.md#settings) installs the program and writ
 
 | Command | |
 | --- | --- |
-| `bloodcam` | Opens the window, also when Bloodcam is already running |
+| `bloodcam` | Opens the window, also when Bloodcam is already running. Another version takes its place, and a call goes on with it |
 | `bloodcam --no-window` | Starts in the tray, without showing the window |
 | `bloodcam devices` | Lists the cameras with their modes, the virtual cameras, the microphones, the engines and the models |
 | `bloodcam bench` | Says whether the models give the right result on your computer, and how long they take |

@@ -1,0 +1,114 @@
+For two of the libraries that wgpu-native is made with. Both the package of Nix and that of Fedora have it. MIT or
+Apache 2.0, as they are. wgpu 31 still has both problems.
+
+- In wgpu-hal, what the CPU reads from the GPU goes in memory with a cache. wgpu asks for one that has a cache and is
+  coherent. Where there is none, as in the Intel Graphics of Meteor Lake, it took one without a cache, and there each load
+  waits for the memory: a picture of 1920x1080 took from 16 to 40 ms to be read. The one with a cache is as good, because
+  wgpu-core already tells the driver when the CPU is going to read. Where there is memory with both, nothing changes.
+- In wgpu-core, the zeros of a buffer that is read before the GPU has written it do not stay in the cache of the CPU. From
+  there they went later over what the GPU had written.
+
+--- a/wgpu-core-29.0.3/src/device/mod.rs
++++ b/wgpu-core-29.0.3/src/device/mod.rs
+@@ -250,7 +250,7 @@
+ 
+     let mapped = unsafe { core::slice::from_raw_parts_mut(mapping.ptr.as_ptr(), size as usize) };
+ 
+-    // We can't call flush_mapped_ranges in this case, so we can't drain the uninitialized ranges either
++    // Not every backend can flush in this case, so we can't drain the uninitialized ranges either
+     if !mapping.is_coherent
+         && kind == HostMap::Read
+         && !buffer.usage.contains(wgt::BufferUsages::MAP_WRITE)
+@@ -265,6 +265,11 @@
+             let fill_range =
+                 (uninitialized.start - offset) as usize..(uninitialized.end - offset) as usize;
+             mapped[fill_range].fill(0);
++            // Otherwise the zeros stay in the cache of the CPU, and can later be written over
++            // what the GPU has put there. Vulkan can flush a mapping whatever its usage is.
++            if buffer.device.backend() == wgt::Backend::Vulkan {
++                unsafe { raw_device.flush_mapped_ranges(raw_buffer, &[uninitialized]) };
++            }
+         }
+     } else {
+         for uninitialized in buffer
+--- a/wgpu-hal-29.0.3/src/vulkan/adapter.rs
++++ b/wgpu-hal-29.0.3/src/vulkan/adapter.rs
+@@ -2441,6 +2441,22 @@
+                 u
+             }
+         });
++        let valid_memory_types_with = |flags| {
++            memory_types.iter().enumerate().fold(0, |u, (i, mem)| {
++                if valid_ash_memory_types & (1 << i) != 0 && mem.property_flags.contains(flags) {
++                    u | (1 << i)
++                } else {
++                    u
++                }
++            })
++        };
++        let cached = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_CACHED;
++        let non_coherent_read_memory_types =
++            if valid_memory_types_with(cached | vk::MemoryPropertyFlags::HOST_COHERENT) == 0 {
++                valid_memory_types_with(cached)
++            } else {
++                0
++            };
+ 
+         // Note that VK_EXT_debug_utils is an instance extension (enabled at the instance
+         // level) but contains a few functions that can be loaded directly on the Device for a
+@@ -2792,6 +2808,7 @@
+             mem_allocator: Mutex::new(mem_allocator),
+             desc_allocator: Mutex::new(desc_allocator),
+             valid_ash_memory_types,
++            non_coherent_read_memory_types,
+             naga_options,
+             #[cfg(feature = "renderdoc")]
+             render_doc: Default::default(),
+--- a/wgpu-hal-29.0.3/src/vulkan/device.rs
++++ b/wgpu-hal-29.0.3/src/vulkan/device.rs
+@@ -918,15 +918,26 @@
+                 .max(self.shared.private_caps.scratch_buffer_alignment as u64);
+         }
+ 
++        requirements.memory_type_bits &= self.valid_ash_memory_types;
++        let read_types = requirements.memory_type_bits & self.non_coherent_read_memory_types;
++        let location = if location == gpu_allocator::MemoryLocation::GpuToCpu && read_types != 0 {
++            requirements.memory_type_bits = read_types;
++            // Whole atoms are invalidated, so nothing else can be in those of this buffer.
++            let atom = self.shared.private_caps.non_coherent_map_mask + 1;
++            requirements.alignment = requirements.alignment.max(atom);
++            requirements.size = requirements.size.next_multiple_of(atom);
++            // The types are already chosen.
++            gpu_allocator::MemoryLocation::Unknown
++        } else {
++            location
++        };
++
+         let allocation = self
+             .mem_allocator
+             .lock()
+             .allocate(&gpu_allocator::vulkan::AllocationCreateDesc {
+                 name,
+-                requirements: vk::MemoryRequirements {
+-                    memory_type_bits: requirements.memory_type_bits & self.valid_ash_memory_types,
+-                    ..requirements
+-                },
++                requirements,
+                 location,
+                 linear: true, // Buffers are always linear
+                 allocation_scheme: gpu_allocator::vulkan::AllocationScheme::GpuAllocatorManaged,
+--- a/wgpu-hal-29.0.3/src/vulkan/mod.rs
++++ b/wgpu-hal-29.0.3/src/vulkan/mod.rs
+@@ -522,6 +522,12 @@
+     desc_allocator:
+         Mutex<gpu_descriptor::DescriptorAllocator<vk::DescriptorPool, vk::DescriptorSet>>,
+     valid_ash_memory_types: u32,
++    /// The types for buffers that are only mapped to be read, or 0 to let the allocator choose.
++    ///
++    /// Reading memory that is not cached is tens of times slower. The allocator only looks for
++    /// coherent memory, and some GPUs, such as Intel Meteor Lake, have none that is also cached.
++    /// There this has the types that are cached and not coherent, which wgpu-core invalidates.
++    non_coherent_read_memory_types: u32,
+     naga_options: naga::back::spv::Options<'static>,
+     #[cfg(feature = "renderdoc")]
+     render_doc: crate::auxil::renderdoc::RenderDoc,

@@ -80,7 +80,7 @@ priv fn draw_bar(p: Panel, mut v: ui.View<Msg>, f: Fit, places: [ui.Rect]) {
             let s = p.state(part)
             // That it is ready is what "on" means here. The panel has the long words.
             let word = if s.tone == .Good { "On" } else { s.word }
-            let t = look.Tool { icon: part.icon(), name: part.name(), word, tone: s.tone, on: .Some(on), open: p.open == .Some(part), words: f.words }
+            let t = look.Tool { icon: part.icon(), name: part.name(), word, tone: s.tone, on: .Some(on), open: p.open == .Some(part), words: f.words, wave: p.wave(part, s.tone) }
             draw_tool(mut v, part.name(), t, places[i], .Some(Msg.Turn { part, on: !on }), .Some(Msg.Open { part: .Some(part) }))
         }
         let freeze = look.Tool { icon: .Freeze, name: if p.frozen { "Unfreeze" } else { "Freeze" }, word: if p.frozen { "Frozen" } else { "Key F" }, tone: if p.frozen { .Care } else { .Calm }, words: f.words }
@@ -88,6 +88,21 @@ priv fn draw_bar(p: Panel, mut v: ui.View<Msg>, f: Fit, places: [ui.Rect]) {
         // In one row the gear is alone at the other end, and needs no words.
         let settings = look.Tool { icon: .Settings, name: "Settings", open: p.open == .Some(.Settings), words: f.words && f.columns < TOOLS }
         draw_tool(mut v, Part.Settings.name(), settings, places[TOOLS - 1], .Some(Msg.Open { part: .Some(.Settings) }), .None)
+    }
+}
+
+/// How many bars fit after the words of [[NOISES]].
+priv const SHORT_WAVE: u64 = 11
+
+/// How loud the voice is, for the button of `part`: nothing while nobody listens, or when the button has something to say.
+/// In that of the noise what is taken out is grey, and what the others get is over it.
+fn Panel.wave(p: Panel, part: Part, tone: look.Tone) -> Vec<look.Beat> {
+    let noise = p.heard.noise
+    if p.heard.load == 0.0 || p.is_mute() { return [] }
+    match part {
+        .Microphone if tone == .Good => [look.Beat { all: x } for x in p.heard.wave.raw]
+        .Noise if tone == .Calm && noise != .Off && noise == (p.choices.noise ?? NOISE) => [look.Beat { all: p.heard.wave.raw[i], kept: p.heard.wave.clean[i] } for i in BARS - SHORT_WAVE..BARS]
+        _ => []
     }
 }
 

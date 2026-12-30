@@ -10,7 +10,7 @@
 /// two outputs of each three are a fifth smaller.
 namespace voice
 
-/// From 16 bits to 8, for numbers up to `largest`: that of [[Native]], or 127.
+/// From 16 bits to 8, for numbers up to `largest`: what the function of that name gives, or 127.
 fn Products.shrink(mut l: Products, largest: f32) {
     let (tiles, words) = (l.of.len() / 4, l.ins / 4)
     let parts: Vec<Part> = Vec.with_capacity(tiles * (3 + words))
@@ -19,7 +19,7 @@ fn Products.shrink(mut l: Products, largest: f32) {
     l.largest = largest
 }
 
-/// With `joined`, the sum of eight products fits in 16 bits: they are of four words that go together, as `add` in `dot.c` has them.
+/// With `joined`, the sum of eight products fits in 16 bits: they are of four words that go together, as [[four]] adds them.
 priv fn shrink_tile(tile: [Part], joined: bool, mut to: Vec<Part>) {
     let n = (tile.len() - 2) * 2
     let (steps, ones) = (floats(tile[0]), [0.0f32; 64])
@@ -37,7 +37,7 @@ priv fn shrink_tile(tile: [Part], joined: bool, mut to: Vec<Part>) {
     for word in 0..n / 4 {
         let of = [0u8; 256]
         for k in 0..256 {
-            // As `round` in `dot.c` leaves them.
+            // As [[round_bytes]] leaves the numbers.
             let (j, i) = (k / 4, word / 4 * 16 + word % 4 * 2 + k % 4 / 2 + k % 2 * 8)
             let w = (whole_weight(tile, i, j) * less[j]).round()
             of[k] = (w.to_i32() & 255).to_u8()
@@ -73,6 +73,191 @@ priv fn whole_weight(tile: [Part], i: u64, j: u64) -> f32 {
     let (part, at) = (2 + i / 16 * 8 + i % 8, j * 4 + i / 8 % 2 * 2)
     ((tile[part].of[at].to_u32() | (tile[part].of[at + 1].to_u32() << 8)).to_u16()).to_i16().to_f32()
 }
+
+/// The outputs of all the rows, when each comes from the same numbers, without the instruction for them.
+///
+/// The products of four words are joined in 16 bits, where they fit: see [[shrink_tile]]. So the slow half, to widen them to
+/// 32 bits, is made once for the four.
+///
+/// Each turn leaves the words ready for the next one, and the last turn, four that are not used. That is for LLVM, that finds
+/// the instruction of [[twos]] only when it does not see that the numbers are the same four again and again. It does not look
+/// at what comes from the turn before.
+///
+/// The weights of small matrices are near already. Those of large ones are brought in the loop, and not from a function of its
+/// own: Blood does not expand a function that calls one of others, and LLVM only does when both are in the same part of the
+/// program.
+@inline(never)
+fn Products.joined(l: Products, whole: Whole, mut y: [f32]) needs { Native } {
+    let (n, m, at, to) = (l.ins / 4, l.of.len() * 16, 0u64, 0u64)
+    while to < m {
+        let (tile, ahead) = (l.parts[at..at + 3 + n], l.ahead(at + 3, n))
+        let (w, r, first, b) = (tile[3..3 + n], 0u64, 0u64, to)
+        while b < y.len() {
+            let (s, all) = ([std.simd.i32x8.splat(0); 8], whole.pairs[first..first + n + 4])
+            let x = four_words(all[0..4])
+            if n > SMALL {
+                for i in 0..n / 4 {
+                    let next = ahead[i * 4..i * 4 + 4]
+                    Native.near(next[0].of[0..64], 0, 2, 1)
+                    Native.near(next[0].of[64..128], 0, 2, 1)
+                    Native.near(next[0].of[128..192], 0, 2, 1)
+                    Native.near(next[0].of[192..256], 0, 2, 1)
+                    Native.near(next[1].of[0..64], 0, 2, 1)
+                    Native.near(next[1].of[64..128], 0, 2, 1)
+                    Native.near(next[1].of[128..192], 0, 2, 1)
+                    Native.near(next[1].of[192..256], 0, 2, 1)
+                    Native.near(next[2].of[0..64], 0, 2, 1)
+                    Native.near(next[2].of[64..128], 0, 2, 1)
+                    Native.near(next[2].of[128..192], 0, 2, 1)
+                    Native.near(next[2].of[192..256], 0, 2, 1)
+                    Native.near(next[3].of[0..64], 0, 2, 1)
+                    Native.near(next[3].of[64..128], 0, 2, 1)
+                    Native.near(next[3].of[128..192], 0, 2, 1)
+                    Native.near(next[3].of[192..256], 0, 2, 1)
+                    s = with_four(s, w[i * 4..i * 4 + 4], x)
+                    x = four_words(all[i * 4 + 4..i * 4 + 8])
+                }
+            } else {
+                for i in 0..n / 4 {
+                    s = with_four(s, w[i * 4..i * 4 + 4], x)
+                    x = four_words(all[i * 4 + 4..i * 4 + 8])
+                }
+            }
+            finish(true, tile, s, (whole.scales[r], whole.lowest[r], l.least), mut y[b..b + 64])
+            r += 1
+            first += n
+            b += m
+        }
+        at += 3 + n
+        to += 64
+    }
+}
+
+/// The weights that come near while those at `at` are used. After the last ones there is nothing, and it is the same ones again.
+@inline(always)
+priv fn Products.ahead(l: Products, at: u64, words: u64) -> [Part] {
+    if at + AHEAD + words <= l.parts.len() { l.parts[at + AHEAD..at + AHEAD + words] } else { l.parts[at..at + words] }
+}
+
+/// The outputs of the quarter `q` of a tile, with the numbers of its group. As in [[Products.joined]], `words` has four more.
+@inline(never)
+fn joined_quarter(tile: [Part], q: u64, words: [u32], by: (f32, f32, f32), mut y: [f32]) {
+    let (a, b, w, x) = (std.simd.i32x8.splat(0), std.simd.i32x8.splat(0), tile[3..tile.len()], four_words(words[0..4]))
+    for i in 0..w.len() / 4 {
+        a = plus(a, four(w[i * 4..i * 4 + 4], x, q * 2))
+        b = plus(b, four(w[i * 4..i * 4 + 4], x, q * 2 + 1))
+        x = four_words(words[i * 4 + 4..i * 4 + 8])
+    }
+    last(true, tile, std.simd.i32x8.to_f32(a), by, mut y, q * 2)
+    last(true, tile, std.simd.i32x8.to_f32(b), by, mut y, q * 2 + 1)
+}
+
+/// The sums of a tile with the products of four more words.
+@inline(always)
+priv fn with_four(s: [simd<i32, 8>; 8], w: [Part], x: [simd<u32, 8>; 4]) -> [simd<i32, 8>; 8] {
+    [
+        plus(s[0], four(w, x, 0)), plus(s[1], four(w, x, 1)), plus(s[2], four(w, x, 2)), plus(s[3], four(w, x, 3)),
+        plus(s[4], four(w, x, 4)), plus(s[5], four(w, x, 5)), plus(s[6], four(w, x, 6)), plus(s[7], four(w, x, 7)),
+    ]
+}
+
+/// Each of four words again and again.
+@inline(always)
+priv fn four_words(x: [u32]) -> [simd<u32, 8>; 4] { [std.simd.u32x8.splat(x[0]), std.simd.u32x8.splat(x[1]), std.simd.u32x8.splat(x[2]), std.simd.u32x8.splat(x[3])] }
+
+/// What four words give to the vector `z` of a tile.
+///
+/// Each product is added to the ones before, and not two by two: so it takes one register less, and there are no more. LLVM puts
+/// normal additions two by two again, but not one that stops at the largest number. Here none gets there: see [[shrink_tile]].
+@inline(always)
+priv fn four(w: [Part], x: [simd<u32, 8>; 4], z: u64) -> simd<i32, 8> {
+    let s = std.simd.i16x16.wrapping_add(twos(x[0], w[0], z), twos(x[1], w[1], z))
+    s = std.simd.i16x16.sat_add(s, twos(x[2], w[2], z))
+    s = std.simd.i16x16.wrapping_add(s, twos(x[3], w[3], z))
+    std.simd.i16x16.madd(s, std.simd.i16x16.splat(1))
+}
+
+/// Each two products of 8 bits, added in 16. LLVM makes it with one instruction, VPMADDUBSW, that has this end: it stops at the
+/// largest number and at the least.
+@inline(always)
+priv fn twos(x: simd<u32, 8>, w: Part, z: u64) -> simd<i16, 16> {
+    let (bytes, all) = ([0u8; 32], [0i16; 16])
+    std.simd.u32x8.store(x, mut bytes, 0)
+    let weights = std.simd.i8x32.to_array(std.simd.i8x32.load(w.of, z * 32))
+    for i in 0..16 {
+        let sum = bytes[2 * i].to_i32() * weights[2 * i].to_i32() + bytes[2 * i + 1].to_i32() * weights[2 * i + 1].to_i32()
+        all[i] = (if sum > 32767 { 32767 } else if sum < -32768 { -32768 } else { sum }).to_i16()
+    }
+    std.simd.i16x16.load_slice(all, 0)
+}
+
+/// The rows of `x` as whole numbers in `pairs`: see [[round_bytes]].
+///
+/// What it gives goes to slices, because a `Vec` looks at each write whether its memory is its own.
+@inline(never)
+fn round_rows_bytes(x: [f32], ins: u64, largest: f32, mut pairs: [u32], mut scales: [f32], mut lowest: [f32]) {
+    let (g, at) = (0u64, 0u64)
+    while at < x.len() {
+        let (scale, least) = round_bytes(x[at..at + ins], largest, mut pairs[at / 4..at / 4 + ins / 16 * 4])
+        scales[g] = scale
+        lowest[g] = least
+        g += 1
+        at += ins
+    }
+}
+
+/// A row of numbers as whole ones, four in each word: from 0, which is the lowest of the row, to `largest`, the highest. Gives
+/// what one of the whole ones is worth, and the lowest. A word has a number, the one that is eight after it, and the next
+/// ones of both: so they are joined with the fewest instructions.
+@inline(always)
+priv fn round_bytes(x: [f32], largest: f32, mut to: [u32]) -> (f32, f32) {
+    let (high, low) = ([load(x, 0), load(x, 1)], [load(x, 0), load(x, 1)])
+    for i in 1..x.len() / 16 {
+        let c = x[i * 16..i * 16 + 16]
+        let (a, b) = (load(c, 0), load(c, 1))
+        high = [std.simd.f32x8.max(high[0], a), std.simd.f32x8.max(high[1], b)]
+        low = [std.simd.f32x8.min(low[0], a), std.simd.f32x8.min(low[1], b)]
+    }
+    let least = lowest_of(std.simd.f32x8.min(low[0], low[1]))
+    let range = -lowest_of(std.simd.f32x8.splat(0.0) - std.simd.f32x8.max(high[0], high[1])) - least
+    if range < 1.0e-30 { range = 1.0e-30 }
+    // Added to this, a number is left whole in the low bits.
+    let (from, scale, whole) = (std.simd.f32x8.splat(least), std.simd.f32x8.splat(largest / range), std.simd.f32x8.splat(12582912.0))
+    for i in 0..x.len() / 16 {
+        let c = x[i * 16..i * 16 + 16]
+        let (a, b) = (std.simd.f32x8.fma(load(c, 0) - from, scale, whole), std.simd.f32x8.fma(load(c, 1) - from, scale, whole))
+        join_bytes(bits(a), bits(b), mut to[i * 4..i * 4 + 4])
+    }
+    (range * (1.0 / largest), least)
+}
+
+@inline(always)
+priv fn lowest_of(v: simd<f32, 8>) -> f32 {
+    let all = [0.0f32; 8]
+    std.simd.f32x8.store_slice(v, mut all, 0)
+    let x = std.simd.f32x4.to_array(std.simd.f32x4.min(std.simd.f32x4.load_slice(all, 0), std.simd.f32x4.load_slice(all, 4)))
+    lower(lower(x[0], x[2]), lower(x[1], x[3]))
+}
+
+@inline(always)
+priv fn lower(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+
+/// The numbers of `a` and `b` in turns, a byte each.
+///
+/// LLVM makes PACKUSWB of it. From a loop over the sixteen, it only does in a program that is built for size.
+@inline(always)
+priv fn join_bytes(a: simd<u32, 8>, b: simd<u32, 8>, mut to: [u32]) {
+    let (halves, bytes) = ([0u8; 32], [0u8; 16])
+    std.simd.u32x8.store(join(a, b), mut halves, 0)
+    let low = std.simd.u8x16.swizzle(std.simd.u8x16.load(halves, 0), std.simd.u8x16.load(TO_LOW, 0))
+    let high = std.simd.u8x16.swizzle(std.simd.u8x16.load(halves, 16), std.simd.u8x16.load(TO_HIGH, 0))
+    std.simd.u8x16.store(low | high, mut bytes, 0)
+    std.simd.u32x4.store_slice(std.simd.u32x4.load(bytes, 0), mut to, 0)
+}
+
+/// The low byte of each 16 bits, to the low half and to the high one. From 128 on, a 0.
+priv const TO_LOW: [u8; 16] = [0, 2, 4, 6, 8, 10, 12, 14, 128, 128, 128, 128, 128, 128, 128, 128]
+priv const TO_HIGH: [u8; 16] = [128, 128, 128, 128, 128, 128, 128, 128, 0, 2, 4, 6, 8, 10, 12, 14]
 
 priv fn floats(p: Part) -> [f32; 64] {
     let x = [0.0f32; 64]

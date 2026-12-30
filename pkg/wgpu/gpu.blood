@@ -299,6 +299,9 @@ pub fn Gpu.seal(mut g: Gpu, b: Buffer) needs { Native } fails { Error } {
 }
 
 /// A buffer that the CPU writes or reads on every frame.
+///
+/// What it reads is in memory with a cache, also when the GPU shares it. Some GPUs need `packaging/wgpu-native.crates.patch` in
+/// the library for that: without it, to read a picture from an Intel Graphics (MTL) takes 40 times longer.
 pub fn Gpu.host_buffer(mut g: Gpu, bytes: u64, direction: Direction) -> HostBuffer needs { Native } fails { Error } {
     let size = (bytes + 3) / 4 * 4
     let map = if direction is .ToGpu { USAGE_MAP_WRITE } else { USAGE_MAP_READ }
@@ -351,14 +354,14 @@ pub fn Gpu.fill_from(mut g: Gpu, to: HostBuffer, from: u64, n: u64) needs { Nati
 pub fn Gpu.read(mut g: Gpu, from: HostBuffer, mut out: [u8]) needs { Native } fails { Error } {
     let at = g.map(from)?
     let n = out.len()
-    Native.get_bytes(mut out, at, size(if n < from.buffer.size { n } else { from.buffer.size }))
+    let _ = Native.get_bytes(mut out, at, size(if n < from.buffer.size { n } else { from.buffer.size }))
     g.unmap(from)
 }
 
 /// Reads as much of `from` as fits in the `n` bytes of C memory at `to`.
 pub fn Gpu.read_to(mut g: Gpu, from: HostBuffer, to: u64, n: u64) needs { Native } fails { Error } {
     let at = g.map(from)?
-    Native.read_bytes(to, at, size(if n < from.buffer.size { n } else { from.buffer.size }))
+    let _ = Native.copy(to, at, size(if n < from.buffer.size { n } else { from.buffer.size }))
     g.unmap(from)
 }
 

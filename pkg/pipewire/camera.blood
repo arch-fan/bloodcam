@@ -1,0 +1,118 @@
+/// Shows a virtual camera of the kernel to the programs that take their cameras from PipeWire, as Firefox does on
+/// Fedora, and as all those of Flatpak.
+///
+/// WirePlumber does it for every camera, but it looks at each one only when it is plugged in. A virtual camera
+/// that nobody writes to yet is no camera then, and WirePlumber never looks again. So this makes the same node that it
+/// would make, while there is none.
+namespace pipewire
+
+priv const OURS: str = "bloodcam-camera"
+
+/// A virtual camera that the programs also find in PipeWire.
+@derive(Copy)
+pub struct Camera { priv thread: u64 = 0, priv context: u64 = 0, priv state: u64 = 0, priv ears: [u64; 2] = [0; 2] }
+
+/// What the thread of PipeWire knows. Until it starts nobody else does.
+priv struct Shown {
+    core: u64
+    /// Our node, and the number of that of another one, or 0.
+    node: u64 = 0
+    other: u32 = 0
+    device: str
+    name: str
+}
+
+/// As WirePlumber writes it in its nodes.
+priv fn object_path(device: str) -> str { "v4l2:$device" }
+
+/// Shows the virtual camera at `device`, that somebody has to write to all the time until [[Camera.close]]. Without PipeWire
+/// there is nobody to show it to, and nothing fails. If it goes away later, nothing has to be done: WirePlumber goes with it,
+/// and when it comes back it sees that this is a camera.
+pub fn Camera.open(device: str, name: str) -> Camera needs { Native } {
+    Native.init(0, 0)
+    let c = Camera { thread: Native.new_thread(c"bloodcam-camera", 0) }
+    if c.thread != 0 { c.context = Native.new_context(Native.loop_of(c.thread), 0, size(0)) }
+    let core = if c.context == 0 { 0 } else { Native.connect(c.context, 0, size(0)) }
+    if core == 0 {
+        c.close()
+        return Camera {}
+    }
+    c.state = std.hot.box_new_shared(Shown { core, device: device.clone(), name: name.clone() })
+    c.ears = [
+        hear_core(core, CoreEvents { done: Native.camera_answered_symbol().raw() }, c.state)
+        hear_registry(registry_of(core), RegistryEvents { appeared: Native.camera_appeared_symbol().raw(), gone: Native.camera_gone_symbol().raw() }, c.state)
+    ]
+    sync(core)
+    let _ = Native.start_thread(c.thread)
+    c
+}
+
+pub fn Camera.close(c: Camera) needs { Native } {
+    if c.thread != 0 { Native.stop_thread(c.thread) }
+    // With the connection goes the node.
+    if c.context != 0 { Native.destroy_context(c.context) }
+    if c.thread != 0 { Native.destroy_thread(c.thread) }
+    for ear in c.ears { Native.free(ear) }
+    if c.state != 0 { std.hot.box_drop<Shown>(c.state) }
+}
+
+/// Makes our node or takes it away.
+priv fn Shown.settle(mut s: Shown) needs { Native } {
+    if s.node != 0 && s.other != 0 {
+        let (call, data) = method(s.core, CORE_DESTROY)
+        let _ = Native.call_destroy(call, data, s.node)
+        s.node = 0
+    } else if s.node == 0 && s.other == 0 {
+        let all = options([
+            ("factory.name", "api.v4l2.source")
+            ("api.v4l2.path", s.device.clone())
+            ("object.path", object_path(s.device))
+            ("node.name", OURS.clone())
+            ("node.description", s.name.clone())
+            ("media.class", "Video/Source")
+            ("media.role", "Camera")
+        ])
+        let (call, data) = method(s.core, CORE_CREATE)
+        s.node = Native.call_create(call, data, c"spa-node-factory", c"PipeWire:Interface:Node", NODE_VERSION, all, size(0))
+        Native.free_options(all)
+    }
+}
+
+/// These three are called by the thread of PipeWire, one after the other.
+@c_fn("bloodcam_pipewire_camera_appeared")
+pub fn camera_appeared(state: u64, id: u32, _permissions: u32, kind: u64, _version: u32, props: u64) {
+    provide { std.Unsafe } {
+        provide { Native } {
+            if props == 0 || text_at(kind) != .Some(NODE) || look_up(props, "media.class") != .Some("Video/Source") { return }
+            if look_up(props, "node.name") == .Some(OURS) { return }
+            let path = look_up(props, "object.path")
+            std.hot.with_box_mut<Shown, ()>(state) { mut s =>
+                if path == .Some(object_path(s.device)) {
+                    s.other = id
+                    // Before the first answer nothing is settled yet.
+                    if s.node != 0 { s.settle() }
+                }
+            }
+        }
+    }
+}
+
+@c_fn("bloodcam_pipewire_camera_gone")
+pub fn camera_gone(state: u64, id: u32) {
+    provide { std.Unsafe } {
+        provide { Native } {
+            std.hot.with_box_mut<Shown, ()>(state) { mut s =>
+                if id == s.other {
+                    s.other = 0
+                    s.settle()
+                }
+            }
+        }
+    }
+}
+
+/// All that there was is known now.
+@c_fn("bloodcam_pipewire_camera_answered")
+pub fn camera_answered(state: u64, id: u32, _number: i32) {
+    provide { std.Unsafe } { provide { Native } { if id == CORE { std.hot.with_box_mut<Shown, ()>(state) { mut s => s.settle() } } } }
+}

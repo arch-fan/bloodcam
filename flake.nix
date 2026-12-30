@@ -42,6 +42,7 @@
             inherit pkgs native;
             inherit (blood) buildBloodPackage;
           };
+          trial = import ./nix/trial.nix { inherit pkgs; };
         }
       );
 

@@ -1,21 +1,74 @@
-/// A model on the NPU. `driver.c` says why it is not all in Blood.
+/// A model on an NPU of Intel, through Level Zero and the compiler that its driver has inside. The loader of Level Zero is
+/// opened by name, so that the program also runs on computers without it.
 namespace npu
 
 /// What the driver said, and what was being done.
 @derive(Eq, Show)
 pub struct Error { pub doing: str, pub message: str }
 
-pub shareable extern service Native {
-    priv fn name(@ptr mut name: [u8], @ptr mut file: [u8]) -> u32 = "bloodcam_npu_name"
-    priv fn open(@ptr xml: [u8], xml_size: u64, @ptr weights: [u8], weights_size: u64, @ptr sizes: [u64], count: u32, ins: u32, states: u32, @ptr mut why: [u8]) -> u64 = "bloodcam_npu_open"
-    priv fn memory(npu: u64, argument: u32) -> u64 = "bloodcam_npu_memory"
-    priv fn run(npu: u64) -> i32 = "bloodcam_npu_run"
-    priv fn close(npu: u64) = "bloodcam_npu_close"
-    priv fn fill(at: u64, byte: i32, n: std.ffi.CSize) -> u64 = "memset"
+/// A model that is ready to run.
+pub struct Npu {
+    priv library: Library
+    priv context: u64 = 0
+    priv queue: u64 = 0
+    /// To prepare the model, and to run it with the states in one place and in the other.
+    priv lists: [u64; 3] = [0; 3]
+    priv model: u64 = 0
+    /// The memory of each argument: what goes in, and then what comes out.
+    priv memory: Vec<u64> = []
+    priv sizes: Vec<u64>
+    priv ins: u64
+    priv states: u64
+    /// Where it says which of the two lists is the next one. It is memory of C because who runs the model only borrows it.
+    priv turn: u64 = 0
 }
 
-/// A model that is ready to run.
-pub struct Npu { priv raw: u64, priv sizes: Vec<u64>, priv ins: u64, priv states: u64 }
+/// Level Zero, once it is open.
+priv struct Library {
+    raw: u64 = 0
+    models: Models = Models {}
+    /// Those that a frame needs, not to look for them in each one.
+    send: u64 = 0
+    wait: u64 = 0
+}
+
+/// The address of a function of Level Zero, or 0.
+priv fn Library.at(l: Library, name: std.ffi.CStr) -> u64 needs { Native } { Native.find(l.raw, name) }
+
+/// An NPU, and the driver that it is of.
+@derive(Copy)
+priv struct Device { driver: u64, raw: u64 }
+
+/// `ZE_RESULT_ERROR_UNINITIALIZED`.
+priv const NOTHING: u32 = 0x78000001
+
+/// What it answered as an error, if it is not 0.
+priv fn works(code: u32, doing: str) fails { Error } {
+    if code == 0 { return }
+    let text: std.bytes.Bytes = std.bytes.Bytes.new()
+    text.push_str("$doing: error 0x")
+    text.push_hex(code.to_u64(), 1, .Lower)
+    fail Error { doing: "using the NPU", message: std.text.from_utf8_lossy(text) }
+}
+
+/// Opens Level Zero, and the first NPU that there is.
+priv fn open_device(mut l: Library) -> Device needs { Native } fails { Error } {
+    let missing = "there is no NPU with a driver of Level Zero"
+    l.raw = Native.open_library(c"libze_loader.so.1", NOW)
+    // An old one has no way to ask only for NPUs.
+    let init = if l.raw == 0 { 0 } else { l.at(c"zeInitDrivers") }
+    if init == 0 { works(NOTHING, missing)? }
+    let (count, d) = (1u32, Device { driver: 0, raw: 0 })
+    let code = Native.init_drivers(init, mut count, mut d.driver, DriverKinds {})
+    works(if code != 0 || count == 0 { NOTHING } else { 0 }, missing)?
+    works(Native.get_device(l.at(c"zeDeviceGet"), d.driver, mut count, mut d.raw), missing)?
+    let table = 0u64
+    works(Native.extension(l.at(c"zeDriverGetExtensionFunctionAddress"), d.driver, c"ZE_extension_graph", mut table), "the driver cannot run models")?
+    let _ = Native.get_models(mut l.models, table, size(std.mem.size_of<Models>()))
+    d
+}
+
+priv fn size(n: u64) -> std.ffi.CSize { std.ffi.CSize.from_u64(n) }
 
 /// The text of C at the start of `bytes`.
 priv fn text_in(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes[0..bytes.find_index({ b => b == 0 }) ?? 0]) }
@@ -24,29 +77,106 @@ priv fn text_in(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes[0..bytes.fi
 pub struct Info { pub name: str, pub driver: str }
 
 /// The NPU that can be used, if there is one. No processor has two.
+///
+/// The name of the file of its driver has the version. What the driver says is the day on which somebody built it, and Nix
+/// makes that one always the same.
 pub fn find() -> Option<Info> needs { Native } {
-    let (name, file): (Vec<u8>, Vec<u8>) = (Vec.filled(256, 0), Vec.filled(256, 0))
-    if Native.name(mut name, mut file) == 0 { .None } else { .Some(Info { name: text_in(name), driver: text_in(file) }) }
+    let l = Library {}
+    let d = open_device(mut l) catch { Error { .. } => return .None }
+    let about = DeviceProperties {}
+    if Native.device_properties(l.at(c"zeDeviceGetProperties"), d.raw, mut about) != 0 { return .None }
+    // `realpath` wants `PATH_MAX`.
+    let (where, path): (Place, Vec<u8>) = (Place {}, Vec.filled(4096, 0))
+    let known = Native.look_up(l.models.create, mut where) != 0 && Native.real_path(where.file, mut path) != 0
+    let parts = (if known { text_in(path) } else { "" }).split("/")
+    .Some(Info { name: text_in(about.name), driver: parts[parts.len() - 1].clone() })
 }
 
 /// Compiles the model of OpenVINO that `xml` and `weights` are. `sizes` are the bytes of each argument:
 /// first the `ins` that go in, and then those that come out. The last `states` of each are the same
 /// ones: what comes out of a run goes in the next one, without a copy.
 pub fn Npu.open(xml: str, weights: [u8], sizes: [u64], ins: u64, states: u64) -> Npu needs { Native } fails { Error } {
-    let why: Vec<u8> = Vec.filled(256, 0)
-    let text = std.bytes.of_str(xml)
-    let raw = Native.open(text, text.len(), weights, weights.len(), sizes, sizes.len().to_u32(), ins.to_u32(), states.to_u32(), mut why)
-    if raw == 0 { fail Error { doing: "using the NPU", message: text_in(why) } }
-    Npu { raw, sizes: sizes.to_vec(), ins, states }
+    let n = Npu { library: Library {}, sizes: sizes.to_vec(), ins, states }
+    errdefer n.close()
+    let d = open_device(mut n.library)?
+    let l = n.library
+    works(Native.create_context(l.at(c"zeContextCreate"), d.driver, PlainDesc { kind: CONTEXT }, mut n.context), "opening the NPU")?
+    let info = DeviceInfo {}
+    works(Native.device_info(l.models.device, d.raw, mut info), "opening the NPU")?
+    n.model = compile(n, d, info.compiler, std.bytes.of_str(xml), weights)?
+    let take = l.at(c"zeMemAllocHost")
+    for bytes in sizes {
+        let at = 0u64
+        works(Native.take_memory(take, n.context, PlainDesc { kind: HOST_MEMORY }, size(bytes), size(4096), mut at), "asking for memory of the NPU")?
+        n.memory.push(at)
+        let _ = Native.fill(at, 0, size(bytes))
+    }
+    works(Native.create_queue(l.at(c"zeCommandQueueCreate"), n.context, d.raw, QueueDesc {}, mut n.queue), "opening the NPU")?
+    n.library.send = l.at(c"zeCommandQueueExecuteCommandLists")
+    n.library.wait = l.at(c"zeCommandQueueSynchronize")
+    for i in 0..3 {
+        works(Native.create_list(l.at(c"zeCommandListCreate"), n.context, d.raw, ListDesc {}, mut n.lists[i]), "opening the NPU")?
+        if i == 0 {
+            works(Native.prepare(l.models.prepare, n.lists[i], n.model, 0, 0, 0), "preparing the model")?
+        } else {
+            for argument in 0..sizes.len() {
+                let from = if i == 1 { argument } else { swapped(argument, sizes.len(), ins, states) }
+                works(Native.set_argument(l.models.set, n.model, argument.to_u32(), n.memory[from]), "giving memory to the model")?
+            }
+            works(Native.execute(l.models.execute, n.lists[i], n.model, 0, 0, 0, 0), "preparing the model")?
+        }
+        works(Native.end(l.at(c"zeCommandListClose"), n.lists[i]), "preparing the model")?
+    }
+    works(n.run_list(0), "preparing the model")?
+    n.turn = Native.calloc(size(1), size(8))
+    n
+}
+
+/// The argument whose memory the argument `i` of `count` has in every second run: the states that go in and those that come
+/// out change places.
+priv fn swapped(i: u64, count: u64, ins: u64, states: u64) -> u64 {
+    if i < ins && i + states >= ins { i + count - ins } else if i + states >= count { i + ins - count } else { i }
+}
+
+/// What the driver compiles goes in one piece: the version of the compiler, the number of parts, and each part after its size.
+priv fn compile(n: Npu, d: Device, version: u32, xml: [u8], weights: [u8]) -> u64 needs { Native } fails { Error } {
+    let head: std.bytes.Bytes = std.bytes.Bytes.new()
+    head.push_u32_le(version)
+    head.push_u32_le(2)
+    head.push_u64_le(xml.len())
+    let between: std.bytes.Bytes = std.bytes.Bytes.new()
+    between.push_u64_le(weights.len())
+    let all = 24 + xml.len() + weights.len()
+    let whole = Native.malloc(size(all))
+    if whole == 0 { fail Error { doing: "using the NPU", message: "there is no memory for the model" } }
+    defer Native.free(whole)
+    let to = whole
+    for part in [head.view_of(), xml, between.view_of(), weights] {
+        let _ = Native.put(to, part, size(part.len()))
+        to += part.len()
+    }
+    let model = 0u64
+    let desc = ModelDesc { size: all, model: whole, flags: std.ffi.CStr.as_ptr(c"--config PERFORMANCE_HINT=\"LATENCY\"") }
+    works(Native.create_model(n.library.models.create, n.context, d.raw, desc, mut model), "compiling the model for the NPU")?
+    model
+}
+
+/// Runs one of the lists, and waits for it.
+priv fn Npu.run_list(n: Npu, i: u64) -> u32 needs { Native } {
+    let code = Native.send(n.library.send, n.queue, 1, Handle { raw: n.lists[i] }, 0)
+    if code != 0 { code } else { Native.wait(n.library.wait, n.queue, std.u64.MAX) }
 }
 
 /// Where the argument `i` is in memory, and how many bytes it has.
-pub fn Npu.memory(n: Npu, i: u64) -> (u64, u64) needs { Native } { (Native.memory(n.raw, i.to_u32()), n.sizes[i]) }
+pub fn Npu.memory(n: Npu, i: u64) -> (u64, u64) { (n.memory[i], n.sizes[i]) }
 
 /// Runs the model, and waits for it.
 pub fn Npu.run(n: Npu) needs { Native } fails { Error } {
-    let code = Native.run(n.raw)
-    if code != 0 { fail Error { doing: "running the model on the NPU", message: "error $code" } }
+    let turn = Handle { raw: 0 }
+    let _ = Native.get_word(mut turn, n.turn, size(8))
+    let code = n.run_list(1 + turn.raw)
+    let _ = Native.put_word(n.turn, Handle { raw: 1 - turn.raw }, size(8))
+    if code != 0 { fail Error { doing: "running the model on the NPU", message: "error ${code.to_i32()}" } }
 }
 
 /// Makes the states zero, as they are before the first run.
@@ -54,9 +184,18 @@ pub fn Npu.forget(n: Npu) needs { Native } {
     for end in [n.ins, n.sizes.len()] {
         for i in end - n.states..end {
             let (at, bytes) = n.memory(i)
-            let _ = Native.fill(at, 0, std.ffi.CSize.from_u64(bytes))
+            let _ = Native.fill(at, 0, size(bytes))
         }
     }
 }
 
-pub fn Npu.close(n: Npu) needs { Native } { Native.close(n.raw) }
+pub fn Npu.close(n: Npu) needs { Native } {
+    let l = n.library
+    for list in n.lists { if list != 0 { let _ = Native.end(l.at(c"zeCommandListDestroy"), list) } }
+    if n.model != 0 { let _ = Native.end(l.models.destroy, n.model) }
+    for at in n.memory { let _ = Native.free_memory(l.at(c"zeMemFree"), n.context, at) }
+    if n.queue != 0 { let _ = Native.end(l.at(c"zeCommandQueueDestroy"), n.queue) }
+    if n.context != 0 { let _ = Native.end(l.at(c"zeContextDestroy"), n.context) }
+    if l.raw != 0 { let _ = Native.close_library(l.raw) }
+    Native.free(n.turn)
+}

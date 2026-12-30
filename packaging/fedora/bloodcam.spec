@@ -35,7 +35,6 @@ BuildRequires:  pkgconfig(dbus-1)
 BuildRequires:  pkgconfig(fontconfig)
 BuildRequires:  pkgconfig(freetype2)
 BuildRequires:  pkgconfig(harfbuzz)
-BuildRequires:  pkgconfig(level-zero)
 BuildRequires:  pkgconfig(libpipewire-0.3)
 BuildRequires:  pkgconfig(wayland-client)
 # pkg/ui leaves out all of the window without the headers of X11, although only Wayland is used.
@@ -84,7 +83,7 @@ sed -i "s/@VERSION@/%{version}/; s/@DATE@/$(date -u +%%F)/" source/packaging/fed
 export HOME=$PWD
 mkdir -p cc/bin
 cat >cc/clang.cfg <<END
-$(pkg-config --cflags-only-I freetype2 harfbuzz dbus-1 libpipewire-0.3 | tr ' ' '\n' | sed -n 's/^-I/-isystem /p')
+$(pkg-config --cflags-only-I freetype2 harfbuzz dbus-1 | tr ' ' '\n' | sed -n 's/^-I/-isystem /p')
 -DUI_LINUX_HAS_WGPU=1
 -Wno-unused-command-line-argument
 END

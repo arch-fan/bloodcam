@@ -6,6 +6,6 @@ Package {
     caps: [.Fs]
     ffi: Ffi {
         symbols: ["wgpu*", "bloodcam_wgpu_*", "malloc", "free", "memcpy"]
-        linux: Link { c_sources: ["stream.c"], c_flags: ["-O2"], libs: ["wgpu_native"] }
+        linux: Link { libs: ["wgpu_native"] }
     }
 }

@@ -10,13 +10,14 @@ let
       RUSTFLAGS = "-Cforce-unwind-tables=no";
     };
     stripAllList = [ "lib" ];
-    # What packaging/wgpu-native.spec takes out, and why.
+    # What packaging/wgpu-native.spec changes in the libraries that it is made with, and why.
     postPatch = (old.postPatch or "") + ''
       grep -l ' _shader_module: ' "$cargoDepsCopy"/*/wgpu-core-*/src/{pipeline,device/resource}.rs |
         xargs sed -i '/ _shader_module: /d'
+      patch -d "$cargoDepsCopy"/source-registry-0 -p1 <${../packaging/wgpu-native.crates.patch}
     '';
   });
-  # What pkg/ui, pkg/wgpu, pkg/npu and pkg/pipewire compile and link against.
+  # What pkg/ui and pkg/wgpu compile and link against, and the library of pkg/pipewire.
   libs = with pkgs; [
     wgpu-native
     wayland
@@ -27,7 +28,6 @@ let
     fontconfig
     freetype
     dbus
-    level-zero
     pipewire
   ];
   # The models, from the table of the program: for each file, its checksum and its address.
@@ -55,12 +55,19 @@ let
       )
     else
       lib.nameValuePair file source;
-  headers = map lib.getDev (libs ++ [ pkgs.stdenv.cc.libc ]);
+  # No C reads those of PipeWire.
+  headers = map lib.getDev (lib.remove pkgs.pipewire libs ++ [ pkgs.stdenv.cc.libc ]);
   links = lib.concatMapStringsSep " " (p: "-L${lib.getLib p}/lib") libs;
 in
 rec {
   # wgpu-native opens the Vulkan loader by name, and pkg/npu that of Level Zero.
-  libraries = lib.makeLibraryPath (libs ++ [ pkgs.vulkan-loader ]);
+  libraries = lib.makeLibraryPath (
+    libs
+    ++ [
+      pkgs.vulkan-loader
+      pkgs.level-zero
+    ]
+  );
 
   # Blood lets the C of a package of others read only the headers of /usr/include, which NixOS
   # does not have, and of the folder of the compiler. So this compiler has them in its own
@@ -81,8 +88,6 @@ rec {
     -isystem $out/include/freetype2
     -isystem $out/include/harfbuzz
     -isystem $out/include/dbus-1.0
-    -isystem $out/include/pipewire-0.3
-    -isystem $out/include/spa-0.2
     -DUI_LINUX_HAS_WGPU=1
     -Wno-unused-command-line-argument
     ${links}

@@ -1,0 +1,299 @@
+/// The part of libpipewire that this package uses, and libc.
+///
+/// Most of the interface of libpipewire is macros, which look for a function in the table of an object and call it by its
+/// address: [[method]] does that here. The structs are those of its headers, and the tests have the sizes and the places that
+/// a C compiler gives them. Pointers inside of them are plain addresses.
+namespace pipewire
+
+/// `spa_interface`, which every object starts with: the table of its functions, and what they want as their first argument.
+@derive(Copy) @repr(C)
+priv struct Interface { kind: u64 = 0, version: u32 = 0, functions: u64 = 0, data: u64 = 0 }
+
+/// The places of the functions in the tables of a `pw_core`, a `pw_registry`, a `pw_metadata`, and the two of a `pw_loop`.
+priv const CORE_LISTEN: u64 = 8
+priv const CORE_SYNC: u64 = 24
+priv const CORE_REGISTRY: u64 = 48
+priv const CORE_CREATE: u64 = 56
+priv const CORE_DESTROY: u64 = 64
+priv const REGISTRY_LISTEN: u64 = 8
+priv const REGISTRY_BIND: u64 = 16
+priv const BOARD_LISTEN: u64 = 8
+priv const BOARD_SET: u64 = 16
+priv const LOOP_ENTER: u64 = 24
+priv const LOOP_LEAVE: u64 = 32
+priv const LOOP_ITERATE: u64 = 40
+priv const LOOP_ADD_IO: u64 = 8
+priv const LOOP_REMOVE: u64 = 80
+
+/// The start of `pw_loop`, which is all of it before PipeWire 1.2: `control` and `utils` are the objects with those two.
+@derive(Copy) @repr(C)
+priv struct Loop { system: u64 = 0, raw: u64 = 0, control: u64 = 0, utils: u64 = 0 }
+
+/// The bytes of a `spa_hook`, where PipeWire writes who listens. In an ear the table of what it calls comes behind it.
+priv const HOOK: u64 = 48
+
+/// `pw_core_events`.
+@repr(C)
+priv struct CoreEvents { version: u32 = 1, info: u64 = 0, done: u64 = 0, ping: u64 = 0, error: u64 = 0, rest: [u64; 5] = [0; 5] }
+
+/// `pw_registry_events`.
+@derive(Copy) @repr(C)
+priv struct RegistryEvents { version: u32 = 0, appeared: u64 = 0, gone: u64 = 0 }
+
+/// `pw_metadata_events`.
+@derive(Copy) @repr(C)
+priv struct BoardEvents { version: u32 = 0, property: u64 = 0 }
+
+/// `pw_stream_events`. `turn` is its `process`.
+@repr(C)
+priv struct StreamEvents { version: u32 = 2, destroy: u64 = 0, became: u64 = 0, more: [u64; 5] = [0; 5], turn: u64 = 0, rest: [u64; 3] = [0; 3] }
+
+/// `spa_dict` and one of its items.
+@derive(Copy) @repr(C)
+priv struct Dict { flags: u32 = 0, count: u32 = 0, items: u64 = 0 }
+
+@derive(Copy) @repr(C)
+priv struct Item { key: u64 = 0, value: u64 = 0 }
+
+/// `DBusMessageIter`, which only libdbus reads.
+@repr(C)
+priv struct MessagePlace { private: [u64; 9] = [0; 9] }
+
+/// The number of the core among the objects, which is also who answers a `sync`.
+priv const CORE: u32 = 0
+/// The number of no object.
+priv const NONE: u32 = 0xffffffff
+priv const REGISTRY_VERSION: u32 = 3
+priv const NODE_VERSION: u32 = 3
+priv const BOARD_VERSION: u32 = 3
+priv const NODE: str = "PipeWire:Interface:Node"
+priv const BOARD: str = "PipeWire:Interface:Metadata"
+
+/// libpipewire, libdbus and libc. What the realtime thread calls is in [[Realtime]].
+pub shareable extern service Native {
+    priv fn process() -> i32 = "getpid"
+    priv fn thread() -> i32 = "gettid"
+    priv fn new_bell(rings: u32, flags: i32) -> i32 = "eventfd"
+    priv fn set_signal(signal: i32, new: std.os.LinuxSigaction, before: u64) -> i32 = "sigaction"
+    priv fn read(file: i32, @ptr mut to: [u64], n: std.ffi.CSize) -> std.ffi.CSsize = "read"
+    priv fn get_cores(thread: i32, n: std.ffi.CSize, @ptr mut cores: [u64]) -> i32 = "sched_getaffinity"
+    priv fn set_cores(thread: i32, n: std.ffi.CSize, @ptr cores: [u64]) -> i32 = "sched_setaffinity"
+    priv fn set_order(thread: i32, order: i32, @ptr priority: [i32]) -> i32 = "sched_setscheduler"
+    priv fn set_limit(what: i32, @ptr soft_and_hard: [u64]) -> i32 = "setrlimit"
+    priv fn calloc(count: std.ffi.CSize, each: std.ffi.CSize) -> u64 = "calloc"
+    priv fn free(at: u64) = "free"
+    priv fn length(text: u64) -> std.ffi.CSize = "strlen"
+    priv fn get_bytes(@ptr mut to: [u8], from: u64, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn get_interface(mut to: Interface, from: u64, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn get_loop(mut to: Loop, from: u64, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn get_dict(mut to: Dict, from: u64, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn get_item(mut to: Item, from: u64, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn put_core_events(to: u64, from: CoreEvents, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn put_registry_events(to: u64, from: RegistryEvents, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn put_board_events(to: u64, from: BoardEvents, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn put_stream_events(to: u64, from: StreamEvents, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn put_item(to: u64, from: Item, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn put_numbers(to: u64, @ptr from: [u32], n: std.ffi.CSize) -> u64 = "memcpy"
+
+    priv fn init(count: u64, arguments: u64) = "pw_init"
+    priv fn new_loop(options: u64) -> u64 = "pw_loop_new"
+    priv fn destroy_loop(on: u64) = "pw_loop_destroy"
+    priv fn new_thread(name: std.ffi.CStr, options: u64) -> u64 = "pw_thread_loop_new"
+    priv fn loop_of(thread: u64) -> u64 = "pw_thread_loop_get_loop"
+    priv fn start_thread(thread: u64) -> i32 = "pw_thread_loop_start"
+    priv fn stop_thread(thread: u64) = "pw_thread_loop_stop"
+    priv fn destroy_thread(thread: u64) = "pw_thread_loop_destroy"
+    priv fn new_context(on: u64, options: u64, more: std.ffi.CSize) -> u64 = "pw_context_new"
+    priv fn destroy_context(context: u64) = "pw_context_destroy"
+    priv fn connect(context: u64, options: u64, more: std.ffi.CSize) -> u64 = "pw_context_connect"
+    priv fn destroy_proxy(object: u64) = "pw_proxy_destroy"
+    priv fn new_options(items: Dict) -> u64 = "pw_properties_new_dict"
+    priv fn read_options(text: u64) -> u64 = "pw_properties_new_string"
+    priv fn option(options: u64, key: std.ffi.CStr) -> u64 = "pw_properties_get"
+    priv fn set_option(options: u64, key: std.ffi.CStr, value: std.ffi.CStr) -> i32 = "pw_properties_set"
+    priv fn free_options(options: u64) = "pw_properties_free"
+    priv fn new_stream(core: u64, name: std.ffi.CStr, options: u64) -> u64 = "pw_stream_new"
+    priv fn destroy_stream(stream: u64) = "pw_stream_destroy"
+    priv fn listen_stream(stream: u64, hook: u64, events: u64, with: u64) = "pw_stream_add_listener"
+    priv fn connect_stream(stream: u64, direction: i32, target: u32, flags: u32, formats: u64, count: u32) -> i32 = "pw_stream_connect"
+    priv fn set_stream_options(stream: u64, dict: u64) -> i32 = "pw_stream_update_properties"
+    priv fn node_of(stream: u64) -> u32 = "pw_stream_get_node_id"
+
+    priv fn bus(kind: i32, error: u64) -> u64 = "dbus_bus_get"
+    priv fn own_bus(kind: i32, error: u64) -> u64 = "dbus_bus_get_private"
+    priv fn end_with_bus(bus: u64, on: u32) = "dbus_connection_set_exit_on_disconnect"
+    priv fn close_bus(bus: u64) = "dbus_connection_close"
+    priv fn free_bus(bus: u64) = "dbus_connection_unref"
+    priv fn new_call(name: std.ffi.CStr, path: std.ffi.CStr, interface: std.ffi.CStr, member: std.ffi.CStr) -> u64 = "dbus_message_new_method_call"
+    priv fn start_arguments(message: u64, mut at: MessagePlace) = "dbus_message_iter_init_append"
+    priv fn add_long(mut at: MessagePlace, kind: i32, @ptr value: [u64]) -> u32 = "dbus_message_iter_append_basic"
+    priv fn add_number(mut at: MessagePlace, kind: i32, @ptr value: [u32]) -> u32 = "dbus_message_iter_append_basic"
+    priv fn want_no_reply(message: u64, on: u32) = "dbus_message_set_no_reply"
+    priv fn send(bus: u64, message: u64, number: u64) -> u32 = "dbus_connection_send"
+    priv fn flush(bus: u64) = "dbus_connection_flush"
+    priv fn free_message(message: u64) = "dbus_message_unref"
+
+    @indirect
+    priv fn call_listen(call: u64, data: u64, hook: u64, events: u64, with: u64) -> i32
+    @indirect
+    priv fn call_sync(call: u64, data: u64, id: u32, number: i32) -> i32
+    @indirect
+    priv fn call_registry(call: u64, data: u64, version: u32, more: std.ffi.CSize) -> u64
+    @indirect
+    priv fn call_create(call: u64, data: u64, factory: std.ffi.CStr, kind: std.ffi.CStr, version: u32, options: u64, more: std.ffi.CSize) -> u64
+    @indirect
+    priv fn call_destroy(call: u64, data: u64, object: u64) -> i32
+    @indirect
+    priv fn call_bind(call: u64, data: u64, id: u32, kind: u64, version: u32, more: std.ffi.CSize) -> u64
+    @indirect
+    priv fn call_set(call: u64, data: u64, subject: u32, key: std.ffi.CStr, kind: std.ffi.CStr, value: std.ffi.CStr) -> i32
+    @indirect
+    priv fn call_loop(call: u64, data: u64)
+    @indirect
+    priv fn call_iterate(call: u64, data: u64, millis: i32) -> i32
+    @indirect
+    priv fn call_add_io(call: u64, data: u64, file: i32, mask: u32, close: bool, rang: u64, with: u64) -> u64
+    @indirect
+    priv fn call_remove(call: u64, data: u64, source: u64)
+
+    @c_symbol("bloodcam_pipewire_camera_appeared")
+    priv fn camera_appeared_symbol() -> std.ffi.CFn<fn(u64, u32, u32, u64, u32, u64) -> ()>
+    @c_symbol("bloodcam_pipewire_camera_gone")
+    priv fn camera_gone_symbol() -> std.ffi.CFn<fn(u64, u32) -> ()>
+    @c_symbol("bloodcam_pipewire_camera_answered")
+    priv fn camera_answered_symbol() -> std.ffi.CFn<fn(u64, u32, i32) -> ()>
+    @c_symbol("bloodcam_pipewire_appeared")
+    priv fn appeared_symbol() -> std.ffi.CFn<fn(u64, u32, u32, u64, u32, u64) -> ()>
+    @c_symbol("bloodcam_pipewire_gone")
+    priv fn gone_symbol() -> std.ffi.CFn<fn(u64, u32) -> ()>
+    @c_symbol("bloodcam_pipewire_answered")
+    priv fn answered_symbol() -> std.ffi.CFn<fn(u64, u32, i32) -> ()>
+    @c_symbol("bloodcam_pipewire_failed")
+    priv fn failed_symbol() -> std.ffi.CFn<fn(u64, u32, i32, i32, u64) -> ()>
+    @c_symbol("bloodcam_pipewire_written")
+    priv fn written_symbol() -> std.ffi.CFn<fn(u64, u32, u64, u64, u64) -> i32>
+    @c_symbol("bloodcam_pipewire_rang")
+    priv fn rang_symbol() -> std.ffi.CFn<fn(u64, i32, u32) -> ()>
+    @c_symbol("bloodcam_pipewire_capture_became")
+    priv fn capture_became_symbol() -> std.ffi.CFn<fn(u64, i32, i32, u64) -> ()>
+    @c_symbol("bloodcam_pipewire_source_became")
+    priv fn source_became_symbol() -> std.ffi.CFn<fn(u64, i32, i32, u64) -> ()>
+    @c_symbol("bloodcam_pipewire_speaker_became")
+    priv fn speaker_became_symbol() -> std.ffi.CFn<fn(u64, i32, i32, u64) -> ()>
+    @c_symbol("bloodcam_pipewire_capture_turn")
+    priv fn capture_turn_symbol() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("bloodcam_pipewire_source_turn")
+    priv fn source_turn_symbol() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("bloodcam_pipewire_silence_turn")
+    priv fn silence_turn_symbol() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("bloodcam_pipewire_speaker_turn")
+    priv fn speaker_turn_symbol() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("bloodcam_pipewire_is_whole")
+    priv fn is_whole_symbol() -> std.ffi.CFn<fn(u64, i32, u32) -> ()>
+    @c_symbol("bloodcam_pipewire_calm")
+    priv fn calm_symbol() -> std.ffi.CFn<fn(i32) -> ()>
+}
+
+priv fn size(n: u64) -> std.ffi.CSize { std.ffi.CSize.from_u64(n) }
+
+/// `n` bytes of C, all zero. They do not move until they are freed.
+priv fn take(n: u64) -> u64 needs { Native } { Native.calloc(size(1), size(n)) }
+
+/// The function at `place` of the table of `object`, and its first argument.
+priv fn method(object: u64, place: u64) -> (u64, u64) needs { Native } {
+    let (i, call) = (Interface {}, Item {})
+    let _ = Native.get_interface(mut i, object, size(std.mem.size_of<Interface>()))
+    let _ = Native.get_item(mut call, i.functions + place, size(8))
+    (call.key, i.data)
+}
+
+/// The text of C at `at`, or none if it is 0.
+priv fn text_at(at: u64) -> Option<str> needs { Native } {
+    if at == 0 { return .None }
+    let n = Native.length(at)
+    let bytes: Vec<u8> = Vec.filled(n.to_u64(), 0)
+    let _ = Native.get_bytes(mut bytes, at, n)
+    .Some(std.text.from_utf8_lossy(bytes))
+}
+
+/// What the `spa_dict` at `dict` says of `key`.
+priv fn look_up(dict: u64, key: str) -> Option<str> needs { Native } {
+    let d = Dict {}
+    let _ = Native.get_dict(mut d, dict, size(std.mem.size_of<Dict>()))
+    for i in 0..d.count.to_u64() {
+        let item = Item {}
+        let _ = Native.get_item(mut item, d.items + i * std.mem.size_of<Item>(), size(std.mem.size_of<Item>()))
+        if text_at(item.key) == .Some(key.clone()) { return text_at(item.value) }
+    }
+    .None
+}
+
+/// Options for PipeWire, which frees them if it takes them. A text with a zero inside cannot be one.
+priv fn options(all: [(str, str)]) -> u64 needs { Native } {
+    let to = Native.new_options(Dict {})
+    provide { std.mem.Arena } {
+        for (key, value) in all {
+            let (k, v) = (std.ffi.CStr.from_str(key) catch { std.Malformed { .. } => continue }, std.ffi.CStr.from_str(value) catch { std.Malformed { .. } => continue })
+            let _ = Native.set_option(to, k, v)
+        }
+    }
+    to
+}
+
+/// An ear for what the core at `core` says, which gives `with` to what it calls. It has to stay until the core is gone.
+priv fn hear_core(core: u64, events: CoreEvents, with: u64) -> u64 needs { Native } {
+    let ear = take(HOOK + std.mem.size_of<CoreEvents>())
+    let _ = Native.put_core_events(ear + HOOK, events, size(std.mem.size_of<CoreEvents>()))
+    listen(core, CORE_LISTEN, ear, with)
+    ear
+}
+
+/// The same for the objects that come and go.
+priv fn hear_registry(registry: u64, events: RegistryEvents, with: u64) -> u64 needs { Native } {
+    let ear = take(HOOK + std.mem.size_of<RegistryEvents>())
+    let _ = Native.put_registry_events(ear + HOOK, events, size(std.mem.size_of<RegistryEvents>()))
+    listen(registry, REGISTRY_LISTEN, ear, with)
+    ear
+}
+
+/// The same for what is written on the board.
+priv fn hear_board(board: u64, events: BoardEvents, with: u64) -> u64 needs { Native } {
+    let ear = take(HOOK + std.mem.size_of<BoardEvents>())
+    let _ = Native.put_board_events(ear + HOOK, events, size(std.mem.size_of<BoardEvents>()))
+    listen(board, BOARD_LISTEN, ear, with)
+    ear
+}
+
+/// The same for a stream. It has to stay until the stream is gone.
+priv fn hear_stream(stream: u64, events: StreamEvents, with: u64) -> u64 needs { Native } {
+    let ear = take(HOOK + std.mem.size_of<StreamEvents>())
+    let _ = Native.put_stream_events(ear + HOOK, events, size(std.mem.size_of<StreamEvents>()))
+    Native.listen_stream(stream, ear, ear + HOOK, with)
+    ear
+}
+
+/// Hears nothing more, as `spa_hook_remove`: takes the ear out of the list of its object, where each one starts with the
+/// addresses of the next one and of the one before.
+priv fn unhook(ear: u64) needs { Native } {
+    let it = Item {}
+    let _ = Native.get_item(mut it, ear, size(std.mem.size_of<Item>()))
+    let (next, last) = (it.key, it.value)
+    let _ = Native.put_item(next + 8, Item { key: last }, size(8))
+    let _ = Native.put_item(last, Item { key: next }, size(8))
+}
+
+priv fn listen(object: u64, place: u64, ear: u64, with: u64) needs { Native } {
+    let (call, data) = method(object, place)
+    let _ = Native.call_listen(call, data, ear, ear + HOOK, with)
+}
+
+/// Asks the core to answer once all that was asked before is done.
+priv fn sync(core: u64) needs { Native } {
+    let (call, data) = method(core, CORE_SYNC)
+    let _ = Native.call_sync(call, data, CORE, 0)
+}
+
+priv fn registry_of(core: u64) -> u64 needs { Native } {
+    let (call, data) = method(core, CORE_REGISTRY)
+    Native.call_registry(call, data, REGISTRY_VERSION, size(0))
+}

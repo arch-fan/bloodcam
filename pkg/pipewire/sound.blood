@@ -1,0 +1,372 @@
+/// The sound of the microphone on its way through the realtime thread of PipeWire.
+///
+/// That thread has a few milliseconds for the sound of the whole computer. So what it calls here never waits for a lock,
+/// asks for no memory, and makes no system call but the one of the bell. Nothing here opens an arena either: the first one of
+/// a thread is memory that is asked for, and given back when the call ends.
+namespace pipewire
+
+/// The frames of a ring, a power of two: more than half a second, for the thread that computes to be late and still find what
+/// it missed.
+priv const ROOM: u64 = 32768
+priv const RATE: u64 = 48000
+/// The frames that sound takes to appear and to go when some is missing, so that it is not a click.
+priv const FADE: f32 = 64.0
+/// The time without sound when the source changes, in nanoseconds. The session manager takes the old one away and puts the
+/// new one in some milliseconds, and often between two turns, which without this is a click.
+priv const CHANGE: u64 = 100000000
+/// The frames that are worked on at a time.
+priv const PIECE: u64 = 256
+
+/// How loud sound is while it appears or goes, and its last sample, which is what fades when it stops.
+@derive(Copy)
+struct Fade { gain: f32 = 0.0, last: f32 = 0.0 }
+
+/// Some samples that follow the last ones: with sound, what they become while it appears, and without it, what is left of it.
+fn Fade.pass(mut f: Fade, sound: bool, mut samples: [f32]) {
+    let (step, end): (f32, f32) = if sound { (1.0 / FADE, 1.0) } else { (-1.0 / FADE, 0.0) }
+    let i: u64 = 0
+    while i < samples.len() && f.gain != end {
+        if sound { f.last = samples[i] }
+        f.gain = std.num.clamp(f.gain + step, 0.0, 1.0)
+        samples[i] = f.last * f.gain
+        i += 1
+    }
+    if i == samples.len() { return }
+    // Nothing changes any more: all of it sounds as it is, or none.
+    if sound {
+        f.last = samples[samples.len() - 1]
+        return
+    }
+    let rest = f.last * f.gain
+    while i < samples.len() {
+        samples[i] = rest
+        i += 1
+    }
+}
+
+/// One of the two that take sound out of a ring: the other programs, and the user.
+struct Reader {
+    /// Set when it takes nothing any more: what is in the ring will be old when it does again.
+    stale: Atomic<bool>
+    /// The frames that were silence because their result was not there, and those from when one comes until it leaves.
+    late: Atomic<u64>
+    delay: Atomic<u32>
+    /// The place of the next frame that leaves. Only the realtime thread writes it.
+    at: Atomic<u64>
+}
+
+priv fn Reader.new() -> Reader { Reader { stale: Atomic.new(false), late: Atomic.new(0), delay: Atomic.new(0), at: Atomic.new(0) } }
+
+/// Leaves it if it is more than `most` frames behind `end`: it begins again when it takes some.
+@overflow(wrap)
+priv fn Reader.leave_behind(r: Reader, end: u64, most: u64) { if end - r.at.load(.Relaxed) > most { r.stale.store(true, .Relaxed) } }
+
+/// The bits of `ROOM` samples. Two threads look at them, so they are atomics, which cost here as much as any other number.
+priv struct Ring { samples: Vec<Atomic<u32>> }
+
+priv fn Ring.new() -> Ring { Ring { samples: Vec.from_fn(ROOM) { _ => Atomic.new(0u32) } } }
+
+/// Puts samples in the ring, from the place `at`.
+@overflow(wrap)
+priv fn Ring.put(r: Ring, at: u64, from: [f32]) {
+    let to: [Atomic<u32>] = r.samples
+    for i in 0..from.len() { to[(at + i) % ROOM].store(from[i].to_bits(), .Relaxed) }
+}
+
+@overflow(wrap)
+priv fn Ring.get(r: Ring, at: u64, mut to: [f32]) {
+    let from: [Atomic<u32>] = r.samples
+    for i in 0..to.len() { to[i] = std.f32.from_bits(from[(at + i) % ROOM].load(.Relaxed)) }
+}
+
+/// The sound between the realtime thread and the one that computes. Both have it.
+struct Sound {
+    block: u64
+    /// An eventfd that rings when there is a whole block.
+    bell: i32
+    /// Whether it listens to nothing. What still comes is not kept.
+    left: Atomic<bool>
+    /// Until when there is no sound because the source changes.
+    quiet: Atomic<u64>
+    /// Sound by its place since the start, modulo `ROOM`: until `done` it is the result, and from there until `heard` it is
+    /// what the microphone gave. So the result takes the place of its input, and both sides always agree on when each frame
+    /// was. Only [[Sound.keep]] writes `heard`, and only the thread that computes writes `done`.
+    voice: Ring
+    heard: Atomic<u64>
+    done: Atomic<u64>
+    /// What the user hears, which is not always the result, by the same places and until the same `done`.
+    own: Ring
+    others: Reader
+    user: Reader
+}
+
+fn Sound.new(block: u32, bell: i32) -> Shared<Sound> {
+    Shared.new(Sound {
+        block: block.to_u64()
+        bell
+        left: Atomic.new(false)
+        quiet: Atomic.new(0)
+        voice: Ring.new()
+        heard: Atomic.new(0)
+        done: Atomic.new(0)
+        own: Ring.new()
+        others: Reader.new()
+        user: Reader.new()
+    })
+}
+
+// What follows is for the thread that computes.
+
+/// Says that the source changes now.
+fn Sound.hush(s: Sound) { s.quiet.store(std.perf.now_ns() + CHANGE, .Relaxed) }
+
+fn Sound.is_whole(s: Sound) -> bool { s.heard.load(.Acquire) - s.done.load(.Relaxed) >= s.block }
+
+/// Copies the next block, which has to be whole.
+fn Sound.take(s: Sound, mut to: [f32]) { s.voice.get(s.done.load(.Relaxed), mut to) }
+
+/// What the user hears of the last block that [[Sound.take]] copied. It goes before [[Sound.give]], which is what lets it out.
+fn Sound.play(s: Sound, from: [f32]) { s.own.put(s.done.load(.Relaxed), from[0..s.block]) }
+
+/// Gives the result of the last block that [[Sound.take]] copied.
+fn Sound.give(s: Sound, from: [f32]) {
+    let done = s.done.load(.Relaxed)
+    s.voice.put(done, from[0..s.block])
+    s.done.store(done + s.block, .Release)
+}
+
+// And this is for the realtime thread.
+
+/// What a stream keeps from one of its turns to the next. Only the realtime thread looks at it while the stream is there.
+linear struct Turn {
+    stream: u64
+    /// The stream that has its turn after this one, or 0.
+    next: u64 = 0
+    edge: Fade = Fade {}
+    sound: Shared<Sound>
+}
+
+/// Keeps it for a stream, which gets the answer with each turn. Without memory for it the answer is 0, and the stream gives
+/// nothing.
+fn Turn.keep(move t: Turn) -> u64 {
+    match std.hot.try_box_new_shared(move t) {
+        .Ok(kept) => kept
+        .Err(back) => {
+            let Turn { sound, .. } = move back
+            Shared.release(move sound)
+            0
+        }
+    }
+}
+
+/// The stream has to be gone.
+fn drop_turn(kept: u64) {
+    if std.hot.try_box_into_inner<Turn>(kept) is .Some(t) {
+        let Turn { sound, .. } = move t
+        Shared.release(move sound)
+    }
+}
+
+/// The start of `pw_buffer`, `spa_buffer`, `spa_data` and `spa_chunk`.
+@derive(Copy) @repr(C)
+struct Buffer { buffer: u64 = 0, with: u64 = 0, size: u64 = 0, requested: u64 = 0 }
+
+@derive(Copy) @repr(C)
+struct Parts { metas: u32 = 0, count: u32 = 0, meta: u64 = 0, first: u64 = 0 }
+
+@derive(Copy) @repr(C)
+struct Part { kind: u32 = 0, flags: u32 = 0, file: i64 = 0, offset: u32 = 0, room: u32 = 0, data: u64 = 0, chunk: u64 = 0 }
+
+@derive(Copy) @repr(C)
+struct Chunk { offset: u32 = 0, size: u32 = 0, stride: i32 = 0, flags: i32 = 0 }
+
+/// `SPA_CHUNK_FLAG_EMPTY`: PipeWire marks so the silence that it gives while there is no source.
+priv const EMPTY: i32 = 2
+
+/// What the realtime thread calls of libpipewire and of libc. Nothing here waits.
+shareable extern service Realtime {
+    priv fn next_buffer(stream: u64) -> u64 = "pw_stream_dequeue_buffer"
+    priv fn send_buffer(stream: u64, buffer: u64) -> i32 = "pw_stream_queue_buffer"
+    priv fn give_turn(stream: u64) -> i32 = "pw_stream_trigger_process"
+    priv fn ring(bell: i32, @ptr one: [u64], n: std.ffi.CSize) -> std.ffi.CSsize = "write"
+    priv fn get_samples(@ptr mut to: [f32], from: u64, n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn put_samples(to: u64, @ptr from: [f32], n: std.ffi.CSize) -> u64 = "memcpy"
+    priv fn put_silence(to: u64, zero: i32, n: std.ffi.CSize) -> u64 = "memset"
+}
+
+/// The next buffer of a stream: itself, its sound, its `spa_chunk`, and how many frames PipeWire asks for.
+@derive(Copy)
+priv struct Place { buffer: u64, data: u64, chunk: u64, asked: u64 }
+
+/// What C has at `at`.
+@inline
+priv fn read<T: std.Copy>(at: u64) -> T needs { std.Unsafe } { std.ffi.Ptr.from_raw<T>(at).read() }
+
+@inline
+priv fn next_place(stream: u64) -> Option<Place> needs { Realtime, std.Unsafe } {
+    let buffer = Realtime.next_buffer(stream)
+    if buffer == 0 { return .None }
+    let b = read<Buffer>(buffer)
+    let part = read<Part>(read<Parts>(b.buffer).first)
+    .Some(Place { buffer, data: part.data, chunk: part.chunk, asked: std.num.min(b.requested, part.room.to_u64() / 4) })
+}
+
+/// Gives back a buffer with `asked` frames in it.
+@inline @overflow(wrap)
+priv fn Place.send(p: Place, stream: u64) needs { Realtime, std.Unsafe } {
+    let flags = read<Chunk>(p.chunk).flags
+    std.ffi.MutPtr.from_raw<Chunk>(p.chunk).write(Chunk { offset: 0, size: (p.asked * 4).to_u32(), stride: 4, flags })
+    let _ = Realtime.send_buffer(stream, p.buffer)
+}
+
+/// Takes what the microphone gave to `stream`.
+priv fn Sound.hear(s: Sound, stream: u64, mut edge: Fade) needs { Realtime, std.Unsafe } {
+    while next_place(stream) is .Some(p) {
+        if !s.left.load(.Acquire) {
+            let chunk = read<Chunk>(p.chunk)
+            let sound = chunk.flags & EMPTY == 0 && std.perf.now_ns() >= s.quiet.load(.Relaxed)
+            if s.keep(p.data + chunk.offset.to_u64(), chunk.size.to_u64() / 4, sound, mut edge) { let _ = Realtime.ring(s.bell, [1u64], size(8)) }
+        }
+        let _ = Realtime.send_buffer(stream, p.buffer)
+    }
+}
+
+/// Puts in the ring the `n` samples at `from`. Answers whether a block is whole now.
+///
+/// The places of the frames only grow. That they wrap, here and below, is only for a mistake to be a click, and not the end
+/// of a call.
+@overflow(wrap)
+fn Sound.keep(s: Sound, from: u64, n: u64, sound: bool, mut edge: Fade) -> bool needs { Realtime } {
+    let heard = s.heard.load(.Relaxed)
+    let end = heard + n
+    // Without room, the thread that computes is lost by half a second, and this is lost too.
+    if end - s.done.load(.Acquire) > ROOM { return false }
+    // Without room for what comes, who hears it is lost too, or is nobody.
+    s.others.leave_behind(end, ROOM)
+    s.user.leave_behind(end, ROOM)
+    let some: [f32; 256] = [0.0; 256]
+    let i: u64 = 0
+    while i < n {
+        let count = std.num.min(n - i, PIECE)
+        let _ = Realtime.get_samples(mut some, from + i * 4, size(count * 4))
+        edge.pass(sound, mut some[0..count])
+        s.voice.put(heard + i, some[0..count])
+        i += count
+    }
+    s.heard.store(end, .Release)
+    end / s.block > heard / s.block
+}
+
+/// Gives to `stream` what is ready in `ring` for `r`, in one turn of the graph.
+priv fn Sound.tell(s: Sound, r: Reader, ring: Ring, stream: u64, mut edge: Fade) needs { Realtime, std.Unsafe } {
+    if r.stale.swap(false, .Relaxed) {
+        r.at.store(s.heard.load(.Relaxed), .Relaxed)
+        edge = Fade {}
+    }
+    if next_place(stream) is .Some(p) {
+        s.fill(r, ring, p, mut edge)
+        p.send(stream)
+        return
+    }
+    // Nobody takes it, and it runs because the other one does. Who comes later does not want what is old.
+    r.leave_behind(s.heard.load(.Relaxed), RATE / 10)
+}
+
+/// Puts in a buffer all the frames that PipeWire asks for.
+@overflow(wrap)
+fn Sound.fill(s: Sound, r: Reader, ring: Ring, p: Place, mut edge: Fade) needs { Realtime } {
+    let n = p.asked
+    if s.left.load(.Acquire) {
+        p.put(0, n, false, ring, 0, mut edge)
+        return
+    }
+    let heard = s.heard.load(.Relaxed)
+    let done = s.done.load(.Acquire)
+    let at = r.at.load(.Relaxed)
+    // A block is whole at the end of a turn and has to be ready at the start of the next one, so what leaves is that far
+    // behind: this turn, the one before, and the longest that a frame can wait for the rest of its block. While it is
+    // nearer, at the start or because the turns grew, there is silence.
+    let behind = 2 * n + s.block - common(n, s.block)
+    let hush = if heard - at < behind { std.num.min(behind - (heard - at), n) } else { 0 }
+    let ready = std.num.min(n - hush, if at < done { done - at } else { 0 })
+    let missing = n - hush - ready
+    p.put(0, hush, false, ring, 0, mut edge)
+    p.put(hush, ready, true, ring, at, mut edge)
+    p.put(hush + ready, missing, false, ring, 0, mut edge)
+    at += ready
+    // What is late leaves later, and then all that follows has more time. But not more than a block: who needs longer than
+    // that does not get better by waiting, and the voice would be old.
+    if heard - at > behind + s.block { at += missing }
+    r.at.store(at, .Relaxed)
+    if missing != 0 { let _ = r.late.fetch_add(missing, .Relaxed) }
+    r.delay.store((heard - at).to_u32(), .Relaxed)
+}
+
+/// The greatest number that divides both.
+priv fn common(a: u64, b: u64) -> u64 { loop (x: u64 = a, y: u64 = b) { if y == 0 { break x } else { continue(y, x % y) } } }
+
+/// Puts `n` frames in the buffer, behind its first `from` ones: with sound those of the ring from the place `at`, and without
+/// it what is left of the last one.
+@overflow(wrap)
+priv fn Place.put(p: Place, from: u64, n: u64, sound: bool, ring: Ring, at: u64, mut edge: Fade) needs { Realtime } {
+    if n == 0 { return }
+    let some: [f32; 256] = [0.0; 256]
+    let i: u64 = 0
+    while i < n {
+        let count = std.num.min(n - i, PIECE)
+        if sound { ring.get(at + i, mut some[0..count]) }
+        edge.pass(sound, mut some[0..count])
+        let _ = Realtime.put_samples(p.data + (from + i) * 4, some, size(count * 4))
+        i += count
+    }
+}
+
+/// One turn of the capture. Answers the stream that goes next.
+priv fn Turn.hear(mut t: Turn) -> u64 needs { Realtime, std.Unsafe } {
+    let (stream, edge) = (t.stream, t.edge)
+    t.sound.with { s => s.hear(stream, mut edge) }
+    t.edge = edge
+    t.next
+}
+
+/// One turn of what the others hear, or of what the user does.
+priv fn Turn.tell(mut t: Turn, user: bool) needs { Realtime, std.Unsafe } {
+    let (stream, edge) = (t.stream, t.edge)
+    t.sound.with { s => if user { s.tell(s.user, s.own, stream, mut edge) } else { s.tell(s.others, s.voice, stream, mut edge) } }
+    t.edge = edge
+}
+
+/// The capture is always the first one of a turn, and sets the source off, also when only the user hears.
+@c_fn("bloodcam_pipewire_capture_turn")
+pub fn capture_turn(turn: u64) {
+    provide { std.Unsafe } {
+        provide { Realtime } {
+            // The source has its turn inside of the call, with what it keeps itself.
+            let source = std.hot.try_with_box_mut<Turn, u64>(turn) { mut t => t.hear() }
+            if source is .Some(s) { let _ = Realtime.give_turn(s) }
+        }
+    }
+}
+
+@c_fn("bloodcam_pipewire_source_turn")
+pub fn source_turn(turn: u64) {
+    provide { std.Unsafe } { provide { Realtime } { let _ = std.hot.try_with_box_mut<Turn, ()>(turn) { mut t => t.tell(false) } } }
+}
+
+@c_fn("bloodcam_pipewire_speaker_turn")
+pub fn speaker_turn(turn: u64) {
+    provide { std.Unsafe } { provide { Realtime } { let _ = std.hot.try_with_box_mut<Turn, ()>(turn) { mut t => t.tell(true) } } }
+}
+
+/// One turn of the source that gives silence. It needs nothing but its stream, so that is what it gets.
+@c_fn("bloodcam_pipewire_silence_turn") @overflow(wrap)
+pub fn silence_turn(stream: u64) {
+    provide { std.Unsafe } {
+        provide { Realtime } {
+            if next_place(stream) is .Some(p) {
+                let _ = Realtime.put_silence(p.data, 0, size(p.asked * 4))
+                p.send(stream)
+            }
+        }
+    }
+}

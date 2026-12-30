@@ -20,6 +20,16 @@ struct Heard {
     late: u64 = 0
     /// What it adds to the voice until the others hear it, in milliseconds.
     delay: f64 = 0.0
+    /// How loud it is, while a window shows it.
+    wave: Wave = Wave {}
+    /// How many times the window has looked at this. Only the window counts them.
+    looks: u64 = 0
+}
+
+/// Puts `now` in the place of what there was, and answers how many times the window has looked.
+priv fn Heard.become(mut h: Heard, now: Heard) -> u64 {
+    h = Heard { looks: h.looks, ..now.clone() }
+    h.looks
 }
 
 /// The frames that a network takes to come in while another one goes, for it not to be a click: 20 ms.
@@ -110,6 +120,7 @@ struct Ear {
     /// How many of those have not been taken yet.
     waiting: u64 = 0
     came: u64 = 0
+    meter: Meter = Meter {}
     now: Heard = Heard {}
 }
 
@@ -131,6 +142,19 @@ fn Ear.take(mut e: Ear, ready: std.sync.Channel<Filter>) -> bool {
 
 /// Whether what was asked for is in its place.
 fn Ear.is_settled(e: Ear) -> bool { e.waiting == 0 && e.path.filters.len() == 1 }
+
+/// How long [[wait_for_voice]] waits at most, in nanoseconds.
+priv const READY: u64 = 2_000_000_000
+
+/// Waits until the microphone has a source and `noise` in its place, or a reason why it has not.
+fn wait_for_voice(heard: view std.sync.Shared<std.sync.Mutex<Heard>>, noise: Noise) needs { std.sys.Clock } {
+    let end = std.sys.Clock.now() + READY
+    while std.sys.Clock.now() < end {
+        let h = std.sync.Shared.with_mutex(heard) { mut h => h.clone() }
+        if h.problem != "" || h.from != "" && h.noise == noise { return }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}
 
 /// Runs the microphone until the user quits. What fails is said in `heard`, and it tries again after some
 /// time: PipeWire can start later, or again. `bell` is that of the microphone, to [[sleep]] on it.
@@ -168,7 +192,7 @@ fn listen(places: [str], bell: i32, wishes: view std.sync.Shared<std.sync.Mutex<
 
 /// Takes the sound through the filters until the user quits. This thread goes before those of other
 /// programs, so it never waits for a lock: what is taken is looked at again with the next block.
-priv fn Ear.work(mut e: Ear, asked: std.sync.Channel<Noise>, ready: std.sync.Channel<Filter>, wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, heard: view std.sync.Shared<std.sync.Mutex<Heard>>, bells: Bells) needs { pipewire.Native, voice.Native, std.sys.Clock, std.os.EpollSys } fails { pipewire.Error } {
+priv fn Ear.work(mut e: Ear, asked: std.sync.Channel<Noise>, ready: std.sync.Channel<Filter>, wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, heard: view std.sync.Shared<std.sync.Mutex<Heard>>, bells: Bells) needs { pipewire.Native, voice.Native, std.sys.Fs, std.sys.Clock, std.os.EpollSys } fails { pipewire.Error } {
     let w = pipewire.Watch.open(bells.microphone)?
     defer w.close()
     let m = pipewire.Microphone.open(w, voice.HOP.to_u32())
@@ -179,6 +203,11 @@ priv fn Ear.work(mut e: Ear, asked: std.sync.Channel<Noise>, ready: std.sync.Cha
     let (left, wanted, off): (f32, Option<str>, bool) = (1.0, .None, true)
     let (since, busy): (u64, u64) = (std.sys.Clock.now(), 0)
     let (sources, told, stale): (Vec<pipewire.Source>, Heard, bool) = ([], Heard {}, true)
+    // What the user wants to hear of themselves, what they heard in the last block, that block, and whether they have
+    // where to hear it.
+    let (hear, hears, own, speaks): (Hear, Hear, Vec<f32>, bool) = (.Off, .Off, [], false)
+    // Whether a window shows how loud it is, and how many times it will have looked when it comes for the last ring.
+    let (shown, looked): (bool, u64) = (false, 0)
     // Whether nothing is left to do until something changes.
     let rest = false
     loop {
@@ -186,8 +215,19 @@ priv fn Ear.work(mut e: Ear, asked: std.sync.Channel<Noise>, ready: std.sync.Cha
         rest = false
         let start = std.sys.Clock.now()
         if some {
+            let raw = if shown { peak(block) } else { 0.0 }
+            if speaks {
+                own.clear()
+                own.append_copy(block)
+            }
             e.path.hop(mut block, left)
+            if speaks {
+                choose(mut own, block, hears, hear)
+                hears = hear
+                m.play(own)
+            }
             m.give(block)
+            if shown && e.meter.take(raw, peak(block), e.path.filters[0].delay() / voice.HOP) { stale = true }
             busy += std.sys.Clock.now() - start
         }
         let now = std.sync.Shared.try_with_mutex(wishes) { mut w => (w.quit, w.version) }
@@ -199,6 +239,9 @@ priv fn Ear.work(mut e: Ear, asked: std.sync.Channel<Noise>, ready: std.sync.Cha
                 left = left_of(c.limit ?? LIMIT)
                 wanted = c.microphone.clone()
                 off = c.microphone_off == .Some(true)
+                hear = now.hear
+                shown = now.seen
+                if !shown { e.meter = Meter {} }
                 stale = true
                 // The one that was missing can be here now, even before it is known here that it was missing.
                 let last = e.path.filters[e.path.filters.len() - 1]
@@ -219,11 +262,19 @@ priv fn Ear.work(mut e: Ear, asked: std.sync.Channel<Noise>, ready: std.sync.Cha
         if w.changed()? { sources = w.sources() }
         let from = pick_microphone(sources, wanted)
         if off { m.leave() } else if from is .Some(name) { m.listen_to(name) }
+        let wants = hear != .Off && !off && from is .Some(_)
+        // It ends a moment after its sound does, for it not to be a click.
+        if wants && !speaks || !wants && speaks && whole && (hears == .Off || !some) {
+            m.speak(wants)
+            speaks = wants
+            hears = .Off
+        }
         if whole {
             // Rounded up, for the window not to hear of each small change.
             e.now.load = std.f64.ceil(busy.to_f64() / (start - since).to_f64() * 100.0) / 100.0
             // Nobody listens, so nobody hears the change either.
             if busy == 0 && e.path.filters.len() > 1 { e.path.settle() }
+            if busy == 0 { e.meter = Meter {} }
             since = start
             busy = 0
         }
@@ -236,13 +287,18 @@ priv fn Ear.work(mut e: Ear, asked: std.sync.Channel<Noise>, ready: std.sync.Cha
             load: e.now.load
             late: late + m.late()
             delay: (m.delay().to_u64() + f.delay()).to_f64() / 48.0
+            wave: e.meter.wave.clone()
         }
-        if e.now != told && std.sync.Shared.try_with_mutex(heard, { mut h => h = e.now.clone() }) is .Some(_) {
+        if e.now != told && std.sync.Shared.try_with_mutex(heard, { mut h => h.become(e.now) }) is .Some(looks) {
+            // A window that comes by itself, for the pictures of the camera, takes the wave with them. A ring would only
+            // make it draw more pictures.
+            let comes = looks > looked && Heard { wave: e.now.wave.clone(), ..told.clone() } == e.now
+            looked = if comes { looks } else { looks + 1 }
             told = e.now.clone()
-            ring(bells.window)
+            if !comes { ring(bells.window) }
         }
         let known = now is .Some((_, version)) && version == seen
-        rest = known && told == e.now && e.now.load == 0.0 && busy == 0 && e.is_settled()
+        rest = known && told == e.now && e.now.load == 0.0 && busy == 0 && !speaks && e.is_settled()
     }
 }
 

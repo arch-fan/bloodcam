@@ -24,19 +24,22 @@ pub enum Command {
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Unix } {
-    provide { rvm.Native, v4l2.Native, pipewire.Native, voice.Native, ui.WindowHost, std.tasks.PoolTasks, std.os.EpollSys, Heap } {
-        cli.run<Command> { c =>
-            try {
-                match c {
-                    .Run { choices, no_window } => start(choices, no_window)?
-                    .Devices => show_devices()
-                    .Bench { choices, steps } => bench(choices, steps)?
-                }
-                0
-            } catch {
-                p => {
-                    std.sys.Stdio.eprintln(p.whole())
-                    1
+    // What a library opened by its name has is called by address, and Blood wants to be told.
+    provide { std.Unsafe } {
+        provide { rvm.Native, v4l2.Native, pipewire.Native, voice.Native, ui.WindowHost, std.tasks.PoolTasks, std.os.EpollSys, Heap } {
+            cli.run<Command> { c =>
+                try {
+                    match c {
+                        .Run { choices, no_window } => start(choices, no_window)?
+                        .Devices => show_devices()
+                        .Bench { choices, steps } => bench(choices, steps)?
+                    }
+                    0
+                } catch {
+                    p => {
+                        std.sys.Stdio.eprintln(p.whole())
+                        1
+                    }
                 }
             }
         }
@@ -92,12 +95,12 @@ fn start(options: Choices, no_window: bool) needs { rvm.Native, v4l2.Native, pip
     // For the thread of the icon. Without a bus it stays empty.
     let bus = std.sync.Channel.new<dbus.Bus>(1)
     defer std.sync.Channel.close_drain(move bus) { move b => b.close() }
-    let alone = false
+    let (other, alone): (u32, bool) = (0, false)
     try {
         match move enter_session(!no_window)? {
-            .Some(b) => match move bus.send(move b) {
-                .Ok(_) => {}
-                .Err(.Closed(back) | .Full(back)) => back.close()
+            .Some((b, process)) => {
+                give(bus, move b)
+                other = process
             }
             .None => {
                 say("Bloodcam is already running. The options of this start are not used.")
@@ -110,7 +113,6 @@ fn start(options: Choices, no_window: bool) needs { rvm.Native, v4l2.Native, pip
             alone = true
         }
     }
-    bus.close()
     let folder = gallery_folder()
     let (choices, named, lost) = gather(options, folder)?
     let (places, speeds, home) = (find_places(), speeds_path(), data_folder())
@@ -142,18 +144,24 @@ fn start(options: Choices, no_window: bool) needs { rvm.Native, v4l2.Native, pip
             read_pictures(jobs, folder, mine, bells)
             std.sync.Shared.release_mutex(move mine)
         }
+        let microphone = fork {
+            let (all, mine) = (wishes.share(), heard.share())
+            listen(places, bell, all, mine, bells)
+            std.sync.Shared.release_mutex(move mine)
+            std.sync.Shared.release_mutex(move all)
+        }
+        // The calls go from one microphone to the other, and never hear the real one. The camera is only of one at a time.
+        if other != 0 {
+            wait_for_voice(heard, choices.noise ?? NOISE)
+            take_place(bus, other) catch { p => trouble = .Some(p) }
+        }
+        bus.close()
         let camera = fork {
             let (all, mine) = (wishes.share(), board.share())
             let asks = ask.share()
             serve(places, speeds, all, mine, asks, bells)
             ended.notify_all()
             asks.release()
-            std.sync.Shared.release_mutex(move mine)
-            std.sync.Shared.release_mutex(move all)
-        }
-        let microphone = fork {
-            let (all, mine) = (wishes.share(), heard.share())
-            listen(places, bell, all, mine, bells)
             std.sync.Shared.release_mutex(move mine)
             std.sync.Shared.release_mutex(move all)
         }
@@ -174,7 +182,7 @@ fn start(options: Choices, no_window: bool) needs { rvm.Native, v4l2.Native, pip
             std.sync.Shared.release_mutex(move mine)
             std.sync.Shared.release_mutex(move all)
         }
-        live(!no_window, named, folder, places, wishes, board, heard, ask, errands, send, bells) catch { p => trouble = .Some(p) }
+        if trouble is .None { live(!no_window, named, folder, places, wishes, board, heard, ask, errands, send, bells) catch { p => trouble = .Some(p) } }
         let _ = change(wishes, bells) { mut w => w.quit = true }
         std.sync.Shared.with_mutex(errands) { mut e => e.quit = true }
         send.close()

@@ -12,6 +12,10 @@ struct Wishes {
     /// Whether the others go on seeing the last picture. It is not one of the choices, because those are kept:
     /// nobody expects an old picture the next day. See [[Wishes.kept]].
     frozen: bool = false
+    /// What the user hears of themselves. It is not kept either, and it ends with the window.
+    hear: Hear = .Off
+    /// Whether a window is on a screen, for the microphone to say how loud it is.
+    seen: bool = false
     /// One more at each [[change]].
     version: u64 = 1
     /// Somebody asked for the window. One that is open ends, for the main thread to open another: only a new

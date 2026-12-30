@@ -1,0 +1,259 @@
+#!/usr/bin/env bash
+# Tries the program in a desktop, a PipeWire and a D-Bus of its own, with a microphone and headphones that are not real.
+# Nothing of it is heard or seen on this computer, and a Bloodcam that runs on it is left alone.
+#
+#   nix run .#trial -- SCENE [PROGRAM [OTHER]]
+#
+# PROGRAM is ./bloodcam when it is not said, as `blood build bloodcam.main -o bloodcam` leaves it. The scenes are:
+#
+#   look   takes pictures of the window: while a voice sounds, with the microphone open, and while one hears oneself
+#   cost   what the window takes of a core and how often it draws, in a quiet room and with a voice. With OTHER, of both
+#   sound  hears oneself without the noise and as it is, and looks whether it is what the call and the microphone have
+#   swap   opens PROGRAM while OTHER runs in a call, with the microphone on and off, and looks for what should not be heard
+#
+# There is no camera in it. It answers 1 when something is wrong. The pictures, the sound and what the programs say stay
+# in $TRIAL, or in a new folder.
+set -euo pipefail
+
+fail() {
+  echo "$*" >&2
+  exit 1
+}
+
+if [ "${1:-}" != inside ]; then
+  scene=${1:-}
+  [[ $scene =~ ^(look|cost|sound|swap)$ ]] || fail "usage: trial look|cost|sound|swap [PROGRAM [OTHER]]"
+  program=$(realpath -e "${2:-bloodcam}")
+  other=${3:+$(realpath -e "$3")}
+  [ "$scene" != swap ] || [ "$other" ] || fail "swap needs the program that already runs: trial swap PROGRAM OTHER"
+  out=${TRIAL:-$(mktemp -d -t bloodcam-trial.XXXXXX)}
+  mkdir -p "$out"
+  out=$(realpath "$out")
+  # Those of the dev shell are for the program, and not for the rest.
+  libraries=${LD_LIBRARY_PATH:-}
+  run=/run/user/$(id -u)
+  devices=()
+  for device in /dev/dri /dev/nvidia* /dev/kfd; do
+    if [ -e "$device" ]; then devices+=(--dev-bind "$device" "$device"); fi
+  done
+  echo "$out"
+  env --unset=LD_LIBRARY_PATH --unset=DISPLAY --unset=WAYLAND_DISPLAY --unset=PIPEWIRE_REMOTE \
+    XDG_RUNTIME_DIR="$run" DBUS_SESSION_BUS_ADDRESS="unix:path=$run/bus" XDG_CONFIG_HOME="$run/config" XDG_STATE_HOME="$run/state" XDG_CACHE_HOME="$run/cache" XDG_DATA_HOME="$run/data" \
+    bwrap --ro-bind / / --dev /dev "${devices[@]}" --proc /proc --unshare-pid --tmpfs /run/user --dir "$run" --tmpfs /tmp \
+    --ro-bind "$program" "$program" ${other:+--ro-bind "$other" "$other"} --bind "$out" "$out" \
+    --chdir "$out" --die-with-parent --new-session -- \
+    "$0" inside "$scene" "$libraries" "$program" "$other"
+  exit
+fi
+
+scene=$2 libraries=$3 program=$4 other=$5
+wrong=0
+wrong() {
+  echo "WRONG: $*"
+  wrong=1
+}
+# Runs the rest until it works, 10 s at most.
+until_ok() {
+  for _ in {1..200}; do
+    if "$@" >/dev/null 2>&1; then return; fi
+    sleep .05
+  done
+  fail "this did not happen in 10 s: $*"
+}
+# shellcheck disable=SC2329 # until_ok runs it.
+ports() { pw-link --output --input | grep -qF "$1"; }
+linked() { pw-link --links | grep -A9 "^$1" | grep -qE "^ +\|-> $2"; }
+
+# The desktop and the sound, once for all the parts of a scene.
+start() {
+  mkdir -p "$XDG_CONFIG_HOME"/{wireplumber/wireplumber.conf.d,sway} "$XDG_STATE_HOME/bloodcam"
+  echo 'wireplumber.profiles = { main = { hardware.audio = disabled, hardware.bluetooth = disabled, hardware.video-capture = disabled } }' \
+    >"$XDG_CONFIG_HOME/wireplumber/wireplumber.conf.d/trial.conf"
+  printf '%s\n' 'output HEADLESS-1 mode 2320x1470 scale 2' 'xwayland disable' 'default_border none' 'seat * hide_cursor 100' >"$XDG_CONFIG_HOME/sway/config"
+  dbus-daemon --session --nofork --address="$DBUS_SESSION_BUS_ADDRESS" &>dbus.log &
+  until_ok test -S "$XDG_RUNTIME_DIR/bus"
+  pipewire &>pipewire.log &
+  until_ok pw-cli info 0
+  wireplumber &>wireplumber.log &
+  until_ok wpctl status
+  node trial-microphone Audio/Source/Virtual MONO
+  node trial-headphones Audio/Sink FL,FR
+  until_ok ports trial-microphone:input_MONO
+  until_ok ports trial-headphones:playback_FL
+  WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 sway &>sway.log &
+  until_ok test -S "$XDG_RUNTIME_DIR/wayland-1"
+  export WAYLAND_DISPLAY=wayland-1
+  # While it has no keyboard, the desktop gives the keys to nobody.
+  wtype -s 600000 &
+}
+node() {
+  pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=$1 media.class=$2 audio.position=[$3] object.linger=true }" >/dev/null
+}
+
+# Runs a program with the options that follow, and leaves its number in $app.
+app=
+open() {
+  local which=$1 log=$2
+  shift 2
+  LD_LIBRARY_PATH=$libraries "$which" "$@" &>"$log.log" &
+  app=$!
+}
+close() {
+  kill "$app" 2>/dev/null || true
+  wait "$app" 2>/dev/null || true
+}
+# Says $1, a file of $SOUNDS, to the microphone, from its start.
+says=
+say() {
+  pw-cat --playback --target 0 --properties '{ node.name = trial-voice }' "$SOUNDS/$1.wav" &>voice.log &
+  says=$!
+  until_ok pw-link trial-voice:output_MONO trial-microphone:input_MONO
+}
+hush() {
+  kill "$says" 2>/dev/null || true
+  wait "$says" 2>/dev/null || true
+}
+# Records in call.f32 what a call hears of the microphone that it finds by itself, in microphone.f32 what the microphone
+# has, and in headphones.f32 what one hears.
+ears=()
+record() {
+  local more=()
+  case $1 in
+  microphone) more=(--target 0) ;;
+  headphones) more=(--target trial-headphones) ;;
+  esac
+  pw-cat --record --raw --format f32 --channels 1 "${more[@]}" \
+    --properties "{ node.name = ear-$1 stream.capture.sink = $([ "$1" = headphones ] && echo true || echo false) }" "$1.f32" &>"$1.log" &
+  ears+=($!)
+  # With a target the program takes its place, as it does for a call.
+  if [ "$1" = microphone ]; then until_ok pw-link trial-microphone:capture_MONO ear-microphone:input_MONO; fi
+}
+stop_records() {
+  kill -INT "${ears[@]}" 2>/dev/null || true
+  wait "${ears[@]}" 2>/dev/null || true
+  ears=()
+}
+keys() {
+  for key in "$@"; do
+    wtype -k "$key"
+    sleep .15
+  done
+}
+# The first picture of a desktop without a screen can be an old one.
+picture() {
+  grim - >/dev/null
+  sleep .3
+  grim "$1.png"
+}
+
+look() {
+  open "$program" program --microphone trial-microphone
+  say voice
+  record call
+  until_ok linked bloodcam ear-call
+  sleep 3
+  picture voice
+  keys Tab Tab Tab Tab Return
+  picture microphone
+  keys Tab Return
+  sleep 1
+  picture hearing
+}
+
+cost() {
+  local which sound begin end draws
+  for which in "$program" ${other:+"$other"}; do
+    echo "$which"
+    for sound in quiet voice; do
+      WAYLAND_DEBUG=client open "$which" program --microphone trial-microphone
+      say $sound
+      record call
+      until_ok linked bloodcam ear-call
+      # What it reads when it starts.
+      sleep 4
+      # What the thread of the window worked, in hundredths of a second: its own, and that of the kernel for it.
+      work() { sed 's/.*) //' "/proc/$app/task/$app/stat" | awk '{ print $12 + $13 }'; }
+      draws=$(grep -c '\.commit()' program.log) || true
+      begin=$(work)
+      sleep 10
+      end=$(work)
+      draws=$(($(grep -c '\.commit()' program.log) - draws)) || true
+      awk -v sound=$sound -v work=$((end - begin)) -v draws=$draws \
+        'BEGIN { printf "  %s: %.1f %% of a core, %.1f pictures a second\n", sound, work / 10, draws / 10 }'
+      stop_records
+      hush
+      close
+    done
+  done
+}
+
+sound() {
+  open "$program" program --microphone trial-microphone --noise good
+  say voice
+  record call
+  until_ok linked bloodcam ear-call
+  record microphone
+  record headphones
+  sleep 1
+  keys Tab Tab Tab Tab Return Tab Return
+  sleep 6
+  stop_records
+  mkdir -p clean raw
+  mv ./*.f32 clean
+  keys Tab Return
+  sleep .5
+  record call
+  record microphone
+  record headphones
+  sleep 6
+  stop_records
+  mv ./*.f32 raw
+  same clean/headphones clean/call || wrong "without the noise, one does not hear what the call hears"
+  unlike clean/headphones clean/microphone || wrong "without the noise, one hears the microphone as it is"
+  same raw/headphones raw/microphone || wrong "as it is, one does not hear the microphone"
+}
+same() { python3 "$TOOLS/compare.py" same "$1.f32" "$2.f32"; }
+unlike() { python3 "$TOOLS/compare.py" unlike "$1.f32" "$2.f32"; }
+
+swap() {
+  local off old begin
+  for off in false true; do
+    printf '%s\n' "microphone_off = $off" 'noise = "good"' 'microphone = "trial-microphone"' >"$XDG_STATE_HOME/bloodcam/state.toml"
+    open "$other" other --no-window
+    old=$app
+    say voice
+    record call
+    until_ok linked bloodcam ear-call
+    record microphone
+    sleep 2
+    begin=$(date +%s%N)
+    open "$program" program
+    until_ok eval "! kill -0 $old"
+    echo "with microphone_off = $off, the other one ended after $((($(date +%s%N) - begin) / 1000000)) ms"
+    sleep 3
+    kill -0 "$app" 2>/dev/null || wrong "the new one does not run"
+    linked bloodcam ear-call || wrong "the call does not hear the new one"
+    stop_records
+    hush
+    if [ "$off" = true ]; then
+      python3 "$TOOLS/compare.py" silent call.f32 || wrong "the call hears something with the microphone off"
+    else
+      unlike call microphone || wrong "the call hears the microphone as it is"
+      python3 "$TOOLS/compare.py" whole call.f32 || wrong "the call has a hole"
+    fi
+    mkdir -p "off-$off"
+    mv ./*.f32 "off-$off"
+    close
+  done
+}
+
+trap 'jobs -p | xargs -r kill 2>/dev/null || true' EXIT
+start
+case $scene in
+look) look ;;
+cost) cost ;;
+sound) sound ;;
+swap) swap ;;
+esac
+[ $wrong = 0 ] && echo "ok: $scene"
+exit $wrong
