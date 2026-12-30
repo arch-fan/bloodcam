@@ -246,3 +246,11 @@ test "the key F freezes and unfreezes, when there is something to freeze" {
     press(mut d, mut p, f)
     assert p.todo.freeze == .Some(true)
 }
+
+test "a window that opens gets the frozen picture only while it is frozen" {
+    for (still, frozen, gets) in [(true, true, true), (true, false, false), (false, true, false), (false, false, false)] {
+        let b = Board { preview: [1, 2, 3, 4], still, fresh: true }
+        b.watch(frozen)
+        assert b.watched && b.fresh == gets && b.still == gets
+    }
+}

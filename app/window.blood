@@ -331,7 +331,7 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
     if (std.sys.Env.var("WAYLAND_DISPLAY") ?? "") == "" { fail problem("Bloodcam needs a desktop with Wayland, and this session has none. Log out, and choose one with Wayland when you log in.") }
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
-    let (choices, known, lost) = std.sync.Shared.with_mutex(wishes) { mut w => (w.choices.clone(), w.version, std.mem.replace(mut w.lost, "")) }
+    let (choices, known, lost, frozen) = std.sync.Shared.with_mutex(wishes) { mut w => (w.choices.clone(), w.version, std.mem.replace(mut w.lost, ""), w.flow() == .Frozen) }
     // What this window and the others had the last time that they told each other.
     let agreed = choices.clone()
     // Nobody rings for what was already on the boards.
@@ -339,11 +339,7 @@ fn show(wishes: view std.sync.Shared<std.sync.Mutex<Wishes>>, board: view std.sy
     let p = Panel { choices, gallery: pictures.clone(), trouble: lost, bare, fedora: std.sys.Fs.exists(ADD_CAMERA) ?? false, starts: starts(autostart_path()), todo: Todo { look: true } }
     p.find_models(places)
     let came: u64 = 0
-    std.sync.Shared.with_mutex(board) { mut b =>
-        b.watched = true
-        // Any other one would be the last one of the window before.
-        b.fresh = b.still
-    }
+    std.sync.Shared.with_mutex(board) { mut b => b.watch(frozen) }
     ring(bells.camera)
     defer {
         std.sync.Shared.with_mutex(board) { mut b =>

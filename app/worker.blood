@@ -48,6 +48,14 @@ struct Board {
     backdrop: Option<Backdrop> = .None
 }
 
+/// A window opens. It gets the picture that is frozen, if it still is: any other one would be the last one of the window
+/// before.
+fn Board.watch(mut b: Board, frozen: bool) {
+    b.watched = true
+    b.still = b.still && frozen
+    b.fresh = b.still
+}
+
 /// What makes it necessary to start again when it changes.
 @derive(Eq)
 struct Place {
