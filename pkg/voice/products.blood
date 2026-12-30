@@ -149,11 +149,21 @@ priv fn run_tile(tile: [Part], g: [u64], pairs: [u32], scales: [f32], least: f32
 
 @inline(always)
 priv fn finish(tile: [Part], sums: [simd<i32, 8>; 8], scales: [f32; 4], least: f32, mut y: [f32]) {
-    for z in 0..8 {
-        let (step, bias) = (std.simd.f32x8.load(tile[0].of, z * 32), std.simd.f32x8.load(tile[1].of, z * 32))
-        let all = std.simd.f32x8.fma(std.simd.i32x8.to_f32(sums[z]) * std.simd.f32x8.splat(scales[z / 2]), step, bias)
-        store(std.simd.f32x8.max(std.simd.f32x8.splat(least), all), mut y, z)
-    }
+    last(tile, sums[0], scales[0], least, mut y, 0)
+    last(tile, sums[1], scales[0], least, mut y, 1)
+    last(tile, sums[2], scales[1], least, mut y, 2)
+    last(tile, sums[3], scales[1], least, mut y, 3)
+    last(tile, sums[4], scales[2], least, mut y, 4)
+    last(tile, sums[5], scales[2], least, mut y, 5)
+    last(tile, sums[6], scales[3], least, mut y, 6)
+    last(tile, sums[7], scales[3], least, mut y, 7)
+}
+
+@inline(always)
+priv fn last(tile: [Part], sum: simd<i32, 8>, scale: f32, least: f32, mut y: [f32], z: u64) {
+    let (step, bias) = (std.simd.f32x8.load(tile[0].of, z * 32), std.simd.f32x8.load(tile[1].of, z * 32))
+    let all = std.simd.f32x8.fma(std.simd.i32x8.to_f32(sum) * std.simd.f32x8.splat(scale), step, bias)
+    store(std.simd.f32x8.max(std.simd.f32x8.splat(least), all), mut y, z)
 }
 
 /// `x` as whole numbers, each in one word with the one that is eight after it: so nothing has to be moved inside a vector.
@@ -193,13 +203,18 @@ priv fn join(a: [f32; 8], b: [f32; 8], mut pairs: [u32]) {
 priv fn add(w: [Part], a: [u32], b: [u32], c: [u32], d: [u32]) -> [simd<i32, 8>; 8] {
     let sums = [std.simd.i32x8.splat(0); 8]
     for i in 0..w.len() {
-        let x = [both(a[i]), both(b[i]), both(c[i]), both(d[i])]
-        let products = sums
-        for z in 0..8 { products[z] = std.simd.i16x16.madd(std.simd.i16x16.load(w[i].of, z * 32), x[z / 2]) }
-        for z in 0..8 { sums[z] = std.simd.i32x8.wrapping_add(sums[z], products[z]) }
+        let (e, f, g, h) = (both(a[i]), both(b[i]), both(c[i]), both(d[i]))
+        let p = [two(w[i], 0, e), two(w[i], 1, e), two(w[i], 2, f), two(w[i], 3, f), two(w[i], 4, g), two(w[i], 5, g), two(w[i], 6, h), two(w[i], 7, h)]
+        sums = [plus(sums[0], p[0]), plus(sums[1], p[1]), plus(sums[2], p[2]), plus(sums[3], p[3]), plus(sums[4], p[4]), plus(sums[5], p[5]), plus(sums[6], p[6]), plus(sums[7], p[7])]
     }
     sums
 }
+
+@inline(always)
+priv fn two(w: Part, z: u64, x: simd<i16, 16>) -> simd<i32, 8> { std.simd.i16x16.madd(std.simd.i16x16.load(w.of, z * 32), x) }
+
+@inline(always)
+priv fn plus(a: simd<i32, 8>, b: simd<i32, 8>) -> simd<i32, 8> { std.simd.i32x8.wrapping_add(a, b) }
 
 @inline(always)
 priv fn both(pair: u32) -> simd<i16, 16> {

@@ -68,6 +68,7 @@ priv fn heaviest(tile: [Part], j: u64) -> f32 {
 }
 
 /// The whole weight of the output `j` for the input `i`.
+@inline(always)
 priv fn whole_weight(tile: [Part], i: u64, j: u64) -> f32 {
     let (part, at) = (2 + i / 16 * 8 + i % 8, j * 4 + i / 8 % 2 * 2)
     ((tile[part].of[at].to_u32() | (tile[part].of[at + 1].to_u32() << 8)).to_u16()).to_i16().to_f32()
