@@ -85,7 +85,7 @@ priv fn whole_weight(tile: [Part], i: u64, j: u64) -> f32 {
 ///
 /// The weights of small matrices are near already. Those of large ones are brought in the loop, and not from a function of its
 /// own: Blood does not expand a function that calls one of others, and LLVM only does when both are in the same part of the
-/// program.
+/// program: https://github.com/anomalyco/blood/issues/2423
 @inline(never)
 fn Products.joined(l: Products, whole: Whole, mut y: [f32]) needs { Native } {
     let (n, m, at, to) = (l.ins / 4, l.of.len() * 16, 0u64, 0u64)

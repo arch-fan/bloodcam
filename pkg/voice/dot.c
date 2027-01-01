@@ -2,7 +2,7 @@
 /// makes four of 8 bits. All the rest is in Blood.
 ///
 /// Not all processors have them, so only these loops can use them, after asking. They are in C for two things that Blood does not
-/// have yet, neither in 0.0.27 nor in 0.0.28:
+/// have yet, in 0.0.30:
 ///
 /// - A function for other processors than the rest of the program: https://github.com/anomalyco/blood/issues/270
 /// - A `usdot` that knows the VNNI of a processor without AVX-512: https://github.com/anomalyco/blood/issues/3819
