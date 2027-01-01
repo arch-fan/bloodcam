@@ -1,53 +1,24 @@
 namespace npu
 
-/// `memcpy`, to see a struct as C does.
-priv extern service Look {
-    priv fn kinds(@ptr mut to: [u8], from: DriverKinds, n: std.ffi.CSize) -> u64 = "memcpy"
-    priv fn properties(@ptr mut to: [u8], from: DeviceProperties, n: std.ffi.CSize) -> u64 = "memcpy"
-    priv fn plain(@ptr mut to: [u8], from: PlainDesc, n: std.ffi.CSize) -> u64 = "memcpy"
-    priv fn queue(@ptr mut to: [u8], from: QueueDesc, n: std.ffi.CSize) -> u64 = "memcpy"
-    priv fn list(@ptr mut to: [u8], from: ListDesc, n: std.ffi.CSize) -> u64 = "memcpy"
-    priv fn info(@ptr mut to: [u8], from: DeviceInfo, n: std.ffi.CSize) -> u64 = "memcpy"
-    priv fn model(@ptr mut to: [u8], from: ModelDesc, n: std.ffi.CSize) -> u64 = "memcpy"
-    priv fn models(@ptr mut to: [u8], from: Models, n: std.ffi.CSize) -> u64 = "memcpy"
-    priv fn place(@ptr mut to: [u8], from: Place, n: std.ffi.CSize) -> u64 = "memcpy"
-}
-
-/// The four bytes at each of `places`, as a number.
-priv fn at(bytes: [u8], places: [u64]) -> Vec<u32> {
-    [bytes[p].to_u32() | (bytes[p + 1].to_u32() << 8) | (bytes[p + 2].to_u32() << 16) | (bytes[p + 3].to_u32() << 24) for p in places]
-}
-
 /// The sizes and the places are those that a C compiler gives with `ze_api.h` 1.34, `ze_graph_ext.h` and `dlfcn.h`.
 test "each struct has the size and the places that it has in C" {
     assert [std.mem.size_of<DriverKinds>(), std.mem.size_of<PlainDesc>(), std.mem.size_of<ListDesc>()] == [24, 24, 24]
     assert [std.mem.size_of<DeviceProperties>(), std.mem.size_of<QueueDesc>()] == [368, 40]
     assert [std.mem.size_of<DeviceInfo>(), std.mem.size_of<ModelDesc>(), std.mem.size_of<Models>(), std.mem.size_of<Place>()] == [32, 48, 72, 32]
-    let (bytes, all): (Vec<u8>, std.ffi.CSize) = (Vec.filled(368, 0), size(368))
-    provide { Look } {
-        let _ = Look.kinds(mut bytes, DriverKinds { next: 7 }, size(24))
-        assert at(bytes, [0, 8, 16]) == [0x20021, 7, 2]
-        let _ = Look.plain(mut bytes, PlainDesc { kind: CONTEXT, next: 7, flags: 9 }, size(24))
-        assert at(bytes, [0, 8, 16]) == [13, 7, 9]
-        let _ = Look.list(mut bytes, ListDesc { next: 7, ordinal: 8, flags: 9 }, size(24))
-        assert at(bytes, [0, 8, 16, 20]) == [15, 7, 8, 9]
-        let _ = Look.queue(mut bytes, QueueDesc { next: 7, ordinal: 8, index: 9, flags: 10, mode: 11, priority: 12 }, size(40))
-        assert at(bytes, [0, 8, 16, 20, 24, 28, 32]) == [14, 7, 8, 9, 10, 11, 12]
-        let about = DeviceProperties { next: 7, most_memory: 8, timer: 9 }
-        about.limits[0] = 10
-        about.uuid[0] = 11
-        about.name[0] = 12
-        let _ = Look.properties(mut bytes, about, all)
-        assert at(bytes, [0, 8, 40, 48, 80, 96, 112]) == [3, 7, 8, 10, 9, 11, 12]
-        let _ = Look.info(mut bytes, DeviceInfo { next: 7, version: 8, compiler: 9, formats: 10, opset: 11 }, size(32))
-        assert at(bytes, [0, 8, 16, 20, 24, 28]) == [1, 7, 8, 9, 10, 11]
-        let _ = Look.model(mut bytes, ModelDesc { next: 7, size: 8, model: 9, flags: 10 }, size(48))
-        assert at(bytes, [0, 8, 16, 24, 32, 40]) == [2, 7, 2, 8, 9, 10]
-        let _ = Look.models(mut bytes, Models { create: 1, destroy: 2, set: 3, prepare: 4, execute: 5, device: 6 }, size(72))
-        assert at(bytes, [0, 8, 32, 40, 48, 64]) == [1, 2, 3, 4, 5, 6]
-        let _ = Look.place(mut bytes, Place { file: 7 }, size(32))
-        assert at(bytes, [0]) == [7]
-    }
+    assert [std.mem.offset_of<DriverKinds>("next"), std.mem.offset_of<DriverKinds>("flags")] == [8, 16]
+    assert [std.mem.offset_of<PlainDesc>("next"), std.mem.offset_of<PlainDesc>("flags")] == [8, 16]
+    assert [std.mem.offset_of<ListDesc>("next"), std.mem.offset_of<ListDesc>("ordinal"), std.mem.offset_of<ListDesc>("flags")] == [8, 16, 20]
+    assert [std.mem.offset_of<QueueDesc>("next"), std.mem.offset_of<QueueDesc>("ordinal"), std.mem.offset_of<QueueDesc>("index"), std.mem.offset_of<QueueDesc>("flags"), std.mem.offset_of<QueueDesc>("mode"), std.mem.offset_of<QueueDesc>("priority")] == [8, 16, 20, 24, 28, 32]
+    assert [std.mem.offset_of<DeviceProperties>("next"), std.mem.offset_of<DeviceProperties>("most_memory"), std.mem.offset_of<DeviceProperties>("limits"), std.mem.offset_of<DeviceProperties>("timer"), std.mem.offset_of<DeviceProperties>("uuid"), std.mem.offset_of<DeviceProperties>("name")] == [8, 40, 48, 80, 96, 112]
+    assert [std.mem.offset_of<DeviceInfo>("next"), std.mem.offset_of<DeviceInfo>("version"), std.mem.offset_of<DeviceInfo>("compiler"), std.mem.offset_of<DeviceInfo>("formats"), std.mem.offset_of<DeviceInfo>("opset")] == [8, 16, 20, 24, 28]
+    assert [std.mem.offset_of<ModelDesc>("next"), std.mem.offset_of<ModelDesc>("format"), std.mem.offset_of<ModelDesc>("size"), std.mem.offset_of<ModelDesc>("model"), std.mem.offset_of<ModelDesc>("flags")] == [8, 16, 24, 32, 40]
+    assert [std.mem.offset_of<Models>("destroy"), std.mem.offset_of<Models>("set"), std.mem.offset_of<Models>("prepare"), std.mem.offset_of<Models>("execute"), std.mem.offset_of<Models>("device")] == [8, 32, 40, 48, 64]
+}
+
+test "each struct says what it is with the number that it has in C" {
+    assert [DriverKinds {}.kind, DriverKinds {}.flags, DeviceProperties {}.kind, QueueDesc {}.kind, ListDesc {}.kind, CONTEXT] == [0x20021, 2, 3, 14, 15, 13]
+    let model = ModelDesc { size: 0, model: 0, flags: 0 }
+    assert [DeviceInfo {}.kind, model.kind, model.format] == [1, 2, 2]
 }
 
 test "in every second run the states that went in and those that came out change places" {
