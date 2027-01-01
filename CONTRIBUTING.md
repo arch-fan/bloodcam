@@ -69,6 +69,24 @@ All of them are made from the same things, so a change is done once:
 
 Nix builds the program with its own compiler and libraries, in `nix/`.
 
+## The page
+
+[The page](https://arch-fan.github.io/bloodcam/) is in `landing`, in English and in Spanish. It is made with
+[blood-web](https://github.com/anomalyco/blood-web), and nothing of the program needs it: it has a lock of its own. What moves
+in it is in `landing/live`, in Blood too: the same code writes it in the page and runs in the browser, as WebAssembly.
+
+```sh
+cd landing
+./build           # Writes it in landing/dist
+blood test        # Also what moves, without a browser
+blood pkg update  # Takes what `rev` says in both package.blood, after changing it
+```
+
+After that update, if Nix says that the hash of `blood-audio` is another, put the one that it got in `nix/landing.nix`.
+
+It is made for `/bloodcam/`, so to look at it serve a folder where `bloodcam` is a link to `landing/dist`. A change is
+published once it is in `main`. [Where its pictures and sounds come from](landing/README.md).
+
 ## Release
 
 In GitHub, **Actions → Release → Run workflow**, on `main`:
@@ -81,6 +99,8 @@ In GitHub, **Actions → Release → Run workflow**, on `main`:
    `packaging/keys`.
 4. `main`, `stable` and the tag go to that commit in one push, and the release is published with them. If `main` has
    moved meanwhile, nothing is pushed or published: run it again.
-5. The index for the `dnf` of Fedora goes to GitHub Pages. The rpm that it names is that of the release.
+5. The index for the `dnf` of Fedora goes to GitHub Pages with the page, because there they are one site. The rpm that it
+   names is that of the release, which also has the index, in `repository.tar.gz`: each change of the page publishes it
+   again.
 
 `stable` is the branch that people have in their flakes. Only the release moves it.

@@ -1,0 +1,88 @@
+# GitHub Pages has one site for each repository, and publishing it takes away all that there was. So the page and the
+# repository of Fedora are always published together: the page of `main`, and the repository of the last release.
+name: Pages
+
+on:
+  push:
+    branches: [main]
+    paths: ["landing/**", "nix/landing.nix", "assets/hicolor/**", ".github/workflows/pages.yml"]
+  workflow_dispatch:
+  # release.yml says which release it has just made.
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+# One after another, and none is left halfway.
+concurrency:
+  group: pages
+
+# With `pipefail`, that Actions leaves out when no shell is named.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: main
+      # First, because without it nothing can be published: Fedora would not find the new versions.
+      - name: Take the repository of Fedora from the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          gh release download ${TAG:+"$TAG"} --repo "$GITHUB_REPOSITORY" --pattern repository.tar.gz --dir "$RUNNER_TEMP"
+          mkdir site
+          tar -xzf "$RUNNER_TEMP/repository.tar.gz" -C site
+          test -s site/rpm/bloodcam.repo
+          test -s site/rpm/repodata/repomd.xml
+
+      # Filled by check.yml, above all with Blood.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /home/runner/nix-cache
+          key: nix-${{ hashFiles('flake.lock', 'package.lock', 'workspace.blood', 'nix/native.nix', 'packaging/wgpu-native.*') }}
+      - name: Make the folder of the cache before Nix does, as root
+        run: mkdir -p /home/runner/nix-cache/nar
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          extra_nix_config: |
+            extra-substituters = file:///home/runner/nix-cache?trusted=true
+            fallback = true
+      - name: Write the page
+        run: |
+          nix build --print-build-logs .#landing
+          cp -r --no-preserve=mode result/. site
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: site
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: github-pages
+    permissions:
+      pages: write
+      id-token: write # GitHub Pages asks for it, to know who publishes.
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+      - name: Look whether the page and the repository answer
+        env:
+          PAGE: ${{ steps.deploy.outputs.page_url }}
+        run: |
+          for path in "" es/ rpm/bloodcam.repo rpm/repodata/repomd.xml; do
+            curl --fail --silent --show-error --location --retry 5 --retry-all-errors --output /dev/null "$PAGE$path"
+          done

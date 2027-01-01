@@ -1,0 +1,48 @@
+/// The colors of the code.
+namespace landing
+
+/// `code` as HTML, where each part has the class of what it is: a comment, a text, a name that is given something, a word of
+/// the language or an option.
+fn paint(code: str, of: Code) -> str {
+    let (out, at, first): (str, u64, bool) = ("", 0, true)
+    while at < code.len() {
+        let (end, kind) = part(code, at, of, first)
+        let text = code[at..end].clone().replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        if kind == "" { out.push(text) } else { out.push("<span class=\"$kind\">$text</span>") }
+        // In a shell the word after these is a program.
+        if text == "\n" || text == "|" || text == "sudo" { first = true } else if text.trim() != "" { first = false }
+        at = end
+    }
+    out
+}
+
+/// Where the part that starts at `at` ends, and its class.
+priv fn part(code: str, at: u64, of: Code, first: bool) -> (u64, str) {
+    let c = code.byte(at)
+    let end = at + 1
+    if c == '#' { return (until(code, at, { x => x == '\n' }), "note") }
+    if c == '"' { return (std.num.min(until(code, end, { x => x == '"' }) + 1, code.len()), "text") }
+    if c == '\n' || c == ' ' || c == '|' { return (end, "") }
+    if of is .Shell {
+        end = until(code, at, { x => x == ' ' || x == '\n' })
+        return (end, if first { "word" } else if c == '-' { "option" } else if code[at..end].contains("/") { "text" } else { "" })
+    }
+    if !is_name(c) { return (end, "") }
+    end = until(code, at, { x => !is_name(x) && x != '.' })
+    let name = code[at..end]
+    (end, if name == "true" { "word" } else if code[end..code.len()].starts_with(" =") { "name" } else { "" })
+}
+
+priv fn is_name(c: u8) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' }
+
+priv fn until(code: str, from: u64, stop: (u8) -> bool) -> u64 {
+    let at = from
+    while at < code.len() && !stop(code.byte(at)) { at += 1 }
+    at
+}
+
+test "each part of the code has its color, and nothing is lost" {
+    assert paint("sudo dnf install -y a/b | tar", .Shell) == "<span class=\"word\">sudo</span> <span class=\"word\">dnf</span> install <span class=\"option\">-y</span> <span class=\"text\">a/b</span> | <span class=\"word\">tar</span>"
+    assert paint("# one\na.b = [ \"x\" ];\non = true;", .Nix) == "<span class=\"note\"># one</span>\n<span class=\"name\">a.b</span> = [ <span class=\"text\">\"x\"</span> ];\n<span class=\"name\">on</span> = <span class=\"word\">true</span>;"
+    assert paint("a < \"b", .Nix) == "a &lt; <span class=\"text\">\"b</span>"
+}

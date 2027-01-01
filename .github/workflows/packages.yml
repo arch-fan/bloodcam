@@ -5,9 +5,9 @@ on:
   push:
     branches: [main]
     # What is not in the package.
-    paths-ignore: ["**.md", "docs/**", "nix/**", "flake.*"]
+    paths-ignore: ["**.md", "docs/**", "landing/**", "nix/**", "flake.*"]
   pull_request:
-    paths-ignore: ["**.md", "docs/**", "nix/**", "flake.*"]
+    paths-ignore: ["**.md", "docs/**", "landing/**", "nix/**", "flake.*"]
   # The same as in check.yml. Here it also gives the packages, as the artifact `packages`.
   workflow_call:
     inputs:

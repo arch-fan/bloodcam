@@ -1,0 +1,95 @@
+/// Two sounds in one: what the microphone hears, and what Bloodcam leaves of it. They are of the same instant, so they start
+/// together and one can be changed for the other at any moment.
+///
+/// Each byte has a sample of both, with 4 bits for each one: how much it goes up or down, in steps that grow when they are not
+/// enough and shrink when they are too much. It is the ADPCM of the IMA.
+namespace live.sound
+
+pub const RATE: u32 = 24000
+
+priv const STEPS: [i32; 89] = [
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143,
+    157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552,
+    1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487,
+    12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
+]
+priv const TURNS: [i32; 8] = [-1, -1, -1, -1, 2, 4, 6, 8]
+
+/// Where a sound is, and the step with which it moves.
+@derive(Copy, Default)
+priv struct Line { at: i32 = 0, step: i32 = 0 }
+
+/// Moves it as the 4 bits of `code` say.
+priv fn Line.follow(mut l: Line, code: i32) {
+    let step = STEPS[l.step.to_u64()]
+    let far = step / 8 + (if code & 4 != 0 { step } else { 0 }) + (if code & 2 != 0 { step / 2 } else { 0 }) + (if code & 1 != 0 { step / 4 } else { 0 })
+    l.at = std.num.clamp(if code & 8 != 0 { l.at - far } else { l.at + far }, -32768, 32767)
+    l.step = std.num.clamp(l.step + TURNS[(code & 7).to_u64()], 0, 88)
+}
+
+/// Moves it to the nearest place to `to` that 4 bits can say, and gives them.
+priv fn Line.lead(mut l: Line, to: i32) -> i32 {
+    let (step, far, code) = (STEPS[l.step.to_u64()], to - l.at, 0i32)
+    if far < 0 {
+        code = 8
+        far = -far
+    }
+    for (bit, part) in [(4i32, step), (2, step / 2), (1, step / 4)] {
+        if far >= part {
+            code = code | bit
+            far -= part
+        }
+    }
+    l.follow(code)
+    code
+}
+
+/// Joins two sounds as long as each other, from -1 to 1.
+pub fn pack(all: [f32], voice: [f32]) -> Vec<u8> {
+    let (a, b): (Line, Line) = (Line {}, Line {})
+    let out: Vec<u8> = Vec.with_capacity(all.len())
+    for i in 0..std.num.min(all.len(), voice.len()) { out.push((a.lead(whole(all[i])) | (b.lead(whole(voice[i])) << 4)).to_u8()) }
+    out
+}
+
+priv fn whole(x: f32) -> i32 { (std.num.clamp(x, -1.0, 1.0) * 32767.0).round().to_i32() }
+
+/// Takes both apart. They start at the sample `from`, and what was before it goes at the end: so they can be played from any
+/// place, again and again.
+pub fn unpack(packed: [u8], from: u64) -> (Vec<f32>, Vec<f32>) {
+    let n = packed.len()
+    let (a, b): (Line, Line) = (Line {}, Line {})
+    let (all, voice): (Vec<f32>, Vec<f32>) = (Vec.filled(n, 0.0), Vec.filled(n, 0.0))
+    if n == 0 { return (all, voice) }
+    let to = (n - from % n) % n
+    for i in 0..n {
+        let both = packed[i].to_i32()
+        a.follow(both & 15)
+        b.follow(both >> 4)
+        all[to] = a.at.to_f32() / 32768.0
+        voice[to] = b.at.to_f32() / 32768.0
+        to = if to + 1 == n { 0 } else { to + 1 }
+    }
+    (all, voice)
+}
+
+test "both sounds come out as they went in, from any place" {
+    let all: Vec<f32> = Vec.from_fn(6000) { i => (i.to_f32() * 0.1152).sin() * 0.6 }
+    let voice: Vec<f32> = Vec.from_fn(6000) { i => (i.to_f32() * 0.0393).sin() * 0.2 }
+    let packed = pack(all, voice)
+    assert packed.len() == 6000
+    for from in [0u64, 1, 4000] {
+        let (a, b) = unpack(packed, from)
+        // Once the steps have grown to the size of the sound.
+        for i in 200..5900 {
+            let at = (i + 6000 - from % 6000) % 6000
+            assert (a[at] - all[i]).abs() < 0.03 && (b[at] - voice[i]).abs() < 0.01
+        }
+    }
+}
+
+test "silence is silence, and nothing is nothing" {
+    let (a, b) = unpack(pack([0.0; 50], [0.0; 50]), 7)
+    assert a.all({ x => x.abs() < 0.001 }) && b.all({ x => x.abs() < 0.001 })
+    assert unpack([], 3).0.is_empty()
+}

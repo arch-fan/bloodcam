@@ -1,0 +1,96 @@
+/// The icon of the tray, that says what the others have of you.
+namespace live.eye
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct Props {
+    pub camera: str = ""
+    pub microphone: str = ""
+    /// What each eye says: all, without video, without sound and neither, and then the two with the video frozen.
+    pub says: Vec<str> = []
+    /// The addresses of the eyes, in the same order.
+    pub eyes: Vec<str> = []
+    /// What is before and after the key F.
+    pub press: str = ""
+    pub freeze: str = ""
+}
+
+pub struct State { words: Props, camera: bool = true, microphone: bool = true, frozen: bool = false }
+
+@derive(Copy)
+pub enum Msg { Camera(bool), Microphone(bool), Freeze }
+
+priv fn init(move p: Props) -> State { State { words: move p } }
+
+priv fn on(mut s: State, move msg: Msg, mut _c: web.Cmds<Msg>) {
+    match msg {
+        .Camera(on) => {
+            s.camera = on
+            s.frozen = false
+        }
+        .Microphone(on) => s.microphone = on
+        // As in the program, there is nothing to freeze with the camera off.
+        .Freeze => s.frozen = s.camera && !s.frozen
+    }
+}
+
+/// Which one of the eyes it is.
+priv fn State.eye(s: State) -> u64 { (if s.camera && !s.frozen { 0 } else { 1 }) + if s.microphone { 0 } else { 2 } }
+
+priv fn State.says(s: State) -> str {
+    let i = if s.frozen { if s.microphone { 4 } else { 5 } } else { s.eye() }
+    if i < s.words.says.len() { s.words.says[i].clone() } else { "" }
+}
+
+priv fn listen(_s: State, mut sub: web.Subs<Msg>) { sub.shortcut("f", .Freeze) }
+
+priv fn draw(s: State, mut v: web.View<Msg>) {
+    v.div(class: "looks") { v =>
+        for i in 0..s.words.eyes.len() {
+            v.el("img", class: if i == s.eye() { "seen" } else { "" }) { v =>
+                v.attr("src", s.words.eyes[i])
+                v.attr("width", "512")
+                v.attr("height", "512")
+                v.attr("loading", "lazy")
+                v.attr("alt", "")
+            }
+        }
+        v.p(role: "status") { v => v.text(s.says()) }
+    }
+    v.div(class: "ticks") { v =>
+        tick("camera", s.words.camera, .Camera, s.camera, { on => .Camera(on) }, mut v)
+        tick("microphone", s.words.microphone, .Microphone, s.microphone, { on => .Microphone(on) }, mut v)
+        v.button_with("freeze", .Freeze, class: "freeze", disabled: !s.camera) { v =>
+            v.aria(.Pressed(s.frozen))
+            live.icon(.Freeze, mut v)
+            v.span { v =>
+                v.text(s.words.press.concat(" "))
+                v.kbd { v => v.text("F") }
+                v.text(" ".concat(s.words.freeze))
+            }
+        }
+    }
+}
+
+priv fn tick(key: str, name: str, what: live.Icon, now: bool, send: fn(bool) -> Msg, mut v: web.View<Msg>) {
+    v.el("label", class: "tick") { v =>
+        live.icon(what, mut v)
+        v.text(name)
+        v.checkbox(key, name, now) { on => send(on) }
+    }
+}
+
+pub fn app() -> web.App<State, Msg, Props> { web.App.from("eye", init, draw, on).listen(listen) }
+
+test "the eye is open only while they see you live, and has its point while they do not hear you" {
+    let t = web.TestApp.new(app(), Props { says: ["all", "no video", "no sound", "neither", "frozen", "frozen and no sound"], eyes: ["0", "1", "2", "3"] })?
+    assert t.state().eye() == 0
+    t.shortcut("f")
+    assert t.state().eye() == 1 && t.render_html().contains("frozen")
+    t.shortcut("f")
+    assert t.state().eye() == 0
+    assert t.toggle("microphone", false) && t.state().eye() == 2
+    assert t.toggle("camera", false) && t.state().eye() == 3
+    // With the camera off there is no picture to freeze.
+    t.shortcut("f")
+    assert !t.state().frozen && t.render_html().contains("neither")
+}

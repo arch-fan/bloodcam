@@ -1,0 +1,124 @@
+/// How long Bloodcam and others take with the same, as a race: each bar runs at its speed, much slower than it is.
+namespace live.race
+
+/// Who runs, and where.
+@derive(Eq, Show, Default, web.Wire)
+pub struct Runner {
+    pub who: str = ""
+    pub place: str = ""
+    pub ms: f32 = 0.0
+    /// The same time, as it is written in each language.
+    pub text: str = ""
+}
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct Props {
+    /// Whether it is that of the microphone, and not that of the camera.
+    pub microphone: bool = false
+    pub what: str = ""
+    pub of: str = ""
+    pub again: str = ""
+    pub runners: Vec<Runner> = []
+}
+
+pub struct State { words: Props, at: f32 = 0.0, runs: bool = false, ran: bool = false }
+
+@derive(Copy)
+pub enum Msg { Again, Seen(bool) }
+
+/// How long the slowest one runs, in seconds.
+priv const LONG: f32 = 2.6
+
+priv fn init(move p: Props) -> State { State { words: move p } }
+
+priv fn on(mut s: State, move msg: Msg, mut _c: web.Cmds<Msg>) {
+    if msg is .Seen(seen) && (!seen || s.ran) { return }
+    s.at = 0.0
+    s.runs = true
+    s.ran = true
+}
+
+priv fn listen(s: State, mut sub: web.Subs<Msg>) {
+    if !s.ran { sub.intersect("seen", .Root, threshold: 0.6) { e => .Seen(e.visible) } }
+}
+
+priv fn Props.slowest(p: Props) -> f32 {
+    let most = 0.001f32
+    for r in p.runners { most = std.f32.max(most, r.ms) }
+    most
+}
+
+priv fn bar(i: u64) -> web.Cell { web.Cell.named("bar").index(i) }
+priv fn time(i: u64) -> web.TextCell { web.TextCell.named("time").index(i) }
+
+/// Before it is seen they wait at the start.
+priv fn tick(mut s: State, dt: f32, mut f: web.Frame) -> bool {
+    if s.runs { s.at += dt }
+    if f.reduced_motion() { s.at = LONG }
+    for i in 0..s.words.runners.len() {
+        let r = s.words.runners[i]
+        let now = s.at / LONG * s.words.slowest()
+        if now >= r.ms {
+            f.snap(bar(i), 1.0)
+            f.snap_text(time(i), r.text)
+        } else {
+            f.snap(bar(i), now / r.ms)
+            f.snap_text(time(i), like(r.text, now))
+        }
+    }
+    s.runs = s.runs && s.at < LONG
+    s.runs
+}
+
+/// `ms` written as `text`: with the same digits after the same point.
+priv fn like(text: str, ms: f32) -> str {
+    let point = if text.contains(",") { "," } else if text.contains(".") { "." } else { return "${ms.round().to_u64()} ms" }
+    let tenths = (ms * 10.0).round().to_u64()
+    "${tenths / 10}$point${tenths % 10} ms"
+}
+
+priv fn draw(s: State, mut v: web.View<Msg>) {
+    v.div(class: "what") { v =>
+        v.h3 { v =>
+            live.icon(if s.words.microphone { .Microphone } else { .Camera }, mut v)
+            v.text(s.words.what)
+        }
+        v.span { v => v.text(s.words.of) }
+        v.button_with("again", .Again, class: "again", label: s.words.again) { v => live.icon(.Again, mut v) }
+    }
+    v.ul { v =>
+        for i in 0..s.words.runners.len() {
+            let r = s.words.runners[i]
+            v.li(class: if i == 0 { "us" } else { "" }) { v =>
+                v.attr("style", "--long:${(r.ms / s.words.slowest() * 1000.0).round() / 10.0}%")
+                v.span(class: "who") { v =>
+                    v.el("b") { v => v.text(r.who) }
+                    v.text(" ")
+                    v.text(r.place)
+                }
+                v.span(class: "time") { v => v.bind_text(time(i), r.text) }
+                v.span(class: "track", decorative: true) { v => v.el("i") { v => v.bind_cell(.Style("--run", .Raw), bar(i)) } }
+            }
+        }
+    }
+}
+
+pub fn app() -> web.App<State, Msg, Props> { web.App.from("race", init, draw, on).listen(listen).tick(tick) }
+
+test "each one gets there when it has to, and the numbers end as they are" {
+    let runners: Vec<Runner> = [Runner { who: "Bloodcam", ms: 8.4, text: "8,4 ms" }, Runner { who: "Other", ms: 77.0, text: "77 ms" }]
+    let t = web.TestApp.new(app(), Props { what: "a", again: "Again", runners })?
+    assert !t.frame(50.0) && t.cell_value(bar(0)) == .Some(0.0)
+    t.send(.Seen(true))
+    // A fifth of the race: the first one has ended, and the other one is there.
+    for _ in 0..11 { assert t.frame(50.0) }
+    assert t.cell_value(bar(0)) == .Some(1.0)
+    assert ((t.cell_value(bar(1)) ?? 0.0) - 0.2115).abs() < 0.01
+    while t.frame(50.0) {}
+    assert t.cell_value(bar(1)) == .Some(1.0)
+    // It runs once by itself, and again when somebody asks.
+    t.send(.Seen(true))
+    assert !t.frame(50.0)
+    assert t.click("again") && t.frame(50.0)
+    assert like("4,7 ms", 1.26) == "1,3 ms" && like("77 ms", 30.4) == "30 ms"
+}

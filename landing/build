@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Writes the page in `dist`: first what moves in it, as WebAssembly, and then all the rest.
+set -euo pipefail
+cd "$(dirname "$0")"
+
+# The compiler of C that the shell sets is for this computer, and not for a browser.
+env -u BLOOD_CC -u BLOOD_DEV_CC -u BLOOD_RELEASE_CC -u BLOOD_TEST_CC \
+  blood build live.bw_call -o live.wasm --emit cdylib --target wasm32-unknown-unknown --opt z --lto full --strip-blame
+# `nix develop` has it, and says where: nix/landing.nix.
+cp --no-preserve=mode "${BLOODCAM_AUDIO:?is what plays the sounds: run this in nix develop}" blood-audio.min.js
+blood run landing.main

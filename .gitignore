@@ -1,4 +1,6 @@
 /bloodcam
 /result
 /dist
-/site
+/landing/dist
+/landing/live.wasm
+/landing/blood-audio.min.js
