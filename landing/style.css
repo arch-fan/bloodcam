@@ -15,7 +15,7 @@
   --red-ink: #f4475f;
   --blood: linear-gradient(#ff3f58, #ee1736);
   --side: clamp(1.25rem, 5vw, 6rem);
-  --dots: clamp(260px, 21vw, 420px);
+  --dots: clamp(160px, 18vw, 380px);
   --ease: cubic-bezier(0.16, 1, 0.3, 1);
   color-scheme: dark;
   scrollbar-color: var(--rim) var(--ground);
@@ -63,10 +63,12 @@ h2.two span { display: block; }
 /* All of it starts red, and comes apart up to where the room is. */
 .stage { --from: 41vw; position: absolute; inset: 0; background: var(--red); mask: url(across.svg) var(--from) 0 / var(--dots) calc(var(--dots) * 0.8908) repeat-y, linear-gradient(#000 0 0) calc(var(--from) + var(--dots) - 1px) 0 no-repeat; animation: apart 1.7s 0.15s var(--ease) backwards; }
 @keyframes apart { from { mask-position: calc(-1 * var(--dots)) 0, 0 0; } }
-.plates { position: absolute; inset: 0 0 0 var(--from); container-type: inline-size; }
-.plates::after { content: ""; position: absolute; z-index: 3; inset: 0; background: linear-gradient(90deg, var(--red), rgb(214 20 48 / 0.8) calc(var(--dots) * 0.55), rgb(160 14 36 / 0.3) var(--dots), transparent calc(var(--dots) * 1.5)); pointer-events: none; }
+.plates { position: absolute; inset: 0 0 0 var(--from); container-type: size; }
+.plates::after { content: ""; position: absolute; z-index: 3; inset: 0; background: linear-gradient(90deg, var(--red), rgb(214 20 48 / 0.8) calc(var(--dots) * 0.5), rgb(160 14 36 / 0.3) calc(var(--dots) * 0.85), transparent calc(var(--dots) * 1.1)); pointer-events: none; }
 .plate, .plate img, .statue { --edge: min(60cqw, 420px); position: absolute; inset: 0; width: 100%; height: 100%; }
-.plate img, .statue { object-fit: cover; object-position: 52% 50%; }
+/* `--wide` is how wide the picture is. The head goes from 32% to 65.5% of it, and starts where the dots end: if it does not fit
+   there, it is in the middle of what they leave. */
+.plate img, .statue { --wide: max(100cqw, 177.78cqh); object-fit: cover; object-position: clamp(100cqw - var(--wide), min(var(--dots) - 0.32 * var(--wide), 50cqw + 0.45 * var(--dots) - 0.4875 * var(--wide)), 0px) 50%; }
 /* The room that goes bleeds away over the one that comes: first its picture comes apart, and then the red that it leaves. */
 .plate, .plate img { mask: url(across.svg) calc(-1 * var(--edge)) 0 / var(--edge) calc(var(--edge) * 0.8908) repeat-y, linear-gradient(#000 0 0) 0 0 no-repeat; }
 .plate { background: var(--red); }
@@ -84,7 +86,7 @@ h2.two span { display: block; }
 @keyframes over-color { from, 82% { opacity: 1; } }
 @keyframes over-picture { from, 82% { opacity: 1; } }
 .says { position: relative; z-index: 2; width: 47vw; padding: 1rem 0 2rem var(--side); }
-.says h1 { font: 600 clamp(1.5rem, 2.45vw, 3rem)/1.25 Mono, monospace; letter-spacing: -0.02em; }
+.says h1 { max-width: 36vw; font: 600 clamp(1.5rem, 2.45vw, 3rem)/1.25 Mono, monospace; letter-spacing: -0.02em; }
 .says h1 > span { display: block; text-wrap: balance; }
 .brand img { width: clamp(4.5rem, 7vw, 8.5rem); height: auto; margin: 0 0 0.35rem -0.35rem; }
 .brand .name { display: block; width: max-content; margin-left: -0.02em; font-size: clamp(4.5rem, 8.9vw, 11rem); line-height: 1.12; letter-spacing: 0; background: var(--blood) text; -webkit-text-fill-color: transparent; }
@@ -231,7 +233,7 @@ footer nav a { display: inline-flex; align-items: center; gap: 0.5em; padding: 0
   .way > * { grid-column: 1; }
   .way .logo { grid-column: 2; grid-row: 1 / span 6; aspect-ratio: 1; }
 }
-@media (max-width: 899px) {
+@media (max-width: 899px), (max-aspect-ratio: 1) {
   .start { display: flex; flex-direction: column; align-items: stretch; min-height: 0; }
   .start::after { content: none; }
   .languages { top: 0.75rem; }
@@ -245,7 +247,7 @@ footer nav a { display: inline-flex; align-items: center; gap: 0.5em; padding: 0
   .brand img { width: min(15.5vw, 7.5rem); margin: 0 0 0 -0.3rem; }
   .brand .name { font-size: min(18.6vw, 9rem); }
   .says .lead { max-width: 58ch; margin-top: 0.9rem; }
-  .says h1 { font-size: clamp(1.25rem, 5.7vw, 2.1rem); }
+  .says h1 { max-width: none; font-size: clamp(1.25rem, 5.7vw, 2.1rem); }
   .acts { margin-top: 1.25rem; }
   .acts .button { flex: 1 1 auto; }
   .free { font-size: 0.9375rem; letter-spacing: -0.01em; }
