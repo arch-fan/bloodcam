@@ -226,7 +226,7 @@ priv fn round_bytes(x: [f32], largest: f32, mut to: [u32]) -> (f32, f32) {
     for i in 0..x.len() / 16 {
         let c = x[i * 16..i * 16 + 16]
         let (a, b) = (std.simd.f32x8.fma(load(c, 0) - from, scale, whole), std.simd.f32x8.fma(load(c, 1) - from, scale, whole))
-        join_bytes(bits(a), bits(b), mut to[i * 4..i * 4 + 4])
+        join_bytes(std.simd.f32x8.to_bits(a), std.simd.f32x8.to_bits(b), mut to[i * 4..i * 4 + 4])
     }
     (range * (1.0 / largest), least)
 }
