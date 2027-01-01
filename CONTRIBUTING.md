@@ -72,12 +72,14 @@ Nix builds the program with its own compiler and libraries, in `nix/`.
 ## The page
 
 [The page](https://arch-fan.github.io/bloodcam/) is in `landing`, in English and in Spanish. It is made with
-[blood-web](https://github.com/anomalyco/blood-web), and nothing of the program needs it: it has a lock of its own.
+[blood-web](https://github.com/anomalyco/blood-web), and nothing of the program needs it: it has a lock of its own. What moves
+in it is in `landing/live`, in Blood too: the same code writes it in the page and runs in the browser, as WebAssembly.
 
 ```sh
 cd landing
-blood run landing.main   # Writes it in landing/dist
-blood pkg update         # Takes what `rev` of package.blood says, after changing it
+./build           # Writes it in landing/dist
+blood test        # Also what moves, without a browser
+blood pkg update  # Takes what `rev` says in both package.blood, after changing it
 ```
 
 It is made for `/bloodcam/`, so to look at it serve a folder where `bloodcam` is a link to `landing/dist`. A change is

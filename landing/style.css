@@ -46,7 +46,7 @@ h2.two span { display: block; }
 .button.quiet:hover { border-color: var(--red); filter: none; }
 
 .icon { flex: none; width: 1.25em; height: 1.25em; fill: currentColor; }
-.icon[fill="none"] { fill: none; }
+.icon .line { fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; }
 
 /* The switch of the program. */
 .switch { display: inline-flex; max-width: 100%; padding: 3px; gap: 2px; border: 1px solid var(--rim); border-radius: 9px; background: var(--ground); }
@@ -73,9 +73,16 @@ h2.two span { display: block; }
 .plate[hidden] { display: block; z-index: 1; visibility: hidden; pointer-events: none; transition: mask-position 1.2s 0.16s cubic-bezier(0.4, 0, 0.4, 1), visibility 0s 1.36s; }
 .plate[hidden], .plate[hidden] img { mask-position: 100cqw 0, calc(100cqw + var(--edge)) 0; }
 .plate[hidden] img { transition: mask-position 1.2s cubic-bezier(0.4, 0, 0.4, 1); }
-/* Meanwhile the statue does not move. */
-.statue { z-index: 2; opacity: 0; transition: opacity 0.3s; pointer-events: none; }
-.changing .statue { opacity: 1; transition: none; }
+/* Meanwhile the statue does not move. Each room has its own name for the same, because only another name starts it again. */
+.statue { z-index: 2; opacity: 0; pointer-events: none; animation: 1.7s linear; }
+.plates:has(#background-off:not([hidden])) .statue { animation-name: over-off; }
+.plates:has(#background-blur:not([hidden])) .statue { animation-name: over-blur; }
+.plates:has(#background-color:not([hidden])) .statue { animation-name: over-color; }
+.plates:has(#background-picture:not([hidden])) .statue { animation-name: over-picture; }
+@keyframes over-off { from, 82% { opacity: 1; } }
+@keyframes over-blur { from, 82% { opacity: 1; } }
+@keyframes over-color { from, 82% { opacity: 1; } }
+@keyframes over-picture { from, 82% { opacity: 1; } }
 .says { position: relative; z-index: 2; width: 47vw; padding: 1rem 0 2rem var(--side); }
 .says h1 { font: 600 clamp(1.5rem, 2.45vw, 3rem)/1.25 Mono, monospace; letter-spacing: -0.02em; }
 .says h1 > span { display: block; text-wrap: balance; }
@@ -93,20 +100,15 @@ section > h2 + .lead { margin-top: 1.5rem; }
 .sound { padding-bottom: clamp(13rem, 19vw, 17rem); background: linear-gradient(transparent 30%, #2b0910); }
 .player { margin: clamp(2rem, 4vw, 3.5rem) 0 1.5rem; }
 .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; margin-bottom: clamp(1.5rem, 3vw, 2.5rem); }
-.controls[hidden] { display: none; }
 .play { width: 4rem; height: 4rem; padding: 0; border-radius: 50%; font-size: 1.25rem; }
-.play .icon + .icon, .on .play .icon { display: none; }
-.on .play .icon + .icon { display: block; }
-.wave { display: flex; align-items: center; height: clamp(8rem, 19vw, 17rem); }
-.live .wave { cursor: pointer; }
-.wave i { --late: 0ms; position: relative; flex: 1; height: 100%; transition: opacity 0.2s; }
+/* `--now` is where the sound is, and `--from` where it was when it changed: the noise goes from there to both sides. */
+.wave { height: clamp(8rem, 19vw, 17rem); cursor: pointer; }
+.bars { display: flex; align-items: center; height: 100%; }
+.wave i { --late: calc(max(var(--i) - var(--from), var(--from) - var(--i)) * 480ms); position: relative; flex: 1; height: 100%; }
 .wave i::before, .wave i::after { content: ""; position: absolute; top: 50%; left: 50%; width: 56%; height: max(3px, calc(var(--a) * 1%)); border-radius: 99px; background: #6b6b6b; transform: translate(-50%, -50%); transition: height 0.5s var(--ease) var(--late), opacity 0.5s var(--late); }
 .wave i::after { height: max(3px, calc(var(--b) * 1%)); background: var(--red-ink); }
-.clean .wave i::before { height: max(3px, calc(var(--b) * 1%)); opacity: 0; }
-.on .wave i, .moved .wave i { opacity: 0.45; }
-.on .wave .gone, .moved .wave .gone { opacity: 1; }
-.player audio { width: 100%; margin-top: 1rem; }
-.live audio { display: none; }
+.clean i::before { height: max(3px, calc(var(--b) * 1%)); opacity: 0; }
+.on i { opacity: calc(0.45 + 0.55 * clamp(0, (var(--now, 0) - var(--i)) * 96 + 1, 1)); }
 
 /* A field of blood, that comes as the room goes. */
 .fast { background: var(--red); color: var(--ground); padding-top: clamp(2rem, 3vw, 3rem); padding-bottom: clamp(2rem, 4vw, 3.5rem); }
@@ -121,8 +123,12 @@ section > h2 + .lead { margin-top: 1.5rem; }
 .fast :focus-visible { outline-color: var(--ground); }
 .fast ::selection { background: var(--ground); color: var(--red-ink); }
 .races { display: grid; gap: clamp(2.5rem, 5vw, 5rem); margin-top: clamp(2.5rem, 4vw, 3.5rem); }
-.race h3 { display: flex; align-items: center; gap: 0.6em; font: 400 clamp(1.375rem, 2.4vw, 2.125rem)/1.15 Head, monospace; }
-.race h3 span { margin-left: auto; font: 600 1rem/1.2 Mono, monospace; }
+.what { display: flex; align-items: center; gap: 0.5rem; }
+.what h3 { display: flex; align-items: center; gap: 0.6em; font: 400 clamp(1.375rem, 2.4vw, 2.125rem)/1.15 Head, monospace; }
+.what > span { margin-left: auto; font-weight: 600; font-size: 1rem; text-align: right; }
+.again { display: grid; place-items: center; width: 2.75rem; height: 2.75rem; margin-right: -0.7rem; border: 0; border-radius: 50%; background: none; transition: background 0.2s, rotate 0.5s var(--ease); }
+.again:hover { background: rgb(10 10 10 / 0.13); }
+.again:active { rotate: 90deg; transition-duration: 0s; }
 .race ul { display: grid; gap: 1.1rem; margin-top: 1.25rem; padding: 0; list-style: none; }
 .race li { display: grid; grid-template-columns: 1fr auto; gap: 0.35rem 1.5rem; align-items: baseline; }
 .race .time { font: 400 clamp(1.25rem, 2vw, 1.75rem)/1 Head, monospace; }
@@ -130,11 +136,8 @@ section > h2 + .lead { margin-top: 1.5rem; }
 .race .us .who { font-size: 1.25rem; }
 .race .who b { margin-right: 0.35em; }
 .track { grid-column: 1 / -1; height: clamp(0.9rem, 1.8vw, 1.6rem); border-radius: 99px; background: rgb(10 10 10 / 0.13); }
-.track i { display: block; width: calc(var(--long) * 1%); height: 100%; border-radius: 99px; background: rgb(10 10 10 / 0.42); }
+.track i { display: block; width: var(--long); height: 100%; border-radius: 99px; background: rgb(10 10 10 / 0.42); clip-path: inset(0 calc((1 - var(--run, 1)) * 100%) 0 0 round 99px); }
 .us .track i { background: var(--ground); }
-/* Each one takes some forty times what it takes. */
-.ready .track i { clip-path: inset(0 100% 0 0 round 99px); }
-.run .track i { clip-path: inset(0 0 0 0 round 99px); transition: clip-path calc(var(--long) * 30ms) linear 0.2s; }
 .races + .note { margin-top: clamp(2.5rem, 5vw, 4rem); font-size: 1.0625rem; }
 
 .stays { padding-block: clamp(3rem, 7vw, 6rem); }
@@ -148,9 +151,9 @@ section > h2 + .lead { margin-top: 1.5rem; }
 .eye { padding-top: clamp(13rem, 20vw, 17rem); padding-bottom: clamp(3rem, 7vw, 6rem); }
 .try { display: grid; gap: clamp(2rem, 5vw, 5rem); align-items: center; margin-top: clamp(2rem, 4vw, 3.5rem); }
 .looks { display: grid; justify-items: center; text-align: center; }
-.looks p { grid-area: 1 / 1; display: grid; justify-items: center; gap: 1rem; visibility: hidden; opacity: 0; font: 400 clamp(1.375rem, 2.2vw, 2rem)/1.2 Head, monospace; transition: opacity 0.2s, visibility 0s 0.2s; }
-.looks img { width: clamp(13rem, 25vw, 22rem); height: auto; }
-.try:has(.camera:checked):has(.microphone:checked) .both, .try:has(.camera:not(:checked)):has(.microphone:checked) .unseen, .try:has(.camera:checked):has(.microphone:not(:checked)) .unheard, .try:not(:has(:checked)) .none { visibility: visible; opacity: 1; transition: opacity 0.2s; }
+.looks p { min-height: 1.2em; margin-top: 1rem; font: 400 clamp(1.375rem, 2.2vw, 2rem)/1.2 Head, monospace; }
+.looks img { grid-area: 1 / 1; width: clamp(13rem, 25vw, 22rem); height: auto; opacity: 0; transition: opacity 0.2s; }
+.looks .seen { opacity: 1; }
 .ticks { display: grid; gap: 0.75rem; }
 .tick { display: flex; align-items: center; gap: 0.9rem; min-height: 4.5rem; padding: 0 1.25rem; border: 1px solid var(--rim); border-radius: 10px; background: var(--card); font-size: 1.25rem; cursor: pointer; transition: border-color 0.2s; }
 .tick:hover { border-color: var(--red); }
@@ -159,7 +162,11 @@ section > h2 + .lead { margin-top: 1.5rem; }
 .tick input::before { content: ""; display: block; height: 100%; aspect-ratio: 1; border-radius: 50%; background: var(--soft); transition: translate 0.25s var(--ease), background 0.2s; }
 .tick input:checked { border-color: transparent; background: var(--blood) border-box; }
 .tick input:checked::before { translate: 1.5rem; background: var(--ink); }
-.freeze { display: flex; align-items: center; gap: 0.9rem; margin-top: 0.75rem; padding: 0 1.25rem; color: var(--soft); max-width: 52ch; }
+.freeze { display: flex; align-items: center; gap: 0.9rem; padding: 0.9rem 1.25rem; border: 1px solid transparent; border-radius: 10px; background: none; color: var(--soft); text-align: left; transition: color 0.2s, border-color 0.2s, background-color 0.2s, opacity 0.2s; }
+.freeze:hover { border-color: var(--rim); color: var(--ink); }
+.freeze:disabled { opacity: 0.5; cursor: default; }
+.freeze[aria-pressed="true"] { border-color: var(--red); background: #1f0a0f; color: var(--ink); }
+.freeze[aria-pressed="true"] kbd { border-bottom-width: 1px; translate: 0 1px; }
 .freeze .icon { color: var(--red-ink); font-size: 1.25em; }
 kbd { display: inline-block; min-width: 1.9em; padding: 0.1em 0.5em; border: 1px solid var(--rim); border-bottom-width: 3px; border-radius: 6px; background: #1c1c1c; color: var(--ink); font: 600 1em/1.4 Mono, monospace; text-align: center; }
 
@@ -205,6 +212,9 @@ footer { display: grid; gap: 1.5rem; padding: clamp(3rem, 6vw, 5rem) var(--side)
 footer .name { font-size: clamp(3rem, 6vw, 5rem); line-height: 1.1; }
 footer nav { display: flex; flex-wrap: wrap; gap: 0.5rem 2rem; }
 footer nav a { display: inline-flex; align-items: center; gap: 0.5em; padding: 0.5rem 0; }
+.blood { display: flex; align-items: center; gap: 0.5em; font: 400 clamp(1.5rem, 3vw, 2.75rem)/1.15 Head, monospace; letter-spacing: -0.02em; }
+.blood .icon { color: var(--red); }
+.blood b { display: inline-block; font-weight: 400; }
 .lost { display: grid; gap: 1.25rem; align-content: center; justify-items: start; min-height: 100svh; padding: var(--side); }
 .lost .name { font-size: clamp(5rem, 16vw, 12rem); line-height: 1.1; }
 .lost h1 { font: 600 clamp(1.3rem, 2vw, 2rem)/1.3 Mono, monospace; }
@@ -251,10 +261,14 @@ footer nav a { display: inline-flex; align-items: center; gap: 0.5em; padding: 0
   .controls .switch button { flex: 1; flex-direction: column; gap: 0.15rem; padding: 0.5rem 0.25rem; font-size: 0.9375rem; }
   .play { width: 3.75rem; height: 3.75rem; }
   .rows div { grid-template-columns: 1fr; gap: 0.5rem; }
+  .what h3 { gap: 0.4em; font-size: 1.25rem; letter-spacing: -0.02em; }
+  .what > span { font-size: 0.9375rem; letter-spacing: -0.02em; }
   .call dl div { grid-template-columns: 1fr; gap: 0.25rem; }
   .code pre { font-size: 0.9375rem; }
 }
 @media (max-width: 359px) { .switch button, .get > .switch button { font-size: 0.875rem; gap: 0.25em; padding: 0 0.15rem; } }
+/* Without the script all of this would be there to do nothing. */
+@media (scripting: none) { .controls, .tick input, .again { display: none; } .wave, .tick { cursor: auto; } }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
   *, ::before, ::after { animation: none !important; transition: none !important; }

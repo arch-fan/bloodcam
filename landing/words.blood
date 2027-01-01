@@ -4,7 +4,7 @@ namespace landing
 /// A way to install it. Each block is a title, the language of the code and the code.
 struct Way {
     id: str
-    icon: str
+    icon: live.Icon
     name: str
     needs: str
     blocks: Vec<(str, Code, str)>
@@ -13,15 +13,8 @@ struct Way {
     more_at: str
 }
 
+@derive(Copy)
 enum Code { Shell, Nix }
-
-/// Something that is done by Bloodcam and by others: who, where, how long it takes, and that in parts of the longest.
-struct Race {
-    icon: str
-    what: str
-    of: str
-    times: Vec<(str, str, str, u64)>
-}
 
 struct Words {
     lang: str
@@ -52,18 +45,19 @@ struct Words {
 
     fast: str
     fast_lead: str
-    races: [Race; 2]
+    races: [live.race.Props; 2]
     fast_note: str
     fast_more: str
 
     stays: str
     stays_lead: str
     /// An icon, what it is and what it does to leave you alone.
-    figures: [(str, str, str); 2]
+    figures: [(live.Icon, str, str); 2]
 
     eye: str
     eye_lead: str
-    eyes: [str; 4]
+    /// What each eye says, and then the two with the video frozen.
+    eyes: [str; 6]
     camera: str
     microphone: str
     /// What is before and after the key.
@@ -75,9 +69,11 @@ struct Words {
     copy: str
     copied: str
     in_call: str
-    steps: [(str, str, str); 2]
+    steps: [(live.Icon, str, str); 2]
     issue: str
 
+    /// Of what it is made.
+    blood: (str, str)
     license: str
     settings: str
     models: str
@@ -145,8 +141,8 @@ fn english() -> Words {
         fast: "9 times as fast."
         fast_lead: "Bloodcam runs the models with kernels of its own, for your GPU and for a single core of your CPU. Removing the background is 9 times as fast as ONNX Runtime on the CPU, and 3 times as fast as OpenVINO on the same GPU."
         races: [
-            Race { icon: "camera", what: "Background removal", of: "1080p", times: [("Bloodcam", "GPU", "8.4 ms", 11), ("OpenVINO", "GPU", "27 ms", 35), ("ONNX Runtime", "CPU", "77 ms", 100)] }
-            Race { icon: "microphone", what: "Noise removal", of: "10 ms of speech", times: [("Bloodcam", "1 core", "1.0 ms", 21), ("ONNX Runtime", "1 core", "4.7 ms", 100)] }
+            live.race.Props { what: "Background removal", of: "1080p", again: "Run it again", runners: [live.race.Runner { who: "Bloodcam", place: "GPU", ms: 8.4, text: "8.4 ms" }, live.race.Runner { who: "OpenVINO", place: "GPU", ms: 27.0, text: "27 ms" }, live.race.Runner { who: "ONNX Runtime", place: "CPU", ms: 77.0, text: "77 ms" }] }
+            live.race.Props { microphone: true, what: "Noise removal", of: "10 ms of speech", again: "Run it again", runners: [live.race.Runner { who: "Bloodcam", place: "1 core", ms: 1.0, text: "1.0 ms" }, live.race.Runner { who: "ONNX Runtime", place: "1 core", ms: 4.7, text: "4.7 ms" }] }
         ]
         fast_note: "The same model in each comparison. Shorter is faster."
         fast_more: "How it was measured"
@@ -154,13 +150,13 @@ fn english() -> Words {
         stays: "Bloodcam sends nothing."
         stays_lead: "No account. No server. Your picture and your voice are processed on your computer."
         figures: [
-            ("camera", "Camera", "When no call uses it, it switches off. So does its light.")
-            ("microphone", "Microphone", "When no app is listening, neither is Bloodcam.")
+            (live.Icon.Camera, "Camera", "When no call uses it, it switches off. So does its light.")
+            (live.Icon.Microphone, "Microphone", "When no app is listening, neither is Bloodcam.")
         ]
 
         eye: "Can they see you? Can they hear you?"
         eye_lead: "Check the eye in your system tray. Turn the camera or the mic off and watch it."
-        eyes: ["They see and hear you", "No live video", "No sound", "No live video, no sound"]
+        eyes: ["They see and hear you", "No live video", "No sound", "No live video, no sound", "They see your last frame", "They see your last frame, no sound"]
         camera: "Camera"
         microphone: "Microphone"
         freeze: ("Press", "to freeze your video. Everyone else sees the last frame.")
@@ -170,7 +166,7 @@ fn english() -> Words {
         ways: [
             Way {
                 id: "fedora"
-                icon: "fedora"
+                icon: .Fedora
                 name: "Fedora"
                 needs: "Fedora 44 and later."
                 blocks: [("Terminal", Code.Shell, FEDORA)]
@@ -180,7 +176,7 @@ fn english() -> Words {
             }
             Way {
                 id: "nix"
-                icon: "nixos"
+                icon: .Nix
                 name: "Nix"
                 needs: "Try it now or add it to your configuration."
                 blocks: [("Try Bloodcam", Code.Shell, TRY), ("Home Manager", Code.Nix, HOME)]
@@ -190,7 +186,7 @@ fn english() -> Words {
             }
             Way {
                 id: "others"
-                icon: "linux"
+                icon: .Linux
                 name: "Other distros"
                 needs: "Ubuntu 24.04, Debian 13, Arch and others as recent."
                 blocks: [("Terminal", Code.Shell, OTHERS)]
@@ -203,12 +199,13 @@ fn english() -> Words {
         copied: "Copied"
         in_call: "In your calling app"
         steps: [
-            ("camera", "Camera", "Select Bloodcam.")
-            ("microphone", "Microphone", "Keep your default one. Bloodcam already cleans it.")
+            (live.Icon.Camera, "Camera", "Select Bloodcam.")
+            (live.Icon.Microphone, "Microphone", "Keep your default one. Bloodcam already cleans it.")
         ]
         issue: "Report a problem"
 
-        license: "GPL 3.0. Bloodcam and this page are written in Blood."
+        blood: ("Written in Blood.", "This page too.")
+        license: "Free software, with license GPL 3.0."
         settings: "Settings"
         models: "Models and limits"
         lost: "Page not found."
@@ -251,8 +248,8 @@ fn spanish() -> Words {
         fast: "9 veces más rápido."
         fast_lead: "Bloodcam ejecuta los modelos con kernels propios, para tu GPU y para un solo núcleo de tu CPU. Quitar el fondo es 9 veces más rápido que con ONNX Runtime en la CPU, y 3 veces más que con OpenVINO en la misma GPU."
         races: [
-            Race { icon: "camera", what: "Quitar el fondo", of: "1080p", times: [("Bloodcam", "GPU", "8,4 ms", 11), ("OpenVINO", "GPU", "27 ms", 35), ("ONNX Runtime", "CPU", "77 ms", 100)] }
-            Race { icon: "microphone", what: "Quitar el ruido", of: "10 ms de voz", times: [("Bloodcam", "1 núcleo", "1,0 ms", 21), ("ONNX Runtime", "1 núcleo", "4,7 ms", 100)] }
+            live.race.Props { what: "Quitar el fondo", of: "1080p", again: "Otra vez", runners: [live.race.Runner { who: "Bloodcam", place: "GPU", ms: 8.4, text: "8,4 ms" }, live.race.Runner { who: "OpenVINO", place: "GPU", ms: 27.0, text: "27 ms" }, live.race.Runner { who: "ONNX Runtime", place: "CPU", ms: 77.0, text: "77 ms" }] }
+            live.race.Props { microphone: true, what: "Quitar el ruido", of: "10 ms de voz", again: "Otra vez", runners: [live.race.Runner { who: "Bloodcam", place: "1 núcleo", ms: 1.0, text: "1,0 ms" }, live.race.Runner { who: "ONNX Runtime", place: "1 núcleo", ms: 4.7, text: "4,7 ms" }] }
         ]
         fast_note: "El mismo modelo en cada comparación. Cuanto menos tarda, mejor."
         fast_more: "Cómo se ha medido"
@@ -260,13 +257,13 @@ fn spanish() -> Words {
         stays: "Bloodcam no envía nada."
         stays_lead: "Sin cuentas. Sin servidores. Tu imagen y tu voz se procesan en tu ordenador."
         figures: [
-            ("camera", "Cámara", "Cuando ninguna llamada la usa, se apaga. Y su luz también.")
-            ("microphone", "Micrófono", "Si ninguna aplicación lo usa, Bloodcam tampoco escucha.")
+            (live.Icon.Camera, "Cámara", "Cuando ninguna llamada la usa, se apaga. Y su luz también.")
+            (live.Icon.Microphone, "Micrófono", "Si ninguna aplicación lo usa, Bloodcam tampoco escucha.")
         ]
 
         eye: "¿Te ven? ¿Te oyen?"
         eye_lead: "Mira el ojo de la bandeja del sistema. Apaga la cámara o el micro y míralo."
-        eyes: ["Te ven y te oyen", "Sin vídeo en directo", "Sin sonido", "Sin vídeo en directo ni sonido"]
+        eyes: ["Te ven y te oyen", "Sin vídeo en directo", "Sin sonido", "Sin vídeo en directo ni sonido", "Ven el último fotograma", "Ven el último fotograma, sin sonido"]
         camera: "Cámara"
         microphone: "Micrófono"
         freeze: ("Pulsa", "para congelar la imagen. Los demás verán el último fotograma.")
@@ -276,7 +273,7 @@ fn spanish() -> Words {
         ways: [
             Way {
                 id: "fedora"
-                icon: "fedora"
+                icon: .Fedora
                 name: "Fedora"
                 needs: "Fedora 44 o posterior."
                 blocks: [("Terminal", Code.Shell, FEDORA)]
@@ -286,7 +283,7 @@ fn spanish() -> Words {
             }
             Way {
                 id: "nix"
-                icon: "nixos"
+                icon: .Nix
                 name: "Nix"
                 needs: "Pruébalo o añádelo a tu configuración."
                 blocks: [("Probar Bloodcam", Code.Shell, TRY), ("Home Manager", Code.Nix, HOME)]
@@ -296,7 +293,7 @@ fn spanish() -> Words {
             }
             Way {
                 id: "others"
-                icon: "linux"
+                icon: .Linux
                 name: "Otras distros"
                 needs: "Ubuntu 24.04, Debian 13, Arch y otras igual de recientes."
                 blocks: [("Terminal", Code.Shell, OTHERS)]
@@ -309,12 +306,13 @@ fn spanish() -> Words {
         copied: "Copiado"
         in_call: "En tu aplicación de videollamadas"
         steps: [
-            ("camera", "Cámara", "Selecciona Bloodcam.")
-            ("microphone", "Micrófono", "Deja el predeterminado. Bloodcam ya lo limpia.")
+            (live.Icon.Camera, "Cámara", "Selecciona Bloodcam.")
+            (live.Icon.Microphone, "Micrófono", "Deja el predeterminado. Bloodcam ya lo limpia.")
         ]
         issue: "Comunicar un problema"
 
-        license: "GPL 3.0. Tanto Bloodcam como esta página están escritos en Blood."
+        blood: ("Escrito en Blood.", "Esta página también.")
+        license: "Software libre, con licencia GPL 3.0."
         settings: "Ajustes"
         models: "Modelos y límites"
         lost: "Página no encontrada."

@@ -4,17 +4,17 @@ namespace landing
 /// How wide the picture of the start is, for the browser to choose its size.
 const SIZES: str = "(min-width: 900px) 125vh, 130vw"
 
-fn draw(w: Words, files: Files, sounds: (str, str), waves: str, mut v: web.View<()>) {
+fn draw(w: Words, files: Files, sound: Sound, mut v: web.View<()>) {
     v.link("#install", class: "skip") { v => v.text(w.get) }
     draw_start(w, files, mut v)
     v.main { v =>
-        draw_sound(w, files, sounds, waves, mut v)
-        draw_races(w, files, mut v)
+        draw_sound(w, sound, mut v)
+        draw_races(w, mut v)
         draw_eye(w, files, mut v)
-        draw_figures(w, files, mut v)
+        draw_figures(w, mut v)
         draw_ways(w, files, mut v)
     }
-    draw_end(w, files, mut v)
+    draw_end(w, mut v)
 }
 
 fn draw_lost(w: Words, mut v: web.View<()>) {
@@ -24,8 +24,6 @@ fn draw_lost(w: Words, mut v: web.View<()>) {
         v.p { v => v.link(BASE.concat("/"), class: "button") { v => v.text(w.back) } }
     }
 }
-
-priv fn icon(files: Files, name: str, mut v: web.View<()>) { v.html(web.Html.trusted(files.icons.get_cloned(name) ?? "")) }
 
 /// The two languages, as a switch of the program.
 priv fn draw_languages(w: Words, mut v: web.View<()>) {
@@ -89,12 +87,12 @@ priv fn draw_start(w: Words, files: Files, mut v: web.View<()>) {
                 v.link("#sound", class: "button quiet") { v => v.text(w.hear) }
             }
             v.p(class: "free") { v =>
-                icon(files, "linux", mut v)
+                live.icon(.Linux, mut v)
                 v.text(w.free)
             }
         }
         v.div(class: "switch backgrounds", role: "tablist", label: w.background) { v =>
-            for i in 0..PLATES.len() { tab("background", PLATES[i], i == 0, mut v) { v => v.text(w.backgrounds[i]) } }
+            for i in 0..PLATES.len() { tab("background", PLATES[i], i == 0, "", mut v) { v => v.text(w.backgrounds[i]) } }
         }
     }
 }
@@ -107,81 +105,29 @@ priv fn picture(file: str, side: str, mut v: web.View<()>) {
     v.attr("alt", "")
 }
 
-/// The same seconds as the microphone hears them and as Bloodcam leaves them. With the script both sound at once, and the switch
-/// chooses which one is heard. Without it there are two plain players.
-priv fn draw_sound(w: Words, files: Files, sounds: (str, str), waves: str, mut v: web.View<()>) {
+/// The same seconds as the microphone hears them and as Bloodcam leaves them.
+priv fn draw_sound(w: Words, sound: Sound, mut v: web.View<()>) {
     v.section(class: "sound", id: "sound") { v =>
         title(w.sound, mut v)
         v.p(class: "lead") { v => v.text(w.sound_lead) }
-        v.div(class: "player") { v =>
-            v.div(class: "controls", hidden: true) { v =>
-                v.el("button", class: "button play", label: w.play) { v =>
-                    v.attr("type", "button")
-                    v.attr("data-play", w.play)
-                    v.attr("data-pause", w.pause)
-                    icon(files, "play", mut v)
-                    icon(files, "pause", mut v)
-                }
-                v.div(class: "switch", role: "group", label: "Bloodcam") { v =>
-                    for (name, drawing, on) in [(w.before.clone(), "noise", false), (w.after.clone(), "drop", true)] {
-                        v.el("button") { v =>
-                            v.attr("type", "button")
-                            v.attr("aria-pressed", if on { "false" } else { "true" })
-                            icon(files, drawing, mut v)
-                            v.text(name)
-                        }
-                    }
-                }
-            }
-            v.html(web.Html.trusted(wave(waves)))
-            for (name, file) in [(w.before.clone(), sounds.0.clone()), (w.after.clone(), sounds.1.clone())] {
-                v.el("audio", label: name) { v =>
-                    v.attr("src", file)
-                    v.attr("controls", "")
-                    v.attr("preload", "none")
-                }
-            }
+        let player = live.player.Props {
+            without: w.before.clone()
+            with: w.after.clone()
+            play: w.play.clone()
+            pause: w.pause.clone()
+            file: sound.file.clone()
+            all: sound.all.clone()
+            voice: sound.voice.clone()
         }
+        v.mount(live.player.app().with(move player), class: "player", boot: .Visible)
     }
 }
 
-/// How loud each part is, up to 100: in the first line all that is heard, and in the second one the voice. As in the bar of
-/// the program, what is red stays and what is grey is taken out.
-priv fn wave(lines: str) -> str {
-    let (both, out) = (lines.trim().lines(), "<div class=\"wave\" aria-hidden=\"true\">")
-    let (all, voice) = (both[0].split(" "), both[1].split(" "))
-    for i in 0..all.len() { out.push("<i style=\"--a:${all[i]};--b:${voice[i]}\"></i>") }
-    out.push("</div>")
-    out
-}
-
-priv fn draw_races(w: Words, files: Files, mut v: web.View<()>) {
+priv fn draw_races(w: Words, mut v: web.View<()>) {
     v.section(class: "fast") { v =>
         v.h2 { v => v.text(w.fast) }
         v.p(class: "lead") { v => v.text(w.fast_lead) }
-        v.div(class: "races") { v => for race in w.races {
-            v.div(class: "race") { v =>
-                v.h3 { v =>
-                    icon(files, race.icon, mut v)
-                    v.text(race.what)
-                    v.span { v => v.text(race.of) }
-                }
-                v.ul { v =>
-                    for (who, place, long, parts) in race.times {
-                        v.li(class: if who == "Bloodcam" { "us" } else { "" }) { v =>
-                            v.attr("style", "--long:$parts")
-                            v.span(class: "who") { v =>
-                                v.el("b") { v => v.text(who) }
-                                v.text(" ")
-                                v.text(place)
-                            }
-                            v.span(class: "time") { v => v.text(long) }
-                            v.span(class: "track", decorative: true) { v => v.el("i") { _ => } }
-                        }
-                    }
-                }
-            }
-        } }
+        v.div(class: "races") { v => for race in w.races { v.mount(live.race.app().with(race.clone()), class: "race", boot: .Visible) } }
         v.p(class: "note") { v =>
             v.text(w.fast_note)
             v.text(" ")
@@ -190,7 +136,7 @@ priv fn draw_races(w: Words, files: Files, mut v: web.View<()>) {
     }
 }
 
-priv fn draw_figures(w: Words, files: Files, mut v: web.View<()>) {
+priv fn draw_figures(w: Words, mut v: web.View<()>) {
     v.section(class: "stays") { v =>
         v.h2 { v => v.text(w.stays) }
         v.p(class: "lead") { v => v.text(w.stays_lead) }
@@ -198,7 +144,7 @@ priv fn draw_figures(w: Words, files: Files, mut v: web.View<()>) {
             for (drawing, what, how) in w.figures {
                 v.div { v =>
                     v.dt { v =>
-                        icon(files, drawing, mut v)
+                        live.icon(drawing, mut v)
                         v.text(what)
                     }
                     v.dd { v => v.text(how) }
@@ -219,46 +165,20 @@ priv fn title(text: str, mut v: web.View<()>) {
     }
 }
 
-/// The icon of the tray, with what closes it. The style chooses which one is seen from what is ticked.
+/// The icon of the tray, with what closes it.
 priv fn draw_eye(w: Words, files: Files, mut v: web.View<()>) {
     v.section(class: "eye") { v =>
         title(w.eye, mut v)
         v.p(class: "lead") { v => v.text(w.eye_lead) }
-        v.div(class: "try") { v =>
-            v.div(class: "looks", role: "status") { v =>
-                for i in 0..w.eyes.len() {
-                    v.p(class: ["both", "unseen", "unheard", "none"][i]) { v =>
-                        v.el("img") { v =>
-                            picture(files.eyes[i], "512", mut v)
-                            v.attr("loading", "lazy")
-                        }
-                        v.text(w.eyes[i])
-                    }
-                }
-            }
-            v.div(class: "ticks") { v =>
-                for (drawing, name) in [("camera", w.camera.clone()), ("microphone", w.microphone.clone())] {
-                    v.label(class: "tick") { v =>
-                        icon(files, drawing, mut v)
-                        v.text(name)
-                        v.el("input", class: drawing) { v =>
-                            v.attr("type", "checkbox")
-                            v.attr("role", "switch")
-                            v.attr("checked", "")
-                            v.attr("autocomplete", "off")
-                        }
-                    }
-                }
-                v.p(class: "freeze") { v =>
-                    icon(files, "freeze", mut v)
-                    v.span { v =>
-                        v.text(w.freeze.0.concat(" "))
-                        v.kbd { v => v.text("F") }
-                        v.text(" ".concat(w.freeze.1))
-                    }
-                }
-            }
+        let eye = live.eye.Props {
+            camera: w.camera.clone()
+            microphone: w.microphone.clone()
+            says: w.eyes.to_vec()
+            eyes: files.eyes.clone()
+            press: w.freeze.0.clone()
+            freeze: w.freeze.1.clone()
         }
+        v.mount(live.eye.app().with(move eye), class: "try", boot: .Visible)
     }
 }
 
@@ -270,8 +190,8 @@ priv fn draw_ways(w: Words, files: Files, mut v: web.View<()>) {
             v.attr("aria-labelledby", "ways")
             for i in 0..w.ways.len() {
                 let way = w.ways[i].clone()
-                tab("way", way.id, i == 0, mut v) { v =>
-                    icon(files, way.icon, mut v)
+                tab("way", way.id, i == 0, "os", mut v) { v =>
+                    live.icon(way.icon, mut v)
                     v.text(way.name)
                 }
             }
@@ -283,7 +203,7 @@ priv fn draw_ways(w: Words, files: Files, mut v: web.View<()>) {
                 for (drawing, what, how) in w.steps {
                     v.div { v =>
                         v.dt { v =>
-                            icon(files, drawing, mut v)
+                            live.icon(drawing, mut v)
                             v.text(what)
                         }
                         v.dd { v => v.text(how) }
@@ -292,18 +212,19 @@ priv fn draw_ways(w: Words, files: Files, mut v: web.View<()>) {
             }
         }
         v.link(REPO.concat("/issues/new/choose"), class: "button quiet") { v =>
-            icon(files, "github", mut v)
+            live.icon(.GitHub, mut v)
             v.text(w.issue)
         }
     }
 }
 
-/// A choice of a switch: it shows the part whose `id` is `group` and `panel`, and hides the others of `group`.
-priv fn tab(group: str, panel: str, chosen: bool, mut v: web.View<()>, body: (mut web.View<()>) -> ()) {
+/// A choice of a switch: it shows the part whose `id` is `group` and `panel`, and hides the others of `group`. With `query` the
+/// choice is in the address too, as in `?os=nix`.
+priv fn tab(group: str, panel: str, chosen: bool, query: str, mut v: web.View<()>, body: (mut web.View<()>) -> ()) {
     v.el("button") { v =>
         v.attr("type", "button")
         v.attr("aria-controls", "$group-$panel")
-        v.tap(.Tab { group: group.clone(), panel: panel.clone(), selected: chosen })
+        v.tap(.Tab { group: group.clone(), panel: panel.clone(), selected: chosen, query: query.clone() })
         body(mut v)
     }
 }
@@ -313,7 +234,7 @@ priv fn draw_way(w: Words, files: Files, way: Way, hidden: bool, mut v: web.View
     v.div(class: "way", id: id, role: "tabpanel", label: way.name, hidden: hidden) { v =>
         v.attr("data-bw-panel-group", "way")
         v.attr("data-bw-panel-id", way.id)
-        v.span(class: "logo", decorative: true) { v => v.attr("style", "--logo:url(${files.logos.get_cloned(way.icon) ?? ""})") }
+        v.span(class: "logo", decorative: true) { v => v.attr("style", "--logo:url(${files.logos.get_cloned(way.id) ?? ""})") }
         v.p(class: "needs") { v => v.text(way.needs) }
         for (title, of, code) in way.blocks {
             v.div(class: "code") { v =>
@@ -322,7 +243,7 @@ priv fn draw_way(w: Words, files: Files, way: Way, hidden: bool, mut v: web.View
                     v.el("button", label: w.copy) { v =>
                         v.attr("type", "button")
                         v.tap(.Copy { text: code.trim().clone(), done: w.copied.clone() })
-                        icon(files, "copy", mut v)
+                        live.icon(.Copy, mut v)
                         v.span { v => v.text(w.copy) }
                         v.span(class: "done") { v => v.text(w.copied) }
                     }
@@ -338,16 +259,24 @@ priv fn draw_way(w: Words, files: Files, way: Way, hidden: bool, mut v: web.View
     }
 }
 
-priv fn draw_end(w: Words, files: Files, mut v: web.View<()>) {
+priv fn draw_end(w: Words, mut v: web.View<()>) {
     v.footer { v =>
         v.p(class: "name") { v => v.text("Bloodcam") }
         v.nav(label: "Bloodcam") { v =>
             v.link(REPO, class: "github") { v =>
-                icon(files, "github", mut v)
+                live.icon(.GitHub, mut v)
                 v.text("GitHub")
             }
             v.link(REPO.concat("/blob/main/docs/settings.md")) { v => v.text(w.settings) }
             v.link(REPO.concat("/blob/main/docs/models.md")) { v => v.text(w.models) }
+        }
+        v.p(class: "blood") { v =>
+            live.icon(.Drop, mut v)
+            v.span { v =>
+                v.link("https://github.com/anomalyco/blood") { v => v.text(w.blood.0) }
+                v.text(" ")
+                v.el("b") { v => v.text(w.blood.1) }
+            }
         }
         v.p(class: "note") { v => v.text(w.license) }
     }

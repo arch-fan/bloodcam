@@ -9,13 +9,11 @@ const PLATES: [str; 4] = ["off", "blur", "color", "picture"]
 /// The addresses of what the pages share.
 struct Files {
     style: str
-    script: str
     /// Each picture, whole and half as wide.
     plates: Vec<(str, str)>
     statue: (str, str)
     eyes: Vec<str>
-    /// The drawings by their names, as SVG, and the addresses of those of each system.
-    icons: Map<str, str>
+    /// The sign of each system, by the name of its way.
     logos: Map<str, str>
 }
 
@@ -60,25 +58,26 @@ priv fn write_site(to: str) -> str needs { std.sys.Fs } fails { std.sys.IoError,
     }
     let files = Files {
         style: site.add_asset_bytes("style.css", std.bytes.of_str(style))
-        script: site.add_asset("page.js", "page.js")?
         plates: []
         statue: (site.add_asset("statue.avif", "pictures/statue.avif")?, site.add_asset("statue-960.avif", "pictures/statue-960.avif")?)
         eyes: []
-        icons: Map.new()
         logos: Map.new()
     }
-    for name in ["camera", "microphone", "noise", "freeze", "drop", "play", "pause", "copy", "fedora", "nixos", "linux", "github"] {
-        files.icons.insert(name.clone(), std.sys.Fs.read_text("icons/$name.svg")?.trim().replace("<svg ", "<svg class=\"icon\" aria-hidden=\"true\" "))
-    }
-    for name in ["fedora", "nixos", "linux"] { files.logos.insert(name.clone(), site.add_asset("$name.svg", "icons/$name.svg")?) }
+    for way in english().ways { files.logos.insert(way.id.clone(), site.add_asset_bytes("${way.id}.svg", std.bytes.of_str(way.icon.svg()))) }
     for name in PLATES { files.plates.push((site.add_asset("$name.avif", "pictures/$name.avif")?, site.add_asset("$name-960.avif", "pictures/$name-960.avif")?)) }
     for name in ["open", "off", "mute", "off-mute"] { files.eyes.push(site.add_asset("eye-$name.webp", "pictures/eye-$name.webp")?) }
+
+    // What moves is one file. What plays a sound is of blood-web, and it says nothing of an iPhone in silence: as a video, this
+    // is heard there too.
+    for name in ["player", "eye", "race"] { let _ = site.add_island(name, "live.wasm")? }
+    let player = site.add_asset_bytes("audio.js", std.bytes.of_str("navigator.audioSession&&(navigator.audioSession.type='playback');".concat(std.sys.Fs.read_text("vendor/blood-audio.min.js")?)))
 
     let all = [english(), spanish()]
     for i in 0..all.len() {
         let w = all[i].clone()
-        let sounds = (site.add_asset("${w.sound_file}-before.mp3", "sounds/${w.sound_file}-before.mp3")?, site.add_asset("${w.sound_file}-after.mp3", "sounds/${w.sound_file}-after.mp3")?)
-        let waves = std.sys.Fs.read_text("sounds/${w.sound_file}.txt")?
+        let both = std.sys.Fs.read("sounds/${w.sound_file}.ima")?
+        let (all, voice) = waves(both)
+        let sound = Sound { file: site.add_asset_bytes("${w.sound_file}.ima", move both), all: move all, voice: move voice }
         let (canonical, card, small, large) = (site.canonical(w.path), site.canonical("/card.jpg"), site.url("/icon-32.png"), site.url("/icon-256.png"))
         let alt = w.seen[0].clone()
         let head = web.Head {
@@ -91,9 +90,9 @@ priv fn write_site(to: str) -> str needs { std.sys.Fs } fails { std.sys.IoError,
             theme_color: "#0a0a0a"
             styles: [files.style.clone()]
             social: web.Social { card: .LargeImage, site_name: "Bloodcam", image: card, image_width: 1200, image_height: 630, image_alt: alt }
-            more: more_of(site, files)
+            more: more_of(site, files, player)
         }
-        site.add_page(w.path, head) { v => draw(w, files, sounds, waves, mut v) }
+        site.add_page(w.path, head) { v => draw(w, files, sound, mut v) }
     }
     let w = english()
     site.add_page("/404.html", web.Head { title: "Bloodcam", styles: [files.style.clone()], color_scheme: "dark", theme_color: "#0a0a0a", noindex: true }) { v => draw_lost(w, mut v) }
@@ -102,7 +101,7 @@ priv fn write_site(to: str) -> str needs { std.sys.Fs } fails { std.sys.IoError,
 
 /// What blood-web has no name for: the page in the other language, and the first picture, which is most of what is seen at
 /// the start.
-priv fn more_of(site: web.build.Site, files: Files) -> Vec<web.Head.Tag> {
+priv fn more_of(site: web.build.Site, files: Files, player: str) -> Vec<web.Head.Tag> {
     let more: Vec<web.Head.Tag> = []
     for (lang, path) in [("en", "/"), ("es", "/es/"), ("x-default", "/")] {
         more.push(web.Head.Tag.attr(web.Head.Tag.link("alternate", site.canonical(path)), "hreflang", lang))
@@ -113,6 +112,6 @@ priv fn more_of(site: web.build.Site, files: Files) -> Vec<web.Head.Tag> {
         plate = web.Head.Tag.attr(move plate, name, value)
     }
     more.push(move plate)
-    more.push(web.Head.Tag.script(files.script))
+    more.push(web.Head.Tag.script(player))
     more
 }

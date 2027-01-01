@@ -1,0 +1,14 @@
+/// The three parts in one file.
+namespace live
+
+priv fn mounts(mut m: web.Mounts) {
+    m.mount_prod(live.player.app())
+    m.mount_prod(live.eye.app())
+    m.mount_prod(live.race.app())
+}
+
+/// What the browser calls for each thing that happens.
+@export("bw_call")
+pub fn bw_call(op: u32, h: u64, arg: u32, input: [u8], mut out: [u8]) -> u64 {
+    web.host.dispatch_all_prod(mounts, op, h, arg, input, mut out, true)
+}

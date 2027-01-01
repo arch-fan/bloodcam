@@ -1,0 +1,35 @@
+/// How loud the sounds of the page are, for their wave.
+namespace landing
+
+/// A sound as the page has it: its address, and how loud each part of it is, up to 100: all that is heard, and the voice.
+struct Sound { file: str, all: Vec<u8>, voice: Vec<u8> }
+
+/// How many bars its wave has.
+priv const BARS: u64 = 96
+
+fn waves(both: [u8]) -> (Vec<u8>, Vec<u8>) {
+    let (all, voice) = live.sound.unpack(both, 0)
+    let (loud_all, loud_voice) = (loudness(all), loudness(voice))
+    let top = 0.0001f32
+    for x in loud_all { top = std.f32.max(top, x) }
+    for x in loud_voice { top = std.f32.max(top, x) }
+    (loud_all.map { x => height(x / top) }, loud_voice.map { x => height(x / top) })
+}
+
+/// What is low is made a little higher, as the ear does.
+priv fn height(x: f32) -> u8 { std.num.clamp((x.pow(0.75) * 100.0).round(), 1.0, 100.0).to_u8() }
+
+priv fn loudness(sound: [f32]) -> Vec<f32> {
+    Vec.from_fn(BARS) { i =>
+        let (from, to, sum) = (sound.len() * i / BARS, sound.len() * (i + 1) / BARS, 0.0f32)
+        for j in from..to { sum += sound[j] * sound[j] }
+        (sum / std.num.max(to - from, 1).to_f32()).sqrt()
+    }
+}
+
+test "the loudest part is at the top, and silence has still a bar" {
+    let all: Vec<f32> = Vec.from_fn(9600) { i => if i < 4800 { 0.0 } else if i % 2 == 0 { 0.5 } else { -0.5 } }
+    let (heard, voice) = waves(live.sound.pack(all, [0.0; 9600]))
+    assert heard.len() == 96 && heard[0] == 1 && heard[90] == 100
+    assert voice.all({ x => x <= 2 })
+}

@@ -1,7 +1,7 @@
 [files]
 extend-exclude = [
   "CHANGELOG.md",
-  "landing/sounds",              # Numbers.
+  "landing/vendor",
   "packaging/keys",
   "packaging/wgpu-native.patch",
 ]
