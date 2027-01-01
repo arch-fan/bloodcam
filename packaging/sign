@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Signs the packages of dist/, and makes in site/ the repository where Fedora finds them. $1 is the address from where
-# people will download them. The keys come in two variables, each one with a subkey that can only sign:
+# Signs the packages of dist/, and leaves there repository.tar.gz, with the repository where Fedora finds them: pages.yml
+# publishes it with the page. $1 is the address from where people will download them. The keys come in two variables, each
+# one with a subkey that can only sign:
 #
 # - SIGNING_SUBKEY_HYBRID, of keys/arch-fan.asc, for the rpm. It is ML-DSA-87 with Ed448, that a quantum computer does not
 #   break either. The index is not signed, as in the repositories of Fedora: dnf cannot check it with this key, and with
@@ -35,7 +36,9 @@ rpmkeys --import packaging/keys/arch-fan.asc
 rpmkeys --checksig --define '_pkgverify_level all' $name.rpm
 sq --quiet verify --signer-file packaging/keys/arch-fan-classic.asc --signature-file $name.tar.gz.asc $name.tar.gz
 
-mkdir -p site/rpm
-createrepo_c --quiet --baseurl "$2" --outputdir site/rpm dist
-cp packaging/fedora/bloodcam.repo packaging/keys/*.asc site/rpm
-chown -R --reference=packaging dist site
+site=$(mktemp -d)
+mkdir "$site/rpm"
+createrepo_c --quiet --baseurl "$2" --outputdir "$site/rpm" dist
+cp packaging/fedora/bloodcam.repo packaging/keys/*.asc "$site/rpm"
+tar -czf dist/repository.tar.gz -C "$site" --owner=0 --group=0 --numeric-owner rpm
+chown -R --reference=packaging dist
