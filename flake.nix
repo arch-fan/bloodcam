@@ -92,6 +92,7 @@
         {
           default = blood.mkDevShell {
             src = ./.;
+            env = native.compiler;
             packages = [
               pkgs.v4l-utils
               pkgs.cocogitto
@@ -99,7 +100,6 @@
               tools.lint
             ]
             ++ tools.linters;
-            BLOOD_CC = "${native.cc}/bin/clang";
             BLOODCAM_MODELS = native.models;
             LD_LIBRARY_PATH = native.libraries;
             # The hooks of Git that cog.toml has, only when the shell is opened in this repository.

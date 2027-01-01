@@ -42,7 +42,7 @@ buildBloodPackage {
   ];
   # The flake does it apart, so that who installs it does not wait for the tests.
   doCheck = false;
-  env.BLOOD_CC = "${native.cc}/bin/clang";
+  env = native.compiler;
   nativeBuildInputs = [ pkgs.makeWrapper ];
   postInstall = ''
     bash ${shared}/packaging/install $out
