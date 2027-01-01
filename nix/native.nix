@@ -100,6 +100,15 @@ rec {
     chmod +x $out/bin/clang
   '';
 
+  # What `blood` reads to compile. With a BLOOD_CC of ours, blood-nix does not choose the LLVM inside of the compiler,
+  # which takes a third of the time, so here it is asked for. The C, what links and `--lto` still use that clang.
+  compiler = {
+    BLOOD_CC = "${cc}/bin/clang";
+    BLOOD_DEV_CC = "libllvm";
+    BLOOD_RELEASE_CC = "libllvm";
+    BLOOD_TEST_CC = "libllvm";
+  };
+
   # The models, as their authors publish them, in the places where the program looks for them.
   models = pkgs.linkFarm "bloodcam-models" (lib.listToAttrs (map model table));
 }

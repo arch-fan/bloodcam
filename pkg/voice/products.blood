@@ -308,7 +308,7 @@ priv fn round(x: [f32], mut pairs: [u32]) -> f32 {
     for i in 0..x.len() / 16 {
         let c = x[i * 16..i * 16 + 16]
         let (a, b) = (std.simd.f32x8.fma(load(c, 0), scale, whole), std.simd.f32x8.fma(load(c, 1), scale, whole))
-        std.simd.u32x8.store_slice(join(bits(a), bits(b)), mut pairs, i * 8)
+        std.simd.u32x8.store_slice(join(std.simd.f32x8.to_bits(a), std.simd.f32x8.to_bits(b)), mut pairs, i * 8)
     }
     length * (1.0 / NUMBERS)
 }
@@ -317,13 +317,6 @@ priv fn round(x: [f32], mut pairs: [u32]) -> f32 {
 @inline(always)
 fn join(a: simd<u32, 8>, b: simd<u32, 8>) -> simd<u32, 8> {
     (a & std.simd.u32x8.splat(65535)) | (std.simd.u32x8.rotate_left(b, 16) & std.simd.u32x8.splat(4294901760))
-}
-
-@inline(always)
-fn bits(v: simd<f32, 8>) -> simd<u32, 8> {
-    let bytes = [0u8; 32]
-    std.simd.f32x8.store(v, mut bytes, 0)
-    std.simd.u32x8.load(bytes, 0)
 }
 
 /// The outputs of all the rows, when each comes from the same numbers. They go through a tile and then through the next one, for
@@ -381,11 +374,7 @@ priv fn two(w: Part, z: u64, x: simd<i16, 16>) -> simd<i32, 8> { std.simd.i16x16
 fn plus(a: simd<i32, 8>, b: simd<i32, 8>) -> simd<i32, 8> { std.simd.i32x8.wrapping_add(a, b) }
 
 @inline(always)
-priv fn both(pair: u32) -> simd<i16, 16> {
-    let bytes = [0u8; 32]
-    std.simd.u32x8.store(std.simd.u32x8.splat(pair), mut bytes, 0)
-    std.simd.i16x16.load(bytes, 0)
-}
+priv fn both(pair: u32) -> simd<i16, 16> { std.simd.i16x16.from_u8_bits(std.simd.u32x8.to_u8_bits(std.simd.u32x8.splat(pair))) }
 
 /// The numbers of `x` from `i * 8` on.
 @inline(always)

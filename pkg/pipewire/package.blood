@@ -25,6 +25,6 @@ Package {
             "write"
             "@indirect"
         ]
-        linux: Link { libs: ["pipewire-0.3", "dbus-1"] }
+        links: [Link { target: "linux", libs: ["pipewire-0.3", "dbus-1"] }]
     }
 }
