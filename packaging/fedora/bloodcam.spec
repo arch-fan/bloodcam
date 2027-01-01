@@ -20,7 +20,7 @@ Summary:        Clean camera and microphone for your calls
 License:        GPL-3.0-only AND Apache-2.0 AND OFL-1.1 AND MIT AND (MIT OR Apache-2.0) AND (MIT OR Apache-2.0 OR Zlib) AND (BSD-2-Clause OR Apache-2.0 OR MIT) AND CC0-1.0 AND ISC AND Unicode-3.0 AND Zlib
 URL:            https://github.com/arch-fan/bloodcam
 Source0:        bloodcam.tar.gz
-Source1:        blood-0.0.27-linux-x86_64.tar.gz
+Source1:        blood-0.0.30-linux-x86_64.tar.gz
 Source2:        LICENSE.DeepFilterNet-MIT
 Source3:        LICENSE.Apache-2.0
 ExclusiveArch:  x86_64

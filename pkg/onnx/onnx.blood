@@ -164,7 +164,8 @@ pub fn Model.maker(m: Model, output: str) -> Option<view Node> {
 }
 
 /// A type that an attribute of a node can have.
-priv trait FromAttribute {
+@sealed
+pub trait FromAttribute {
     /// The attribute `name` of `n`, or `otherwise` when the file leaves it out.
     fn pick(n: Node, name: str, otherwise: Self) -> Self
 }
