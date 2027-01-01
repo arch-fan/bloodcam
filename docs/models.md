@@ -75,6 +75,21 @@ refines the edges in the large one. The sizes of the copy are those of RVM:
 which the window calls Mask, and `"foreground"`. The default green of `color` is also that of RVM. Blur and
 pictures are not from RVM: they are what programs for calls have.
 
+## Against others
+
+The same networks with the programs that usually run them, on that laptop. Each time is the slowest of the fastest quarter, and
+for the voice the one in the middle.
+
+| | ONNX Runtime 1.27, on the processor | OpenVINO 2026.4, on the same GPU | Bloodcam |
+| --- | --- | --- | --- |
+| A picture of 1080p, Normal | 77 ms | 27 ms | 8.4 ms |
+| A picture of 1080p, High | 258 ms | 47 ms | 33 ms |
+| 10 ms of sound with Best, on one core | 4.7 ms | | 1.0 ms |
+
+For the others it is only the network, with a small copy of 512x288 as Bloodcam, from numbers that are already in memory and
+with 16 bits on the GPU. For Bloodcam it is all that `bloodcam bench` counts: to read the picture as the camera gives it, the
+network, and to put the person over the new background.
+
 ## Limits
 
 Nobody has tried these yet, so they may work or not:
