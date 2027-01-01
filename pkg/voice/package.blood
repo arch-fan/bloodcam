@@ -5,6 +5,6 @@ Package {
     deps: [Dep { name: "onnx" }]
     ffi: Ffi {
         symbols: ["fegetenv", "fesetenv", "bloodcam_voice_*", "llvm.prefetch.p0"]
-        linux: Link { c_sources: ["dot.c"], c_flags: ["-O2"] }
+        links: [Link { target: "linux", c_sources: ["dot.c"], c_flags: ["-O2"] }]
     }
 }
