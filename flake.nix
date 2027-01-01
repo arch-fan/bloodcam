@@ -43,7 +43,10 @@
             inherit (blood) buildBloodPackage;
           };
           trial = import ./nix/trial.nix { inherit pkgs; };
-          landing = import ./nix/landing.nix { inherit (blood) buildBloodPackage; };
+          landing = import ./nix/landing.nix {
+            inherit pkgs;
+            inherit (blood) buildBloodPackage;
+          };
         }
       );
 
@@ -103,6 +106,7 @@
             ]
             ++ tools.linters;
             BLOODCAM_MODELS = native.models;
+            BLOODCAM_AUDIO = self.packages.${pkgs.stdenv.hostPlatform.system}.landing.audio;
             LD_LIBRARY_PATH = native.libraries;
             # The hooks of Git that cog.toml has, only when the shell is opened in this repository.
             shellHook = ''

@@ -82,6 +82,8 @@ blood test        # Also what moves, without a browser
 blood pkg update  # Takes what `rev` says in both package.blood, after changing it
 ```
 
+After that update, if Nix says that the hash of `blood-audio` is another, put the one that it got in `nix/landing.nix`.
+
 It is made for `/bloodcam/`, so to look at it serve a folder where `bloodcam` is a link to `landing/dist`. A change is
 published once it is in `main`. [Where its pictures and sounds come from](landing/README.md).
 

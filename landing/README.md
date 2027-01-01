@@ -7,8 +7,8 @@ what order.
 the tray and `race.blood` the times. They are one file of WebAssembly, that comes when one of them is near. The rooms, the ways to
 install it and the buttons to copy are the actions of blood-web, which need none.
 
-The only JavaScript is that of blood-web. `vendor/blood-audio.min.js` is its part that plays sounds, from the same commit as
-the `rev` of `package.blood`: copy it again when that changes. `main.blood` puts one line before it, for an iPhone in silence.
+The only JavaScript is that of blood-web. Its part that plays sounds does not come with the package, so `nix/landing.nix` takes it
+from the commit in `package.lock`. `main.blood` puts one line before it, for an iPhone in silence.
 
 ## What it shows
 

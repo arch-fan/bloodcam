@@ -70,7 +70,7 @@ priv fn write_site(to: str) -> str needs { std.sys.Fs } fails { std.sys.IoError,
     // What moves is one file. What plays a sound is of blood-web, and it says nothing of an iPhone in silence: as a video, this
     // is heard there too.
     for name in ["player", "eye", "race"] { let _ = site.add_island(name, "live.wasm")? }
-    let player = site.add_asset_bytes("audio.js", std.bytes.of_str("navigator.audioSession&&(navigator.audioSession.type='playback');".concat(std.sys.Fs.read_text("vendor/blood-audio.min.js")?)))
+    let player = site.add_asset_bytes("audio.js", std.bytes.of_str("navigator.audioSession&&(navigator.audioSession.type='playback');".concat(std.sys.Fs.read_text("blood-audio.min.js")?)))
 
     let all = [english(), spanish()]
     for i in 0..all.len() {
