@@ -1,0 +1,354 @@
+/// The page.
+namespace landing
+
+/// How wide the picture of the start is, for the browser to choose its size.
+const SIZES: str = "(min-width: 900px) 125vh, 130vw"
+
+fn draw(w: Words, files: Files, sounds: (str, str), waves: str, mut v: web.View<()>) {
+    v.link("#install", class: "skip") { v => v.text(w.get) }
+    draw_start(w, files, mut v)
+    v.main { v =>
+        draw_sound(w, files, sounds, waves, mut v)
+        draw_races(w, files, mut v)
+        draw_eye(w, files, mut v)
+        draw_figures(w, files, mut v)
+        draw_ways(w, files, mut v)
+    }
+    draw_end(w, files, mut v)
+}
+
+fn draw_lost(w: Words, mut v: web.View<()>) {
+    v.main(class: "lost") { v =>
+        v.p(class: "name") { v => v.text("Bloodcam") }
+        v.h1 { v => v.text(w.lost) }
+        v.p { v => v.link(BASE.concat("/"), class: "button") { v => v.text(w.back) } }
+    }
+}
+
+priv fn icon(files: Files, name: str, mut v: web.View<()>) { v.html(web.Html.trusted(files.icons.get_cloned(name) ?? "")) }
+
+/// The two languages, as a switch of the program.
+priv fn draw_languages(w: Words, mut v: web.View<()>) {
+    v.nav(class: "switch languages", label: w.languages) { v =>
+        for (lang, short, name, path) in [("en", "EN", "English", "/"), ("es", "ES", "Español", "/es/")] {
+            v.link(BASE.concat(path), label: name, lang: lang) { v =>
+                v.attr("hreflang", lang)
+                if lang == w.lang { v.attr("aria-current", "page") }
+                v.text(short)
+            }
+        }
+    }
+}
+
+/// What the call sees, with the same switch that the program has.
+priv fn draw_start(w: Words, files: Files, mut v: web.View<()>) {
+    v.header(class: "start") { v =>
+        draw_languages(w, mut v)
+        v.div(class: "stage") { v =>
+            v.div(class: "plates") { v =>
+                for i in 0..PLATES.len() {
+                    let (whole, half) = files.plates[i]
+                    let id = "background-${PLATES[i]}"
+                    v.div(class: "plate", id: id, role: "tabpanel", label: w.backgrounds[i], hidden: i > 0) { v =>
+                        v.attr("data-bw-panel-group", "background")
+                        v.attr("data-bw-panel-id", PLATES[i])
+                        v.el("img") { v =>
+                            v.attr("src", whole)
+                            v.attr("srcset", "$half 960w, $whole 1920w")
+                            v.attr("sizes", SIZES)
+                            v.attr("width", "1920")
+                            v.attr("height", "1080")
+                            v.attr("alt", w.seen[i])
+                            if i > 0 { v.attr("fetchpriority", "low") }
+                        }
+                    }
+                }
+                // It stays over the room while that changes.
+                v.el("img", class: "statue", decorative: true) { v =>
+                    v.attr("src", files.statue.0)
+                    v.attr("srcset", "${files.statue.1} 960w, ${files.statue.0} 1920w")
+                    v.attr("sizes", SIZES)
+                    v.attr("alt", "")
+                    v.attr("fetchpriority", "low")
+                }
+            }
+        }
+        v.div(class: "says") { v =>
+            v.h1 { v =>
+                v.span(class: "brand") { v =>
+                    v.el("img") { v => picture(files.eyes[0], "512", mut v) }
+                    v.span(class: "name") { v => v.text("Bloodcam") }
+                }
+                v.span { v => v.text(w.room) }
+                v.text(" ")
+                v.span { v => v.text(w.noise) }
+            }
+            v.p(class: "lead") { v => v.text(w.lead) }
+            v.p(class: "acts") { v =>
+                v.link("#install", class: "button") { v => v.text(w.install) }
+                v.link("#sound", class: "button quiet") { v => v.text(w.hear) }
+            }
+            v.p(class: "free") { v =>
+                icon(files, "linux", mut v)
+                v.text(w.free)
+            }
+        }
+        v.div(class: "switch backgrounds", role: "tablist", label: w.background) { v =>
+            for i in 0..PLATES.len() { tab("background", PLATES[i], i == 0, mut v) { v => v.text(w.backgrounds[i]) } }
+        }
+    }
+}
+
+/// A square picture that says nothing new to who cannot see it.
+priv fn picture(file: str, side: str, mut v: web.View<()>) {
+    v.attr("src", file)
+    v.attr("width", side)
+    v.attr("height", side)
+    v.attr("alt", "")
+}
+
+/// The same seconds as the microphone hears them and as Bloodcam leaves them. With the script both sound at once, and the switch
+/// chooses which one is heard. Without it there are two plain players.
+priv fn draw_sound(w: Words, files: Files, sounds: (str, str), waves: str, mut v: web.View<()>) {
+    v.section(class: "sound", id: "sound") { v =>
+        title(w.sound, mut v)
+        v.p(class: "lead") { v => v.text(w.sound_lead) }
+        v.div(class: "player") { v =>
+            v.div(class: "controls", hidden: true) { v =>
+                v.el("button", class: "button play", label: w.play) { v =>
+                    v.attr("type", "button")
+                    v.attr("data-play", w.play)
+                    v.attr("data-pause", w.pause)
+                    icon(files, "play", mut v)
+                    icon(files, "pause", mut v)
+                }
+                v.div(class: "switch", role: "group", label: "Bloodcam") { v =>
+                    for (name, drawing, on) in [(w.before.clone(), "noise", false), (w.after.clone(), "drop", true)] {
+                        v.el("button") { v =>
+                            v.attr("type", "button")
+                            v.attr("aria-pressed", if on { "false" } else { "true" })
+                            icon(files, drawing, mut v)
+                            v.text(name)
+                        }
+                    }
+                }
+            }
+            v.html(web.Html.trusted(wave(waves)))
+            for (name, file) in [(w.before.clone(), sounds.0.clone()), (w.after.clone(), sounds.1.clone())] {
+                v.el("audio", label: name) { v =>
+                    v.attr("src", file)
+                    v.attr("controls", "")
+                    v.attr("preload", "none")
+                }
+            }
+        }
+    }
+}
+
+/// How loud each part is, up to 100: in the first line all that is heard, and in the second one the voice. As in the bar of
+/// the program, what is red stays and what is grey is taken out.
+priv fn wave(lines: str) -> str {
+    let (both, out) = (lines.trim().lines(), "<div class=\"wave\" aria-hidden=\"true\">")
+    let (all, voice) = (both[0].split(" "), both[1].split(" "))
+    for i in 0..all.len() { out.push("<i style=\"--a:${all[i]};--b:${voice[i]}\"></i>") }
+    out.push("</div>")
+    out
+}
+
+priv fn draw_races(w: Words, files: Files, mut v: web.View<()>) {
+    v.section(class: "fast") { v =>
+        v.h2 { v => v.text(w.fast) }
+        v.p(class: "lead") { v => v.text(w.fast_lead) }
+        v.div(class: "races") { v => for race in w.races {
+            v.div(class: "race") { v =>
+                v.h3 { v =>
+                    icon(files, race.icon, mut v)
+                    v.text(race.what)
+                    v.span { v => v.text(race.of) }
+                }
+                v.ul { v =>
+                    for (who, place, long, parts) in race.times {
+                        v.li(class: if who == "Bloodcam" { "us" } else { "" }) { v =>
+                            v.attr("style", "--long:$parts")
+                            v.span(class: "who") { v =>
+                                v.el("b") { v => v.text(who) }
+                                v.text(" ")
+                                v.text(place)
+                            }
+                            v.span(class: "time") { v => v.text(long) }
+                            v.span(class: "track", decorative: true) { v => v.el("i") { _ => } }
+                        }
+                    }
+                }
+            }
+        } }
+        v.p(class: "note") { v =>
+            v.text(w.fast_note)
+            v.text(" ")
+            v.link(REPO.concat("/blob/main/docs/models.md#against-others")) { v => v.text(w.fast_more) }
+        }
+    }
+}
+
+priv fn draw_figures(w: Words, files: Files, mut v: web.View<()>) {
+    v.section(class: "stays") { v =>
+        v.h2 { v => v.text(w.stays) }
+        v.p(class: "lead") { v => v.text(w.stays_lead) }
+        v.dl(class: "rows") { v =>
+            for (drawing, what, how) in w.figures {
+                v.div { v =>
+                    v.dt { v =>
+                        icon(files, drawing, mut v)
+                        v.text(what)
+                    }
+                    v.dd { v => v.text(how) }
+                }
+            }
+        }
+    }
+}
+
+/// A title of two sentences, each one in its line.
+priv fn title(text: str, mut v: web.View<()>) {
+    let middle = if text.contains("? ") { "? " } else { ". " }
+    let halves = text.split(middle)
+    v.h2(class: "two") { v =>
+        v.span { v => v.text(halves[0].concat(middle.trim())) }
+        v.text(" ")
+        v.span { v => v.text(halves[1]) }
+    }
+}
+
+/// The icon of the tray, with what closes it. The style chooses which one is seen from what is ticked.
+priv fn draw_eye(w: Words, files: Files, mut v: web.View<()>) {
+    v.section(class: "eye") { v =>
+        title(w.eye, mut v)
+        v.p(class: "lead") { v => v.text(w.eye_lead) }
+        v.div(class: "try") { v =>
+            v.div(class: "looks", role: "status") { v =>
+                for i in 0..w.eyes.len() {
+                    v.p(class: ["both", "unseen", "unheard", "none"][i]) { v =>
+                        v.el("img") { v =>
+                            picture(files.eyes[i], "512", mut v)
+                            v.attr("loading", "lazy")
+                        }
+                        v.text(w.eyes[i])
+                    }
+                }
+            }
+            v.div(class: "ticks") { v =>
+                for (drawing, name) in [("camera", w.camera.clone()), ("microphone", w.microphone.clone())] {
+                    v.label(class: "tick") { v =>
+                        icon(files, drawing, mut v)
+                        v.text(name)
+                        v.el("input", class: drawing) { v =>
+                            v.attr("type", "checkbox")
+                            v.attr("role", "switch")
+                            v.attr("checked", "")
+                            v.attr("autocomplete", "off")
+                        }
+                    }
+                }
+                v.p(class: "freeze") { v =>
+                    icon(files, "freeze", mut v)
+                    v.span { v =>
+                        v.text(w.freeze.0.concat(" "))
+                        v.kbd { v => v.text("F") }
+                        v.text(" ".concat(w.freeze.1))
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_ways(w: Words, files: Files, mut v: web.View<()>) {
+    v.section(class: "get", id: "install") { v =>
+        v.h2(id: "ways") { v => v.text(w.get) }
+        v.p(class: "lead") { v => v.text(w.get_lead) }
+        v.div(class: "switch", role: "tablist") { v =>
+            v.attr("aria-labelledby", "ways")
+            for i in 0..w.ways.len() {
+                let way = w.ways[i].clone()
+                tab("way", way.id, i == 0, mut v) { v =>
+                    icon(files, way.icon, mut v)
+                    v.text(way.name)
+                }
+            }
+        }
+        for i in 0..w.ways.len() { draw_way(w, files, w.ways[i], i > 0, mut v) }
+        v.div(class: "call") { v =>
+            v.h3 { v => v.text(w.in_call) }
+            v.dl { v =>
+                for (drawing, what, how) in w.steps {
+                    v.div { v =>
+                        v.dt { v =>
+                            icon(files, drawing, mut v)
+                            v.text(what)
+                        }
+                        v.dd { v => v.text(how) }
+                    }
+                }
+            }
+        }
+        v.link(REPO.concat("/issues/new/choose"), class: "button quiet") { v =>
+            icon(files, "github", mut v)
+            v.text(w.issue)
+        }
+    }
+}
+
+/// A choice of a switch: it shows the part whose `id` is `group` and `panel`, and hides the others of `group`.
+priv fn tab(group: str, panel: str, chosen: bool, mut v: web.View<()>, body: (mut web.View<()>) -> ()) {
+    v.el("button") { v =>
+        v.attr("type", "button")
+        v.attr("aria-controls", "$group-$panel")
+        v.tap(.Tab { group: group.clone(), panel: panel.clone(), selected: chosen })
+        body(mut v)
+    }
+}
+
+priv fn draw_way(w: Words, files: Files, way: Way, hidden: bool, mut v: web.View<()>) {
+    let id = "way-${way.id}"
+    v.div(class: "way", id: id, role: "tabpanel", label: way.name, hidden: hidden) { v =>
+        v.attr("data-bw-panel-group", "way")
+        v.attr("data-bw-panel-id", way.id)
+        v.span(class: "logo", decorative: true) { v => v.attr("style", "--logo:url(${files.logos.get_cloned(way.icon) ?? ""})") }
+        v.p(class: "needs") { v => v.text(way.needs) }
+        for (title, of, code) in way.blocks {
+            v.div(class: "code") { v =>
+                v.div(class: "title") { v =>
+                    v.span { v => v.text(title) }
+                    v.el("button", label: w.copy) { v =>
+                        v.attr("type", "button")
+                        v.tap(.Copy { text: code.trim().clone(), done: w.copied.clone() })
+                        icon(files, "copy", mut v)
+                        v.span { v => v.text(w.copy) }
+                        v.span(class: "done") { v => v.text(w.copied) }
+                    }
+                }
+                v.pre { v =>
+                    v.attr("tabindex", "0")
+                    v.code { v => v.html(web.Html.trusted(paint(code.trim(), of))) }
+                }
+            }
+        }
+        v.p { v => v.text(way.after) }
+        v.p { v => v.link(way.more_at) { v => v.text(way.more) } }
+    }
+}
+
+priv fn draw_end(w: Words, files: Files, mut v: web.View<()>) {
+    v.footer { v =>
+        v.p(class: "name") { v => v.text("Bloodcam") }
+        v.nav(label: "Bloodcam") { v =>
+            v.link(REPO, class: "github") { v =>
+                icon(files, "github", mut v)
+                v.text("GitHub")
+            }
+            v.link(REPO.concat("/blob/main/docs/settings.md")) { v => v.text(w.settings) }
+            v.link(REPO.concat("/blob/main/docs/models.md")) { v => v.text(w.models) }
+        }
+        v.p(class: "note") { v => v.text(w.license) }
+    }
+}

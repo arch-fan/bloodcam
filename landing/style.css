@@ -1,0 +1,261 @@
+/* The colors and the letters are those of the program: pkg/look/look.blood. */
+@font-face { font-family: Name; src: url(Anton-Bloodcam.woff2) format("woff2"); font-display: swap; }
+@font-face { font-family: Mono; src: url(OpenMonoKinky-SemiCondensed.woff2) format("woff2"); font-display: swap; }
+@font-face { font-family: Mono; font-weight: 600; src: url(OpenMonoKinky-SemiCondensedMedium.woff2) format("woff2"); font-display: swap; }
+@font-face { font-family: Head; src: url(OpenMonoKinky-CondensedSemiBold.woff2) format("woff2"); font-display: swap; }
+
+:root {
+  --ground: #0a0a0a;
+  --card: #121212;
+  --line: #262626;
+  --rim: #3d3d3d;
+  --ink: #f2f2f2;
+  --soft: #bdbdbd;
+  --red: #ef1635;
+  --red-ink: #f4475f;
+  --blood: linear-gradient(#ff3f58, #ee1736);
+  --side: clamp(1.25rem, 5vw, 6rem);
+  --dots: clamp(260px, 21vw, 420px);
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+  color-scheme: dark;
+  scrollbar-color: var(--rim) var(--ground);
+  accent-color: var(--red);
+}
+*, ::before, ::after { box-sizing: border-box; margin: 0; }
+html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+body { background: var(--ground); color: var(--ink); font: 1.125rem/1.6 Mono, ui-monospace, monospace; font-synthesis: none; overflow-x: clip; }
+img, svg { display: block; }
+a { color: inherit; text-decoration-color: var(--red); text-decoration-thickness: 2px; text-underline-offset: 0.3em; }
+a:hover { color: var(--red-ink); }
+button { font: inherit; color: inherit; cursor: pointer; }
+::selection { background: var(--red); color: var(--ground); }
+:focus-visible { outline: 2px solid var(--red-ink); outline-offset: 3px; border-radius: 4px; }
+.skip { position: absolute; left: -99rem; z-index: 9; padding: 0.75rem 1.25rem; background: var(--ink); color: var(--ground); }
+.skip:focus { left: 1rem; top: 1rem; }
+
+h2 { font: 400 clamp(2.125rem, 4.7vw, 5rem)/1.06 Head, Mono, monospace; letter-spacing: -0.02em; text-wrap: balance; max-width: 17ch; }
+h2.two { max-width: none; font-size: clamp(1.875rem, 4.1vw, 4.5rem); }
+h2.two span { display: block; }
+.lead { color: var(--soft); max-width: 58ch; text-wrap: pretty; }
+.note { color: var(--soft); font-size: 1rem; max-width: 72ch; text-wrap: pretty; }
+.name { font-family: Name, Impact, sans-serif; font-weight: 400; color: var(--red); }
+.button { display: inline-flex; align-items: center; justify-content: center; min-height: 3rem; padding: 0 1.5rem; border: 1px solid transparent; border-radius: 8px; background: var(--blood) border-box; color: var(--ground); font-weight: 600; text-decoration: none; transition: filter 0.2s, border-color 0.2s, background-color 0.2s; }
+.button:hover { color: var(--ground); filter: brightness(1.12); }
+.button:active { filter: brightness(0.92); }
+.button.quiet { background: var(--card); border-color: var(--rim); color: var(--ink); }
+.button.quiet:hover { border-color: var(--red); filter: none; }
+
+.icon { flex: none; width: 1.25em; height: 1.25em; fill: currentColor; }
+.icon[fill="none"] { fill: none; }
+
+/* The switch of the program. */
+.switch { display: inline-flex; max-width: 100%; padding: 3px; gap: 2px; border: 1px solid var(--rim); border-radius: 9px; background: var(--ground); }
+.switch button, .switch a { display: inline-flex; align-items: center; justify-content: center; gap: 0.6em; min-height: 2.75rem; padding: 0 clamp(0.7rem, 1.6vw, 1.6rem); border: 0; border-radius: 6px; background: none; color: var(--soft); white-space: nowrap; text-decoration: none; transition: color 0.2s; }
+.switch button:hover, .switch a:hover { color: var(--ink); }
+.switch .icon { color: var(--red-ink); }
+.switch [aria-selected="true"], .switch [aria-pressed="true"], .switch [aria-current] { color: var(--ink); background: linear-gradient(transparent calc(100% - 2px), var(--red) 0), linear-gradient(#1c1c1c, #4a1019); }
+
+/* The start: the page is the window of the program. */
+.start { position: relative; display: grid; align-items: center; min-height: max(40rem, 100svh); overflow: clip; background: radial-gradient(70% 80% at 42% 108%, #3a0812, transparent) var(--ground); }
+.start::after { content: ""; position: absolute; z-index: 1; left: 0; right: 0; bottom: 0; height: 120px; background: var(--ground); mask: url(down.svg) 50% 0 / 106.9px 120px repeat-x; pointer-events: none; }
+.languages { position: absolute; z-index: 2; top: 1.25rem; right: var(--side); }
+.languages a { min-width: 2.75rem; padding: 0 0.5rem; }
+/* All of it starts red, and comes apart up to where the room is. */
+.stage { --from: 41vw; position: absolute; inset: 0; background: var(--red); mask: url(across.svg) var(--from) 0 / var(--dots) calc(var(--dots) * 0.8908) repeat-y, linear-gradient(#000 0 0) calc(var(--from) + var(--dots) - 1px) 0 no-repeat; animation: apart 1.7s 0.15s var(--ease) backwards; }
+@keyframes apart { from { mask-position: calc(-1 * var(--dots)) 0, 0 0; } }
+.plates { position: absolute; inset: 0 0 0 var(--from); container-type: inline-size; }
+.plates::after { content: ""; position: absolute; z-index: 3; inset: 0; background: linear-gradient(90deg, var(--red), rgb(214 20 48 / 0.8) calc(var(--dots) * 0.55), rgb(160 14 36 / 0.3) var(--dots), transparent calc(var(--dots) * 1.5)); pointer-events: none; }
+.plate, .plate img, .statue { --edge: min(60cqw, 420px); position: absolute; inset: 0; width: 100%; height: 100%; }
+.plate img, .statue { object-fit: cover; object-position: 52% 50%; }
+/* The room that goes bleeds away over the one that comes: first its picture comes apart, and then the red that it leaves. */
+.plate, .plate img { mask: url(across.svg) calc(-1 * var(--edge)) 0 / var(--edge) calc(var(--edge) * 0.8908) repeat-y, linear-gradient(#000 0 0) 0 0 no-repeat; }
+.plate { background: var(--red); }
+.plate[hidden] { display: block; z-index: 1; visibility: hidden; pointer-events: none; transition: mask-position 1.2s 0.16s cubic-bezier(0.4, 0, 0.4, 1), visibility 0s 1.36s; }
+.plate[hidden], .plate[hidden] img { mask-position: 100cqw 0, calc(100cqw + var(--edge)) 0; }
+.plate[hidden] img { transition: mask-position 1.2s cubic-bezier(0.4, 0, 0.4, 1); }
+/* Meanwhile the statue does not move. */
+.statue { z-index: 2; opacity: 0; transition: opacity 0.3s; pointer-events: none; }
+.changing .statue { opacity: 1; transition: none; }
+.says { position: relative; z-index: 2; width: 47vw; padding: 1rem 0 2rem var(--side); }
+.says h1 { font: 600 clamp(1.5rem, 2.45vw, 3rem)/1.25 Mono, monospace; letter-spacing: -0.02em; }
+.says h1 > span { display: block; text-wrap: balance; }
+.brand img { width: clamp(4.5rem, 7vw, 8.5rem); height: auto; margin: 0 0 0.35rem -0.35rem; }
+.brand .name { display: block; width: max-content; margin-left: -0.02em; font-size: clamp(4.5rem, 8.9vw, 11rem); line-height: 1.12; letter-spacing: 0; background: var(--blood) text; -webkit-text-fill-color: transparent; }
+.says .lead { max-width: min(44ch, 36vw); margin-top: 1.25rem; }
+.acts { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-top: 1.75rem; }
+.free { display: flex; align-items: center; gap: 0.6em; margin-top: 1.25rem; color: var(--soft); font-size: 1rem; }
+.free .icon { color: var(--red-ink); }
+.backgrounds { position: absolute; z-index: 2; right: var(--side); bottom: clamp(2rem, 6vh, 4rem); }
+
+section { position: relative; padding: clamp(5rem, 11vw, 10rem) var(--side); }
+section > h2 + .lead { margin-top: 1.5rem; }
+
+.sound { padding-bottom: clamp(13rem, 19vw, 17rem); background: linear-gradient(transparent 30%, #2b0910); }
+.player { margin: clamp(2rem, 4vw, 3.5rem) 0 1.5rem; }
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; margin-bottom: clamp(1.5rem, 3vw, 2.5rem); }
+.controls[hidden] { display: none; }
+.play { width: 4rem; height: 4rem; padding: 0; border-radius: 50%; font-size: 1.25rem; }
+.play .icon + .icon, .on .play .icon { display: none; }
+.on .play .icon + .icon { display: block; }
+.wave { display: flex; align-items: center; height: clamp(8rem, 19vw, 17rem); }
+.live .wave { cursor: pointer; }
+.wave i { --late: 0ms; position: relative; flex: 1; height: 100%; transition: opacity 0.2s; }
+.wave i::before, .wave i::after { content: ""; position: absolute; top: 50%; left: 50%; width: 56%; height: max(3px, calc(var(--a) * 1%)); border-radius: 99px; background: #6b6b6b; transform: translate(-50%, -50%); transition: height 0.5s var(--ease) var(--late), opacity 0.5s var(--late); }
+.wave i::after { height: max(3px, calc(var(--b) * 1%)); background: var(--red-ink); }
+.clean .wave i::before { height: max(3px, calc(var(--b) * 1%)); opacity: 0; }
+.on .wave i, .moved .wave i { opacity: 0.45; }
+.on .wave .gone, .moved .wave .gone { opacity: 1; }
+.player audio { width: 100%; margin-top: 1rem; }
+.live audio { display: none; }
+
+/* A field of blood, that comes as the room goes. */
+.fast { background: var(--red); color: var(--ground); padding-top: clamp(2rem, 3vw, 3rem); padding-bottom: clamp(2rem, 4vw, 3.5rem); }
+.fast::before, .fast::after { content: ""; position: absolute; left: 0; right: 0; height: 160px; background: var(--red); pointer-events: none; }
+.fast::before { bottom: calc(100% - 1px); mask: url(down.svg) 50% 0 / 142.5px 160px repeat-x; }
+.fast::after { top: calc(100% - 1px); mask: url(up.svg) 50% 0 / 142.5px 160px repeat-x; }
+.fast h2 { font-size: clamp(3.25rem, 9vw, 9rem); line-height: 0.94; letter-spacing: -0.035em; max-width: 12ch; }
+.fast .lead, .fast .note { color: inherit; }
+.fast .lead { font-weight: 600; font-size: clamp(1.0625rem, 1.5vw, 1.375rem); }
+.fast a { text-decoration-color: currentColor; }
+.fast a:hover { color: inherit; text-decoration-thickness: 4px; }
+.fast :focus-visible { outline-color: var(--ground); }
+.fast ::selection { background: var(--ground); color: var(--red-ink); }
+.races { display: grid; gap: clamp(2.5rem, 5vw, 5rem); margin-top: clamp(2.5rem, 4vw, 3.5rem); }
+.race h3 { display: flex; align-items: center; gap: 0.6em; font: 400 clamp(1.375rem, 2.4vw, 2.125rem)/1.15 Head, monospace; }
+.race h3 span { margin-left: auto; font: 600 1rem/1.2 Mono, monospace; }
+.race ul { display: grid; gap: 1.1rem; margin-top: 1.25rem; padding: 0; list-style: none; }
+.race li { display: grid; grid-template-columns: 1fr auto; gap: 0.35rem 1.5rem; align-items: baseline; }
+.race .time { font: 400 clamp(1.25rem, 2vw, 1.75rem)/1 Head, monospace; }
+.race .us .time { font-size: clamp(2.5rem, 4.4vw, 4rem); }
+.race .us .who { font-size: 1.25rem; }
+.race .who b { margin-right: 0.35em; }
+.track { grid-column: 1 / -1; height: clamp(0.9rem, 1.8vw, 1.6rem); border-radius: 99px; background: rgb(10 10 10 / 0.13); }
+.track i { display: block; width: calc(var(--long) * 1%); height: 100%; border-radius: 99px; background: rgb(10 10 10 / 0.42); }
+.us .track i { background: var(--ground); }
+/* Each one takes some forty times what it takes. */
+.ready .track i { clip-path: inset(0 100% 0 0 round 99px); }
+.run .track i { clip-path: inset(0 0 0 0 round 99px); transition: clip-path calc(var(--long) * 30ms) linear 0.2s; }
+.races + .note { margin-top: clamp(2.5rem, 5vw, 4rem); font-size: 1.0625rem; }
+
+.stays { padding-block: clamp(3rem, 7vw, 6rem); }
+.rows { margin-top: clamp(2rem, 4vw, 3.5rem); }
+.rows div { display: grid; grid-template-columns: minmax(13rem, 24vw) 1fr; gap: 0 2rem; align-items: center; padding: 1.1rem 0; border-top: 1px solid var(--line); }
+.rows div:last-child { border-bottom: 1px solid var(--line); }
+.rows dt { display: flex; align-items: center; gap: 0.5em; font: 400 clamp(1.5rem, 2.6vw, 2.375rem)/1.1 Head, monospace; letter-spacing: -0.02em; }
+.rows .icon { width: 1.1em; height: 1.1em; color: var(--red); }
+.rows dd { font-size: clamp(1.0625rem, 1.4vw, 1.25rem); max-width: 56ch; }
+
+.eye { padding-top: clamp(13rem, 20vw, 17rem); padding-bottom: clamp(3rem, 7vw, 6rem); }
+.try { display: grid; gap: clamp(2rem, 5vw, 5rem); align-items: center; margin-top: clamp(2rem, 4vw, 3.5rem); }
+.looks { display: grid; justify-items: center; text-align: center; }
+.looks p { grid-area: 1 / 1; display: grid; justify-items: center; gap: 1rem; visibility: hidden; opacity: 0; font: 400 clamp(1.375rem, 2.2vw, 2rem)/1.2 Head, monospace; transition: opacity 0.2s, visibility 0s 0.2s; }
+.looks img { width: clamp(13rem, 25vw, 22rem); height: auto; }
+.try:has(.camera:checked):has(.microphone:checked) .both, .try:has(.camera:not(:checked)):has(.microphone:checked) .unseen, .try:has(.camera:checked):has(.microphone:not(:checked)) .unheard, .try:not(:has(:checked)) .none { visibility: visible; opacity: 1; transition: opacity 0.2s; }
+.ticks { display: grid; gap: 0.75rem; }
+.tick { display: flex; align-items: center; gap: 0.9rem; min-height: 4.5rem; padding: 0 1.25rem; border: 1px solid var(--rim); border-radius: 10px; background: var(--card); font-size: 1.25rem; cursor: pointer; transition: border-color 0.2s; }
+.tick:hover { border-color: var(--red); }
+.tick .icon { color: var(--red-ink); font-size: 1.125em; }
+.tick input { appearance: none; flex: none; width: 3.5rem; height: 2rem; margin-left: auto; padding: 3px; border: 1px solid var(--rim); border-radius: 99px; background: var(--ground); cursor: pointer; transition: background 0.2s; }
+.tick input::before { content: ""; display: block; height: 100%; aspect-ratio: 1; border-radius: 50%; background: var(--soft); transition: translate 0.25s var(--ease), background 0.2s; }
+.tick input:checked { border-color: transparent; background: var(--blood) border-box; }
+.tick input:checked::before { translate: 1.5rem; background: var(--ink); }
+.freeze { display: flex; align-items: center; gap: 0.9rem; margin-top: 0.75rem; padding: 0 1.25rem; color: var(--soft); max-width: 52ch; }
+.freeze .icon { color: var(--red-ink); font-size: 1.25em; }
+kbd { display: inline-block; min-width: 1.9em; padding: 0.1em 0.5em; border: 1px solid var(--rim); border-bottom-width: 3px; border-radius: 6px; background: #1c1c1c; color: var(--ink); font: 600 1em/1.4 Mono, monospace; text-align: center; }
+
+.get { padding-top: clamp(3rem, 6vw, 5rem); }
+.get .switch { margin: clamp(2rem, 4vw, 3rem) 0 1.75rem; }
+.way { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.25rem; }
+.way[hidden] { display: none; }
+.way > p { max-width: 64ch; }
+.way > .code ~ p { color: var(--soft); }
+.way > .code ~ p a { color: var(--ink); }
+/* The sign of each system, that comes apart as the room does. */
+.logo { background: var(--blood); mask: var(--logo) 50% 50% / contain no-repeat, url(up.svg) 50% 100% / 133.6px 150px repeat-x, linear-gradient(#000 0 0) 0 0 / 100% calc(100% - 149px) no-repeat; mask-composite: intersect, add, add; }
+.code { border: 1px solid var(--rim); border-radius: 9px; background: var(--card); overflow: clip; }
+.code .title { display: flex; align-items: center; justify-content: space-between; padding-left: 1.25rem; border-bottom: 1px solid var(--line); background: #171717; color: var(--soft); font-size: 0.9375rem; }
+.code button { display: inline-flex; align-items: center; gap: 0.5em; min-height: 2.75rem; padding: 0 1.25rem; border: 0; background: none; transition: color 0.2s, background 0.2s; }
+.code button:hover { color: var(--ink); background: #2a1116; }
+.code .done, .code [data-bw-copied] span { display: none; }
+.code [data-bw-copied] { color: #7ccd8e; }
+.code [data-bw-copied] .done { display: inline; }
+.code button:focus-visible, .code pre:focus-visible { outline-offset: -3px; }
+/* On a small screen it fades where there is more. */
+@property --more { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@keyframes more { from { --more: 3rem; } to { --more: 0px; } }
+.code pre { mask: linear-gradient(90deg, #000 calc(100% - var(--more)), rgb(0 0 0 / 0.15)); animation: more linear; animation-timeline: scroll(self inline); padding: 1.1rem 1.25rem; overflow-x: auto; font: 1rem/1.75 Mono, monospace; }
+.code code { font: inherit; }
+.code .word { color: var(--red-ink); font-weight: 600; }
+.code pre .name { color: #ffb3bd; font: inherit; }
+.code .text { color: #e8c25a; }
+.code .option { color: #ff9a52; }
+.code .note { color: #858585; font-size: inherit; }
+.call { margin: clamp(3rem, 6vw, 5rem) 0 2.5rem; }
+.call h3 { font: 400 clamp(1.5rem, 2.6vw, 2.25rem)/1.15 Head, monospace; }
+.call dl { margin-top: 1rem; }
+.call dl div { display: grid; grid-template-columns: 11rem 1fr; gap: 0 1.5rem; padding: 0.9rem 0; border-bottom: 1px solid var(--line); }
+.call dt { display: flex; align-items: center; gap: 0.6em; font-weight: 600; }
+.call .icon { color: var(--red); }
+.call dd { max-width: 60ch; }
+.get > .button { justify-self: start; }
+.button .icon { margin-right: 0.6em; }
+.play .icon { margin: 0; }
+
+footer { display: grid; gap: 1.5rem; padding: clamp(3rem, 6vw, 5rem) var(--side) 3rem; background: linear-gradient(#14070a, #1d080d); border-top: 1px solid #34101a; }
+footer .name { font-size: clamp(3rem, 6vw, 5rem); line-height: 1.1; }
+footer nav { display: flex; flex-wrap: wrap; gap: 0.5rem 2rem; }
+footer nav a { display: inline-flex; align-items: center; gap: 0.5em; padding: 0.5rem 0; }
+.lost { display: grid; gap: 1.25rem; align-content: center; justify-items: start; min-height: 100svh; padding: var(--side); }
+.lost .name { font-size: clamp(5rem, 16vw, 12rem); line-height: 1.1; }
+.lost h1 { font: 600 clamp(1.3rem, 2vw, 2rem)/1.3 Mono, monospace; }
+
+@media (min-width: 900px) {
+  .sound, .stays, .eye, .get { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); column-gap: 5vw; }
+  .sound > *, .stays > *, .eye > *, .get > * { grid-column: 1 / -1; }
+  .sound > h2, .stays > h2, .eye > h2, .get > h2 { grid-column: 1; }
+  .sound > h2 + .lead, .stays > h2 + .lead, .eye > h2 + .lead, .get > h2 + .lead { grid-column: 2; align-self: end; margin: 0 0 0.5rem; }
+  .get > .switch { justify-self: start; }
+  .races { grid-template-columns: 1fr 1fr; }
+  .try { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); }
+  .way { grid-template-columns: minmax(0, 1fr) clamp(13rem, 24vw, 24rem); column-gap: 5vw; align-content: start; }
+  .way > * { grid-column: 1; }
+  .way .logo { grid-column: 2; grid-row: 1 / span 6; aspect-ratio: 1; }
+}
+@media (max-width: 899px) {
+  .start { display: flex; flex-direction: column; align-items: stretch; min-height: 0; }
+  .start::after { content: none; }
+  .languages { top: 0.75rem; }
+  .stage { --from: 0px; position: relative; inset: auto; order: 1; height: clamp(16rem, 76vw, 34rem); background: none; mask: url(up.svg) 50% 100% / 89px 100px repeat-x, linear-gradient(#000 0 0) 0 0 / 100% calc(100% - 99px) no-repeat; animation: none; }
+  .plate img, .statue { object-position: 44% 50%; }
+  .plates::after { background: linear-gradient(0deg, var(--red), rgb(214 20 48 / 0.6) 45px, transparent 100px); }
+  .backgrounds { position: relative; order: 2; right: auto; bottom: auto; display: flex; margin: -2.5rem var(--side) 0; }
+  .backgrounds button { flex: 1 1 auto; padding: 0 0.25rem; }
+  .says { order: 3; width: auto; padding: 1rem var(--side) 2.5rem; }
+  .says .brand { display: flex; align-items: center; gap: 2.5vw; }
+  .brand img { width: min(15.5vw, 7.5rem); margin: 0 0 0 -0.3rem; }
+  .brand .name { font-size: min(18.6vw, 9rem); }
+  .says .lead { max-width: 58ch; margin-top: 0.9rem; }
+  .says h1 { font-size: clamp(1.25rem, 5.7vw, 2.1rem); }
+  .acts { margin-top: 1.25rem; }
+  .acts .button { flex: 1 1 auto; }
+  .free { font-size: 0.9375rem; letter-spacing: -0.01em; }
+  .way { grid-template-columns: minmax(0, 1fr) 6rem; }
+  .way > * { grid-column: 1 / -1; }
+  .way .needs { grid-column: 1; align-self: center; }
+  .way .logo { grid-column: 2; grid-row: 1; width: 6rem; height: 6rem; mask-size: contain, 53.4px 60px, 100% calc(100% - 59px); }
+}
+@media (max-width: 599px) {
+  .get > .switch { display: flex; }
+  .get > .switch button { flex: 1 1 auto; gap: 0.35em; padding: 0 0.3rem; font-size: 1rem; letter-spacing: -0.02em; }
+  .controls .switch { flex: 1; }
+  .controls .switch button { flex: 1; flex-direction: column; gap: 0.15rem; padding: 0.5rem 0.25rem; font-size: 0.9375rem; }
+  .play { width: 3.75rem; height: 3.75rem; }
+  .rows div { grid-template-columns: 1fr; gap: 0.5rem; }
+  .call dl div { grid-template-columns: 1fr; gap: 0.25rem; }
+  .code pre { font-size: 0.9375rem; }
+}
+@media (max-width: 359px) { .switch button, .get > .switch button { font-size: 0.875rem; gap: 0.25em; padding: 0 0.15rem; } }
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, ::before, ::after { animation: none !important; transition: none !important; }
+}

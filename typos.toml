@@ -1,9 +1,14 @@
 [files]
 extend-exclude = [
   "CHANGELOG.md",
+  "landing/sounds",              # Numbers.
   "packaging/keys",
   "packaging/wgpu-native.patch",
 ]
+
+[default]
+# What the page says in Spanish.
+extend-ignore-re = ["(?s)fn spanish\\(\\).*"]
 
 [default.extend-words]
 datas = "datas" # A name of PipeWire.

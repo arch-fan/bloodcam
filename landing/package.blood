@@ -1,0 +1,11 @@
+/// `landing`: the page of Bloodcam, in English and in Spanish. It is not part of the program: it has its own lock, and
+/// writes plain files in `dist`.
+Package {
+    name: "landing"
+    entry: "landing.main"
+    caps: [.Env, .Fs, .Stdio]
+    deps: [
+        Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "8c85c3e72a82c64792a0ede1a312526b9948f596", path: "pkg/web" } }
+        Dep { name: "web.build", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "8c85c3e72a82c64792a0ede1a312526b9948f596", path: "pkg/web/build" }, caps: [.Fs, .Stdio] }
+    ]
+}

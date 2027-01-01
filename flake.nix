@@ -43,6 +43,7 @@
             inherit (blood) buildBloodPackage;
           };
           trial = import ./nix/trial.nix { inherit pkgs; };
+          landing = import ./nix/landing.nix { inherit (blood) buildBloodPackage; };
         }
       );
 
@@ -67,6 +68,7 @@
         in
         {
           inherit package;
+          inherit (self.packages.${pkgs.stdenv.hostPlatform.system}) landing;
           lint = run "lint" {
             src = self;
             nativeBuildInputs = package.nativeBuildInputs ++ [ tools.lint ];

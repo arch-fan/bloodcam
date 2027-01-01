@@ -1,0 +1,323 @@
+/// All that the page says, in each language.
+namespace landing
+
+/// A way to install it. Each block is a title, the language of the code and the code.
+struct Way {
+    id: str
+    icon: str
+    name: str
+    needs: str
+    blocks: Vec<(str, Code, str)>
+    after: str
+    more: str
+    more_at: str
+}
+
+enum Code { Shell, Nix }
+
+/// Something that is done by Bloodcam and by others: who, where, how long it takes, and that in parts of the longest.
+struct Race {
+    icon: str
+    what: str
+    of: str
+    times: Vec<(str, str, str, u64)>
+}
+
+struct Words {
+    lang: str
+    /// The folder of the page in the site.
+    path: str
+    title: str
+    description: str
+    languages: str
+
+    room: str
+    noise: str
+    lead: str
+    install: str
+    hear: str
+    free: str
+
+    background: str
+    backgrounds: [str; 4]
+    seen: [str; 4]
+
+    sound: str
+    sound_lead: str
+    sound_file: str
+    before: str
+    after: str
+    play: str
+    pause: str
+
+    fast: str
+    fast_lead: str
+    races: [Race; 2]
+    fast_note: str
+    fast_more: str
+
+    stays: str
+    stays_lead: str
+    /// An icon, what it is and what it does to leave you alone.
+    figures: [(str, str, str); 2]
+
+    eye: str
+    eye_lead: str
+    eyes: [str; 4]
+    camera: str
+    microphone: str
+    /// What is before and after the key.
+    freeze: (str, str)
+
+    get: str
+    get_lead: str
+    ways: [Way; 3]
+    copy: str
+    copied: str
+    in_call: str
+    steps: [(str, str, str); 2]
+    issue: str
+
+    license: str
+    settings: str
+    models: str
+    lost: str
+    back: str
+}
+
+const FEDORA: str = """
+sudo dnf config-manager addrepo --from-repofile=https://arch-fan.github.io/bloodcam/rpm/bloodcam.repo
+sudo dnf install bloodcam
+"""
+
+const TRY: str = "nix run github:arch-fan/bloodcam/stable"
+
+const HOME: str = """
+# flake.nix
+inputs.bloodcam.url = "github:arch-fan/bloodcam/stable";
+
+# home.nix
+imports = [ inputs.bloodcam.homeModules.default ];
+programs.bloodcam = {
+  enable = true;
+  settings.noise = "best";
+};
+"""
+
+const OTHERS: str = """
+curl -fL https://github.com/arch-fan/bloodcam/releases/latest/download/bloodcam.x86_64.tar.gz | tar -xz -C ~/.local
+"""
+
+const REPO: str = "https://github.com/arch-fan/bloodcam"
+
+fn english() -> Words {
+    Words {
+        lang: "en"
+        path: "/"
+        title: "Bloodcam: background and noise removal for Linux"
+        description: "A virtual camera and mic for Linux. Hide your background and cut the noise in Meet, OBS and other apps. Everything runs on your computer."
+        languages: "Languages"
+
+        room: "Your room stays out of the call."
+        noise: "So does the noise."
+        lead: "A virtual camera and mic for Linux. Hide your background and cut the noise in Meet, OBS and other apps. Everything runs on your computer."
+        install: "Install Bloodcam"
+        hear: "Hear the difference"
+        free: "Free · GPL 3.0 · Linux with Wayland"
+
+        background: "Background"
+        backgrounds: ["Original", "Blur", "Color", "Photo"]
+        seen: [
+            "A marble bust with a headset, in a room with full shelves and clothes that hang to dry"
+            "The same bust, and the room behind it is a blur"
+            "The same bust, in front of a plain red"
+            "The same bust, in a tidy studio with a lamp and a plant"
+        ]
+
+        sound: "Keep the voice. Lose the restaurant."
+        sound_lead: "Listen to a voice in a busy restaurant. After 5 seconds Bloodcam turns on by itself. Turn it on and off whenever you want."
+        sound_file: "ishmael"
+        before: "Without Bloodcam"
+        after: "With Bloodcam"
+        play: "Play"
+        pause: "Pause"
+
+        fast: "9 times as fast."
+        fast_lead: "Bloodcam runs the models with kernels of its own, for your GPU and for a single core of your CPU. Removing the background is 9 times as fast as ONNX Runtime on the CPU, and 3 times as fast as OpenVINO on the same GPU."
+        races: [
+            Race { icon: "camera", what: "Background removal", of: "1080p", times: [("Bloodcam", "GPU", "8.4 ms", 11), ("OpenVINO", "GPU", "27 ms", 35), ("ONNX Runtime", "CPU", "77 ms", 100)] }
+            Race { icon: "microphone", what: "Noise removal", of: "10 ms of speech", times: [("Bloodcam", "1 core", "1.0 ms", 21), ("ONNX Runtime", "1 core", "4.7 ms", 100)] }
+        ]
+        fast_note: "The same model in each comparison. Shorter is faster."
+        fast_more: "How it was measured"
+
+        stays: "Bloodcam sends nothing."
+        stays_lead: "No account. No server. Your picture and your voice are processed on your computer."
+        figures: [
+            ("camera", "Camera", "When no call uses it, it switches off. So does its light.")
+            ("microphone", "Microphone", "When no app is listening, neither is Bloodcam.")
+        ]
+
+        eye: "Can they see you? Can they hear you?"
+        eye_lead: "Check the eye in your system tray. Turn the camera or the mic off and watch it."
+        eyes: ["They see and hear you", "No live video", "No sound", "No live video, no sound"]
+        camera: "Camera"
+        microphone: "Microphone"
+        freeze: ("Press", "to freeze your video. Everyone else sees the last frame.")
+
+        get: "Install Bloodcam"
+        get_lead: "Requires Linux with Wayland."
+        ways: [
+            Way {
+                id: "fedora"
+                icon: "fedora"
+                name: "Fedora"
+                needs: "Fedora 44 and later."
+                blocks: [("Terminal", Code.Shell, FEDORA)]
+                after: "Open Bloodcam from the menu: the mic already works. For the camera, press Add the virtual camera once. Updates come with those of your system."
+                more: "Download the RPM"
+                more_at: "https://github.com/arch-fan/bloodcam/releases/latest/download/bloodcam.x86_64.rpm"
+            }
+            Way {
+                id: "nix"
+                icon: "nixos"
+                name: "Nix"
+                needs: "Try it now or add it to your configuration."
+                blocks: [("Try Bloodcam", Code.Shell, TRY), ("Home Manager", Code.Nix, HOME)]
+                after: "It starts in the tray with your desktop. On NixOS, another module creates the virtual camera at boot."
+                more: "NixOS module"
+                more_at: "https://github.com/arch-fan/bloodcam#nix-and-nixos"
+            }
+            Way {
+                id: "others"
+                icon: "linux"
+                name: "Other distros"
+                needs: "Ubuntu 24.04, Debian 13, Arch and others as recent."
+                blocks: [("Terminal", Code.Shell, OTHERS)]
+                after: "It installs for your user, without root. The mic needs nothing else. The camera needs v4l2loopback."
+                more: "Set up the virtual camera"
+                more_at: "https://github.com/arch-fan/bloodcam#other-systems"
+            }
+        ]
+        copy: "Copy"
+        copied: "Copied"
+        in_call: "In your calling app"
+        steps: [
+            ("camera", "Camera", "Select Bloodcam.")
+            ("microphone", "Microphone", "Keep your default one. Bloodcam already cleans it.")
+        ]
+        issue: "Report a problem"
+
+        license: "GPL 3.0. Bloodcam and this page are written in Blood."
+        settings: "Settings"
+        models: "Models and limits"
+        lost: "Page not found."
+        back: "Back to Bloodcam"
+    }
+}
+
+fn spanish() -> Words {
+    Words {
+        lang: "es"
+        path: "/es/"
+        title: "Bloodcam: quita el fondo y el ruido en Linux"
+        description: "Una cámara y un micrófono virtuales para Linux. Oculta el fondo y reduce el ruido en Meet, OBS y otras aplicaciones. Todo se procesa en tu ordenador."
+        languages: "Idiomas"
+
+        room: "Tu habitación se queda fuera de la llamada."
+        noise: "Y el ruido también."
+        lead: "Una cámara y un micrófono virtuales para Linux. Oculta el fondo y reduce el ruido en Meet, OBS y otras aplicaciones. Todo se procesa en tu ordenador."
+        install: "Instalar Bloodcam"
+        hear: "Compara el sonido"
+        free: "Gratis · GPL 3.0 · Linux con Wayland"
+
+        background: "Fondo"
+        backgrounds: ["Original", "Desenfoque", "Color", "Foto"]
+        seen: [
+            "Un busto de mármol con auriculares, en una habitación con las estanterías llenas y ropa tendida"
+            "El mismo busto, con la habitación borrosa detrás"
+            "El mismo busto, delante de un rojo liso"
+            "El mismo busto, en un estudio ordenado con una lámpara y una planta"
+        ]
+
+        sound: "Quédate con la voz. Quita el restaurante."
+        sound_lead: "Escucha una voz en un restaurante lleno. A los 5 segundos se activa Bloodcam. Actívalo y desactívalo cuando quieras."
+        sound_file: "quijote"
+        before: "Sin Bloodcam"
+        after: "Con Bloodcam"
+        play: "Reproducir"
+        pause: "Pausa"
+
+        fast: "9 veces más rápido."
+        fast_lead: "Bloodcam ejecuta los modelos con kernels propios, para tu GPU y para un solo núcleo de tu CPU. Quitar el fondo es 9 veces más rápido que con ONNX Runtime en la CPU, y 3 veces más que con OpenVINO en la misma GPU."
+        races: [
+            Race { icon: "camera", what: "Quitar el fondo", of: "1080p", times: [("Bloodcam", "GPU", "8,4 ms", 11), ("OpenVINO", "GPU", "27 ms", 35), ("ONNX Runtime", "CPU", "77 ms", 100)] }
+            Race { icon: "microphone", what: "Quitar el ruido", of: "10 ms de voz", times: [("Bloodcam", "1 núcleo", "1,0 ms", 21), ("ONNX Runtime", "1 núcleo", "4,7 ms", 100)] }
+        ]
+        fast_note: "El mismo modelo en cada comparación. Cuanto menos tarda, mejor."
+        fast_more: "Cómo se ha medido"
+
+        stays: "Bloodcam no envía nada."
+        stays_lead: "Sin cuentas. Sin servidores. Tu imagen y tu voz se procesan en tu ordenador."
+        figures: [
+            ("camera", "Cámara", "Cuando ninguna llamada la usa, se apaga. Y su luz también.")
+            ("microphone", "Micrófono", "Si ninguna aplicación lo usa, Bloodcam tampoco escucha.")
+        ]
+
+        eye: "¿Te ven? ¿Te oyen?"
+        eye_lead: "Mira el ojo de la bandeja del sistema. Apaga la cámara o el micro y míralo."
+        eyes: ["Te ven y te oyen", "Sin vídeo en directo", "Sin sonido", "Sin vídeo en directo ni sonido"]
+        camera: "Cámara"
+        microphone: "Micrófono"
+        freeze: ("Pulsa", "para congelar la imagen. Los demás verán el último fotograma.")
+
+        get: "Instalar Bloodcam"
+        get_lead: "Necesitas Linux con Wayland."
+        ways: [
+            Way {
+                id: "fedora"
+                icon: "fedora"
+                name: "Fedora"
+                needs: "Fedora 44 o posterior."
+                blocks: [("Terminal", Code.Shell, FEDORA)]
+                after: "Abre Bloodcam desde el menú: el micro ya funciona. Para la cámara, pulsa Add the virtual camera una vez. Se actualiza con tu sistema."
+                more: "Descargar el RPM"
+                more_at: "https://github.com/arch-fan/bloodcam/releases/latest/download/bloodcam.x86_64.rpm"
+            }
+            Way {
+                id: "nix"
+                icon: "nixos"
+                name: "Nix"
+                needs: "Pruébalo o añádelo a tu configuración."
+                blocks: [("Probar Bloodcam", Code.Shell, TRY), ("Home Manager", Code.Nix, HOME)]
+                after: "Arranca en la bandeja con tu escritorio. En NixOS, otro módulo crea la cámara virtual en cada arranque."
+                more: "Módulo de NixOS"
+                more_at: "https://github.com/arch-fan/bloodcam#nix-and-nixos"
+            }
+            Way {
+                id: "others"
+                icon: "linux"
+                name: "Otras distros"
+                needs: "Ubuntu 24.04, Debian 13, Arch y otras igual de recientes."
+                blocks: [("Terminal", Code.Shell, OTHERS)]
+                after: "Se instala en tu usuario, sin root. El micro no necesita nada más. La cámara necesita v4l2loopback."
+                more: "Configurar la cámara virtual"
+                more_at: "https://github.com/arch-fan/bloodcam#other-systems"
+            }
+        ]
+        copy: "Copiar"
+        copied: "Copiado"
+        in_call: "En tu aplicación de videollamadas"
+        steps: [
+            ("camera", "Cámara", "Selecciona Bloodcam.")
+            ("microphone", "Micrófono", "Deja el predeterminado. Bloodcam ya lo limpia.")
+        ]
+        issue: "Comunicar un problema"
+
+        license: "GPL 3.0. Tanto Bloodcam como esta página están escritos en Blood."
+        settings: "Ajustes"
+        models: "Modelos y límites"
+        lost: "Página no encontrada."
+        back: "Volver a Bloodcam"
+    }
+}

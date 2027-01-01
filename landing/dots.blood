@@ -1,0 +1,49 @@
+/// The dots in which the room comes apart, as in the banner of the project.
+namespace landing
+
+/// How far a dot is from the next one.
+const PITCH: f64 = 12.0
+
+/// Where a mask is all covered.
+@derive(Copy, Eq)
+enum To { Across, Down, Up }
+
+/// How long a mask is, and its rows of dots: 374 pixels of them.
+const LONG: f64 = 420.0
+const ROWS: u64 = 36
+
+/// A mask that goes from nothing to all covered, and can be put again and again along its rows.
+fn dots(to: To) -> str {
+    let (r, high, out) = (std.rand.seeded(11), PITCH * 0.866, "")
+    let wide = high * ROWS.to_f64()
+    let size = if to == .Across { "${short(LONG)} ${short(wide)}" } else { "${short(wide)} ${short(LONG)}" }
+    out.push("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 $size\" preserveAspectRatio=\"none\"><path d=\"")
+    for row in 0..ROWS {
+        for i in 0..(LONG / PITCH).to_u64() + 2 {
+            let (x, y) = ((i.to_f64() + (row % 2).to_f64() / 2.0) * PITCH, (row.to_f64() + 0.5) * high)
+            let (t, luck, size) = (x / LONG, r.range_f64(0.0, 1.0), r.range_f64(0.0, 1.0))
+            // Far from the picture only some are left, small and out of their place.
+            if luck > t * 2.3 { continue }
+            let loose = std.f64.max(0.0, 0.55 - t) * 16.0
+            let (a, b) = (x + r.range_f64(-1.0, 1.0) * loose, y + r.range_f64(-1.0, 1.0) * loose)
+            // They touch at the end, where there is nothing left between them.
+            let radius = PITCH * (0.13 + 0.49 * t) * (0.7 + 0.3 * std.f64.max(size, std.f64.min(1.0, t * 1.2)))
+            if a < radius { continue }
+            // Also where it comes in from the other side.
+            for turn in [-1.0f64, 0.0, 1.0] {
+                let c = b + turn * wide
+                if c + radius > 0.0 && c - radius < wide { match to { .Across => dot(mut out, a, c, radius), .Down => dot(mut out, c, a, radius), .Up => dot(mut out, c, LONG - a, radius) } }
+            }
+        }
+    }
+    out.push("\"/></svg>")
+    out
+}
+
+priv fn dot(mut out: str, x: f64, y: f64, r: f64) {
+    let (across, side) = (short(2.0 * r), short(r))
+    out.push("M${short(x - r)} ${short(y)}a$side $side 0 1 0 $across 0a$side $side 0 1 0-$across 0")
+}
+
+/// With one digit after the point.
+priv fn short(v: f64) -> str { "${std.f64.round(v * 10.0) / 10.0}" }
