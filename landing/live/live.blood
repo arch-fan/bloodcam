@@ -1,7 +1,8 @@
-/// The three parts in one file.
+/// The four parts in one file.
 namespace live
 
 priv fn mounts(mut m: web.Mounts) {
+    m.mount_prod(live.film.app())
     m.mount_prod(live.player.app())
     m.mount_prod(live.eye.app())
     m.mount_prod(live.race.app())

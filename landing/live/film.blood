@@ -1,0 +1,123 @@
+/// A recording of the window of the program, over a still of it.
+namespace live.film
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct Props {
+    /// What is seen, for who cannot see it.
+    pub shows: str = ""
+    pub play: str = ""
+    pub stop: str = ""
+    pub wide: Film = Film {}
+    /// The same in a narrow window, for the screen of a phone.
+    pub narrow: Film = Film {}
+}
+
+/// The addresses of a recording.
+@derive(Eq, Show, Default, web.Wire)
+pub struct Film {
+    /// Its first picture, and one with a panel open, for who only sees a still.
+    pub first: str = ""
+    pub open: str = ""
+    pub av1: str = ""
+    /// For the browsers that cannot read the other one.
+    pub h264: str = ""
+}
+
+pub struct State {
+    words: Props
+    on: bool = false
+    /// Whether somebody has started or stopped it.
+    touched: bool = false
+    calm: bool = false
+}
+
+@derive(Copy)
+pub enum Msg {
+    Turn
+    /// Whether the person wants less motion.
+    Calm(bool)
+}
+
+priv const PHONE: str = "(max-width: 599px)"
+priv const CALM: str = "(prefers-reduced-motion: reduce)"
+
+priv fn init(move p: Props) -> State { State { words: move p } }
+
+priv fn on(mut s: State, move msg: Msg, mut _c: web.Cmds<Msg>) {
+    match msg {
+        .Turn => {
+            s.touched = true
+            s.on = !s.on
+        }
+        .Calm(calm) => {
+            s.calm = calm
+            if !s.touched { s.on = !calm }
+        }
+    }
+}
+
+priv fn listen(_s: State, mut sub: web.Subs<Msg>) { sub.media(CALM) { calm => .Calm(calm) } }
+
+priv fn draw(s: State, mut v: web.View<Msg>) {
+    v.div(class: "window") { v =>
+        v.el("picture") { v =>
+            still("$PHONE and $CALM, $PHONE and (scripting: none)", s.words.narrow.open, mut v)
+            still(PHONE, s.words.narrow.first, mut v)
+            still("$CALM, (scripting: none)", s.words.wide.open, mut v)
+            v.el("img") { v =>
+                v.attr("src", s.words.wide.first)
+                v.attr("width", "1600")
+                v.attr("height", "1014")
+                v.attr("loading", "lazy")
+                v.attr("alt", s.words.shows)
+            }
+        }
+        // It has no sound, so a browser lets it start by itself.
+        if s.on {
+            v.el("video", decorative: true) { v =>
+                for name in ["autoplay", "muted", "loop", "playsinline"] { v.attr(name, "") }
+                // A browser that does not look at the condition takes the wide one.
+                for (film, media) in [(s.words.wide.clone(), "(min-width: 600px)"), (s.words.narrow.clone(), "")] {
+                    source(film.av1, "video/mp4; codecs=\"av01.0.08M.08\"", media, mut v)
+                    source(film.h264, "video/mp4; codecs=\"avc1.640028\"", media, mut v)
+                }
+            }
+        }
+        // The recording is its own button. Before it starts by itself there is nothing to press.
+        let waits = !s.on && (s.touched || s.calm)
+        v.button_with("turn", .Turn, class: if waits { "turn waits" } else { "turn" }, label: if s.on { s.words.stop } else { s.words.play }) { v => v.span { v => live.icon(if s.on { .Stop } else { .Play }, mut v) } }
+    }
+}
+
+priv fn still(media: str, file: str, mut v: web.View<Msg>) {
+    v.el("source") { v =>
+        v.attr("media", media)
+        v.attr("srcset", file)
+    }
+}
+
+priv fn source(file: str, kind: str, media: str, mut v: web.View<Msg>) {
+    v.el("source") { v =>
+        v.attr("src", file)
+        v.attr("type", kind)
+        if media != "" { v.attr("media", media) }
+    }
+}
+
+pub fn app() -> web.App<State, Msg, Props> { web.App.from("film", init, draw, on).listen(listen) }
+
+test "it starts by itself, unless one wants less motion or has stopped it" {
+    let t = web.TestApp.new(app(), Props { play: "Play", stop: "Stop", wide: Film { av1: "/w" }, narrow: Film { av1: "/n" } })?
+    assert !t.render_html().contains("<video")
+    assert !t.render_html().contains("waits")
+    t.send(.Calm(true))
+    assert !t.state().on && t.render_html().contains("waits")
+    t.send(.Calm(false))
+    assert t.state().on && t.render_html().contains("/w") && t.render_html().contains("Stop")
+    assert t.click("turn") && !t.render_html().contains("<video") && t.render_html().contains("waits")
+    t.send(.Calm(false))
+    assert !t.state().on
+    // Who wants less motion can also see it.
+    t.send(.Calm(true))
+    assert t.click("turn") && t.state().on
+}

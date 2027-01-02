@@ -12,6 +12,9 @@ struct Files {
     /// Each picture, whole and half as wide.
     plates: Vec<(str, str)>
     statue: (str, str)
+    /// The window of the program, wide and as on a phone.
+    wide: live.film.Film
+    narrow: live.film.Film
     eyes: Vec<str>
     /// The sign of each system, by the name of its way.
     logos: Map<str, str>
@@ -60,6 +63,8 @@ priv fn write_site(to: str) -> str needs { std.sys.Fs } fails { std.sys.IoError,
         style: site.add_asset_bytes("style.css", std.bytes.of_str(style))
         plates: []
         statue: (site.add_asset("statue.avif", "pictures/statue.avif")?, site.add_asset("statue-960.avif", "pictures/statue-960.avif")?)
+        wide: film(mut site, "window")?
+        narrow: film(mut site, "window-phone")?
         eyes: []
         logos: Map.new()
     }
@@ -69,7 +74,7 @@ priv fn write_site(to: str) -> str needs { std.sys.Fs } fails { std.sys.IoError,
 
     // What moves is one file. What plays a sound is of blood-web, and it says nothing of an iPhone in silence: as a video, this
     // is heard there too.
-    for name in ["player", "eye", "race"] { let _ = site.add_island(name, "live.wasm")? }
+    for name in ["film", "player", "eye", "race"] { let _ = site.add_island(name, "live.wasm")? }
     let player = site.add_asset_bytes("audio.js", std.bytes.of_str("navigator.audioSession&&(navigator.audioSession.type='playback');".concat(std.sys.Fs.read_text("blood-audio.min.js")?)))
 
     let all = [english(), spanish()]
@@ -97,6 +102,16 @@ priv fn write_site(to: str) -> str needs { std.sys.Fs } fails { std.sys.IoError,
     let w = english()
     site.add_page("/404.html", web.Head { title: "Bloodcam", styles: [files.style.clone()], color_scheme: "dark", theme_color: "#0a0a0a", noindex: true }) { v => draw_lost(w, mut v) }
     site.build()?.format_table()
+}
+
+/// The files of a recording, by what their names start with.
+priv fn film(mut site: web.build.Site, name: str) -> live.film.Film needs { std.sys.Fs } fails { std.sys.IoError } {
+    live.film.Film {
+        first: site.add_asset("$name.avif", "pictures/$name.avif")?
+        open: site.add_asset("$name-open.avif", "pictures/$name-open.avif")?
+        av1: site.add_asset("$name-av1.mp4", "pictures/$name-av1.mp4")?
+        h264: site.add_asset("$name.mp4", "pictures/$name.mp4")?
+    }
 }
 
 /// What blood-web has no name for: the page in the other language, and the first picture, which is most of what is seen at
