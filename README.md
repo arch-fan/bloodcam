@@ -23,7 +23,7 @@ Bloodcam gives Meet, OBS and any other program on Linux a virtual camera without
 without its noise. All the work is done on your computer: no account, and nothing of you is sent anywhere.
 
 <p align="center">
-  <img src="assets/demo.webp" alt="The window of Bloodcam. In the panel of the background the pointer goes from Off to Blur, to Color and to Picture, and the room behind the bust changes with each one" width="900">
+  <img src="assets/demo.webp" alt="The window of Bloodcam. The pointer changes the background from Off to Blur, to Color and to Picture, takes the noise out of the voice, turns on Hear yourself, and freezes the picture" width="900">
 </p>
 
 <table align="center">
