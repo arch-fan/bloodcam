@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.webp" alt="Bloodcam: your room stays out of the call, and so does its noise. A marble bust with a headset, and the untidy room behind it that comes apart in red dots" width="100%">
+  <a href="https://arch-fan.github.io/bloodcam/"><img src="assets/banner.webp" alt="Bloodcam: your room stays out of the call, and so does its noise. A marble bust with a headset, and the untidy room behind it that comes apart in red dots" width="100%"></a>
 </p>
 
 <p align="center">
@@ -11,6 +11,7 @@
 </p>
 
 <p align="center">
+  <b><a href="https://arch-fan.github.io/bloodcam/">Website</a></b> &nbsp;·&nbsp;
   <b><a href="#install">Install</a></b> &nbsp;·&nbsp;
   <a href="#in-a-call">In a call</a> &nbsp;·&nbsp;
   <a href="#settings">Settings</a> &nbsp;·&nbsp;
