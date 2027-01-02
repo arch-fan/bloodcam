@@ -26,8 +26,9 @@ pub struct Film {
 pub struct State {
     words: Props
     on: bool = false
-    /// Whether somebody has pressed the button.
+    /// Whether somebody has started or stopped it.
     touched: bool = false
+    calm: bool = false
 }
 
 @derive(Copy)
@@ -48,7 +49,10 @@ priv fn on(mut s: State, move msg: Msg, mut _c: web.Cmds<Msg>) {
             s.touched = true
             s.on = !s.on
         }
-        .Calm(calm) => if !s.touched { s.on = !calm }
+        .Calm(calm) => {
+            s.calm = calm
+            if !s.touched { s.on = !calm }
+        }
     }
 }
 
@@ -79,10 +83,9 @@ priv fn draw(s: State, mut v: web.View<Msg>) {
                 }
             }
         }
-    }
-    v.button_with("turn", .Turn, class: "button quiet turn") { v =>
-        live.icon(if s.on { .Stop } else { .Play }, mut v)
-        v.text(if s.on { s.words.stop } else { s.words.play })
+        // The recording is its own button. Before it starts by itself there is nothing to press.
+        let waits = !s.on && (s.touched || s.calm)
+        v.button_with("turn", .Turn, class: if waits { "turn waits" } else { "turn" }, label: if s.on { s.words.stop } else { s.words.play }) { v => v.span { v => live.icon(if s.on { .Stop } else { .Play }, mut v) } }
     }
 }
 
@@ -106,11 +109,12 @@ pub fn app() -> web.App<State, Msg, Props> { web.App.from("film", init, draw, on
 test "it starts by itself, unless one wants less motion or has stopped it" {
     let t = web.TestApp.new(app(), Props { play: "Play", stop: "Stop", wide: Film { av1: "/w" }, narrow: Film { av1: "/n" } })?
     assert !t.render_html().contains("<video")
+    assert !t.render_html().contains("waits")
     t.send(.Calm(true))
-    assert !t.state().on
+    assert !t.state().on && t.render_html().contains("waits")
     t.send(.Calm(false))
     assert t.state().on && t.render_html().contains("/w") && t.render_html().contains("Stop")
-    assert t.click("turn") && !t.render_html().contains("<video")
+    assert t.click("turn") && !t.render_html().contains("<video") && t.render_html().contains("waits")
     t.send(.Calm(false))
     assert !t.state().on
     // Who wants less motion can also see it.

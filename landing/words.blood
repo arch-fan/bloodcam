@@ -38,7 +38,7 @@ struct Words {
     window: str
     window_lead: str
     window_shows: str
-    /// What its button says, to start the recording and to stop it.
+    /// What starts the recording and what stops it, for who cannot see its signs.
     film: (str, str)
 
     sound: str

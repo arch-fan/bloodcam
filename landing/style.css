@@ -106,7 +106,19 @@ section > h2 + .lead { margin-top: 1.5rem; }
 .window { display: grid; overflow: clip; border: 1px solid var(--rim); border-radius: clamp(10px, 1.2vw, 16px); background: var(--ground); box-shadow: 0 2.5rem 5rem -1.5rem #000; }
 .window > * { grid-area: 1 / 1; }
 .window img, .window video { display: block; width: 100%; height: auto; aspect-ratio: 1600 / 1014; object-fit: cover; }
-.turn { margin-top: 1rem; min-height: 2.75rem; padding: 0 1.1rem; font-size: 1rem; font-weight: 400; }
+/* The recording is its own button, and its sign is seen only with the mouse over it, or while it waits for somebody. */
+.turn { display: grid; place-items: start end; padding: clamp(0.6rem, 2vw, 1.75rem); border: 0; border-radius: inherit; background: none; }
+.turn:focus-visible { outline-offset: -5px; }
+.turn span { display: grid; place-items: center; width: 2.75rem; height: 2.75rem; border-radius: 50%; background: rgb(10 10 10 / 0.72); opacity: 0; transition: opacity 0.2s, filter 0.2s; }
+.turn:hover span, .turn:focus-visible span { opacity: 1; }
+.turn.waits { place-items: center; }
+.turn.waits span { width: clamp(4rem, 7vw, 6rem); height: clamp(4rem, 7vw, 6rem); background: var(--blood); color: var(--ground); font-size: clamp(1.25rem, 2.2vw, 1.875rem); opacity: 1; }
+.turn.waits:hover span { filter: brightness(1.12); }
+/* With a finger only the sign is the button: Safari has one of its own when it does not let a video start, and it goes under. */
+@media (hover: none) {
+  .turn:not(.waits) { place-self: start end; padding: 1.25rem; }
+  .turn:not(.waits) span { width: 2.25rem; height: 2.25rem; font-size: 0.8125rem; opacity: 0.8; }
+}
 
 .sound { padding-bottom: clamp(13rem, 19vw, 17rem); background: linear-gradient(transparent 30%, #2b0910); }
 .player { margin: clamp(2rem, 4vw, 3.5rem) 0 1.5rem; }
