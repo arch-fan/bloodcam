@@ -8,6 +8,7 @@ fn draw(w: Words, files: Files, sound: Sound, mut v: web.View<()>) {
     v.link("#install", class: "skip") { v => v.text(w.get) }
     draw_start(w, files, mut v)
     v.main { v =>
+        draw_window(w, files, mut v)
         draw_sound(w, sound, mut v)
         draw_races(w, mut v)
         draw_eye(w, files, mut v)
@@ -103,6 +104,16 @@ priv fn picture(file: str, side: str, mut v: web.View<()>) {
     v.attr("width", side)
     v.attr("height", side)
     v.attr("alt", "")
+}
+
+/// The program itself, as it is.
+priv fn draw_window(w: Words, files: Files, mut v: web.View<()>) {
+    v.section(class: "app") { v =>
+        title(w.window, mut v)
+        v.p(class: "lead") { v => v.text(w.window_lead) }
+        let film = live.film.Props { shows: w.window_shows.clone(), play: w.film.0.clone(), stop: w.film.1.clone(), wide: files.wide.clone(), narrow: files.narrow.clone() }
+        v.mount(live.film.app().with(move film), class: "film", boot: .Visible)
+    }
 }
 
 /// The same seconds as the microphone hears them and as Bloodcam leaves them.

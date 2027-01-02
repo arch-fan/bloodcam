@@ -99,6 +99,15 @@ h2.two span { display: block; }
 section { position: relative; padding: clamp(5rem, 11vw, 10rem) var(--side); }
 section > h2 + .lead { margin-top: 1.5rem; }
 
+/* The window of the program, in the same dark red as the start. */
+.app { padding-top: clamp(3rem, 5vw, 4.5rem); padding-bottom: clamp(2rem, 4vw, 3rem); background: radial-gradient(60% 55% at 50% 62%, #3a0812, transparent); }
+/* With its title, all of it is seen at once: what happens starts in the buttons at its foot. */
+.film { width: min(100%, max(40rem, (100svh - 7.5rem - min(8.7vw, 9.5rem)) * 1.578)); margin: clamp(1.5rem, 2.5vw, 2.25rem) auto 0; }
+.window { display: grid; overflow: clip; border: 1px solid var(--rim); border-radius: clamp(10px, 1.2vw, 16px); background: var(--ground); box-shadow: 0 2.5rem 5rem -1.5rem #000; }
+.window > * { grid-area: 1 / 1; }
+.window img, .window video { display: block; width: 100%; height: auto; aspect-ratio: 1600 / 1014; object-fit: cover; }
+.turn { margin-top: 1rem; min-height: 2.75rem; padding: 0 1.1rem; font-size: 1rem; font-weight: 400; }
+
 .sound { padding-bottom: clamp(13rem, 19vw, 17rem); background: linear-gradient(transparent 30%, #2b0910); }
 .player { margin: clamp(2rem, 4vw, 3.5rem) 0 1.5rem; }
 .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; margin-bottom: clamp(1.5rem, 3vw, 2.5rem); }
@@ -222,10 +231,10 @@ footer nav a { display: inline-flex; align-items: center; gap: 0.5em; padding: 0
 .lost h1 { font: 600 clamp(1.3rem, 2vw, 2rem)/1.3 Mono, monospace; }
 
 @media (min-width: 900px) {
-  .sound, .stays, .eye, .get { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); column-gap: 5vw; }
-  .sound > *, .stays > *, .eye > *, .get > * { grid-column: 1 / -1; }
-  .sound > h2, .stays > h2, .eye > h2, .get > h2 { grid-column: 1; }
-  .sound > h2 + .lead, .stays > h2 + .lead, .eye > h2 + .lead, .get > h2 + .lead { grid-column: 2; align-self: end; margin: 0 0 0.5rem; }
+  .app, .sound, .stays, .eye, .get { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); column-gap: 5vw; }
+  .app > *, .sound > *, .stays > *, .eye > *, .get > * { grid-column: 1 / -1; }
+  .app > h2, .sound > h2, .stays > h2, .eye > h2, .get > h2 { grid-column: 1; }
+  .app > h2 + .lead, .sound > h2 + .lead, .stays > h2 + .lead, .eye > h2 + .lead, .get > h2 + .lead { grid-column: 2; align-self: end; margin: 0 0 0.5rem; }
   .get > .switch { justify-self: start; }
   .races { grid-template-columns: 1fr 1fr; }
   .try { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); }
@@ -257,6 +266,7 @@ footer nav a { display: inline-flex; align-items: center; gap: 0.5em; padding: 0
   .way .logo { grid-column: 2; grid-row: 1; width: 6rem; height: 6rem; mask-size: contain, 53.4px 60px, 100% calc(100% - 59px); }
 }
 @media (max-width: 599px) {
+  .window img, .window video { aspect-ratio: 860 / 1120; }
   .get > .switch { display: flex; }
   .get > .switch button { flex: 1 1 auto; gap: 0.35em; padding: 0 0.3rem; font-size: 1rem; letter-spacing: -0.02em; }
   .controls .switch { flex: 1; }
@@ -270,7 +280,7 @@ footer nav a { display: inline-flex; align-items: center; gap: 0.5em; padding: 0
 }
 @media (max-width: 359px) { .switch button, .get > .switch button { font-size: 0.875rem; gap: 0.25em; padding: 0 0.15rem; } }
 /* Without the script all of this would be there to do nothing. */
-@media (scripting: none) { .controls, .tick input, .again { display: none; } .wave, .tick { cursor: auto; } }
+@media (scripting: none) { .controls, .tick input, .again, .turn { display: none; } .wave, .tick { cursor: auto; } }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
   *, ::before, ::after { animation: none !important; transition: none !important; }

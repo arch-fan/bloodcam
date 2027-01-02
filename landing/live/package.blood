@@ -1,4 +1,4 @@
-/// `live`: what moves in the page: the player, the eye and the race. The same code writes it in the page and runs in the
+/// `live`: what moves in the page: the recording, the player, the eye and the race. The same code writes it in the page and runs in the
 /// browser, as WebAssembly.
 Package {
     name: "live"

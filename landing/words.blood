@@ -35,6 +35,12 @@ struct Words {
     backgrounds: [str; 4]
     seen: [str; 4]
 
+    window: str
+    window_lead: str
+    window_shows: str
+    /// What its button says, to start the recording and to stop it.
+    film: (str, str)
+
     sound: str
     sound_lead: str
     sound_file: str
@@ -129,6 +135,11 @@ fn english() -> Words {
             "The same bust, in front of a plain red"
             "The same bust, in a tidy studio with a lamp and a plant"
         ]
+
+        window: "All of Bloodcam. In one window."
+        window_lead: "Change the background, cut the noise, hear yourself as the call does, or freeze the picture. This is the real app, on a laptop."
+        window_shows: "The window of Bloodcam: a large picture of the marble bust, and under it the buttons of the camera, the microphone, the background, the noise and the freeze"
+        film: ("Play the video", "Stop the video")
 
         sound: "Keep the voice. Lose the restaurant."
         sound_lead: "Listen to a voice in a busy restaurant. After 5 seconds Bloodcam turns on by itself. Turn it on and off whenever you want."
@@ -236,6 +247,11 @@ fn spanish() -> Words {
             "El mismo busto, delante de un rojo liso"
             "El mismo busto, en un estudio ordenado con una lámpara y una planta"
         ]
+
+        window: "Todo Bloodcam. En una ventana."
+        window_lead: "Cambia el fondo, reduce el ruido, escúchate como te oyen en la llamada o congela la imagen. Es la aplicación real, en un portátil."
+        window_shows: "La ventana de Bloodcam: una imagen grande del busto de mármol y, debajo, los botones de la cámara, el micrófono, el fondo, el ruido y la congelación"
+        film: ("Reproducir el vídeo", "Parar el vídeo")
 
         sound: "Quédate con la voz. Quita el restaurante."
         sound_lead: "Escucha una voz en un restaurante lleno. A los 5 segundos se activa Bloodcam. Actívalo y desactívalo cuando quieras."
